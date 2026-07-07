@@ -258,7 +258,7 @@ pub unsafe fun StrWriter.reserve(sw &mut StrWriter, n Int) []mut U8 {
     This is the counterpart to `reserve()`. 
     Panics if `n` is larger than the underlying buffer. ---
 pub fun StrWriter.advance(sw &mut StrWriter, n Int) void {
-    if sw.len + n >= sw.out.len {
+    if sw.len + n > sw.out.len {
         panic("StrWriter.advance() beyond the backing buffer")
     }
     sw.len += n

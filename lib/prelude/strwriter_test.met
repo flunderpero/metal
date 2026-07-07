@@ -29,5 +29,19 @@ fun main() void {
         try test.eq("test there", sw.as_str())
     })
 
+    suite.test("advance", fun() !void {
+        let @local = Arena()
+        let sw = StrWriter.new(4, @local)
+        let buf = unsafe sw.reserve(4)
+        buf[0] = 'a'
+        buf[1] = 'b'
+        buf[2] = 'c'
+        buf[3] = 'd'
+        sw.advance(2)
+        try test.eq("ab", sw.as_str())
+        sw.advance(2)
+        try test.eq("abcd", sw.as_str())
+    })
+
     _ = suite.run()
 }
