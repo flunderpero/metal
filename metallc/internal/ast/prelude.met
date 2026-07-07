@@ -776,7 +776,7 @@ pub fun Slice.rfind<P RPattern<[]T>>(s []T, pattern P) ?Range {
     pattern.rfind_pattern(s)
 }
 
-pub fun Slice.contains<P LPattern<[]T>>(s []T pattern P) Bool {
+pub fun Slice.contains<P LPattern<[]T>>(s []T, pattern P) Bool {
     match s.lfind(pattern) {
         case None: false
         else: true

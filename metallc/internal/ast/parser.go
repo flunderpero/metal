@@ -1253,8 +1253,21 @@ func (p *Parser) ParseFunParams() ([]NodeID, bool) {
 			}
 			param := p.NewFunParam(name, type_, defaultVal, noescape, name.Span.Combine(p.span()))
 			funParams = append(funParams, param)
-		case token.Comma:
-			p.next()
+			// After a parameter, the next token must be a comma or closing paren.
+			t, ok := p.mayPeek()
+			if !ok {
+				return funParams, true
+			}
+			switch t.Kind { //nolint:exhaustive
+			case token.Comma:
+				p.next()
+			case token.RParen:
+				p.next()
+				return funParams, true
+			default:
+				p.diagnostic(t.Span, "expected ',' or ')' after parameter, got %s", t.Kind)
+				return funParams, false
+			}
 		case token.RParen:
 			p.next()
 			return funParams, true
@@ -2002,7 +2015,7 @@ func (p *Parser) parseRangeRHS(lo *NodeID) (NodeID, bool) {
 // parseFunLitParams parses function parameters for function literals,
 // allowing parameter types to be omitted (inferred from context).
 // When a type is omitted, InferredType is used as the type sentinel.
-func (p *Parser) parseFunLitParams() ([]NodeID, bool) {
+func (p *Parser) parseFunLitParams() ([]NodeID, bool) { //nolint:funlen
 	if _, ok := p.expect(token.LParen); !ok {
 		return nil, false
 	}
@@ -2048,8 +2061,21 @@ func (p *Parser) parseFunLitParams() ([]NodeID, bool) {
 			}
 			param := p.NewFunParam(name, type_, defaultVal, noescape, name.Span.Combine(p.span()))
 			funParams = append(funParams, param)
-		case token.Comma:
-			p.next()
+			// After a parameter, the next token must be a comma or closing paren.
+			t, ok := p.mayPeek()
+			if !ok {
+				return funParams, true
+			}
+			switch t.Kind { //nolint:exhaustive
+			case token.Comma:
+				p.next()
+			case token.RParen:
+				p.next()
+				return funParams, true
+			default:
+				p.diagnostic(t.Span, "expected ',' or ')' after parameter, got %s", t.Kind)
+				return funParams, false
+			}
 		case token.RParen:
 			p.next()
 			return funParams, true

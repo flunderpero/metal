@@ -639,6 +639,30 @@ test.met:1:20: parameters with default values must be last
                        ^
 ```
 
+**Missing comma between function parameters is rejected**
+
+```metall
+fun foo(a Int b Int) void {}
+```
+
+```error
+test.met:1:15: expected ',' or ')' after parameter, got <identifier>
+    fun foo(a Int b Int) void {}
+                  ^
+```
+
+**Missing comma between function literal parameters is rejected**
+
+```metall
+let f = fun(a Int b Int) { a }
+```
+
+```error
+test.met:1:19: expected ',' or ')' after parameter, got <identifier>
+    let f = fun(a Int b Int) { a }
+                      ^
+```
+
 ## Literals
 
 **Bool true**
