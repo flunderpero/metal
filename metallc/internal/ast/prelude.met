@@ -639,8 +639,7 @@ pub fun StrLSplitIter.next(it &mut StrLSplitIter) ?Str {
 }
 
 pub fun Str.lsplit<P LPattern<[]U8>>(s Str, pattern P, max_splits ?Int = None()) StrLSplitIter<P> {
-    -- todo: use Int.max
-    StrLSplitIter(s.data, pattern, false, max_splits.or_default(1000000000))
+    StrLSplitIter(s.data, pattern, false, max_splits.or_default(Int.max_value))
 }
 
 pub struct StrRSplitIter<P RPattern<[]U8>> {
@@ -689,8 +688,7 @@ pub fun StrRSplitIter.next(it &mut StrRSplitIter) ?Str {
 }
 
 pub fun Str.rsplit<P RPattern<[]U8>>(s Str, pattern P, max_splits ?Int = None()) StrRSplitIter<P> {
-    -- todo: use Int.max
-    StrRSplitIter(s.data, pattern, false, max_splits.or_default(1000000000))
+    StrRSplitIter(s.data, pattern, false, max_splits.or_default(Int.max_value))
 }
 
 pub fun Slice.copy(s []T, @a Arena) []mut T {
@@ -867,8 +865,7 @@ pub fun SliceLSplitIter.next(it &mut SliceLSplitIter) ?[]T {
 }
 
 pub fun Slice.lsplit<P LPattern<[]T>>(s []T, pattern P, max_splits ?Int = None()) SliceLSplitIter<T, P> {
-    -- todo: use Int.max
-    SliceLSplitIter(s, pattern, false, max_splits.or_default(1000000000))
+    SliceLSplitIter(s, pattern, false, max_splits.or_default(Int.max_value))
 }
 
 pub struct SliceRSplitIter<T, P RPattern<[]T>> {
@@ -909,8 +906,7 @@ pub fun SliceRSplitIter.next(it &mut SliceRSplitIter) ?[]T {
 }
 
 pub fun Slice.rsplit<P RPattern<[]T>>(s []T, pattern P, max_splits ?Int = None()) SliceRSplitIter<T, P> {
-    -- todo: use Int.max
-    SliceRSplitIter(s, pattern, false, max_splits.or_default(1000000000))
+    SliceRSplitIter(s, pattern, false, max_splits.or_default(Int.max_value))
 }
 
 pub fun Slice.starts_with<U HasEq>(s []U, other []U) Bool {

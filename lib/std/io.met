@@ -91,8 +91,7 @@ pub fun Buffer.close(b &mut Buffer) !void {
 pub fun read_all<T, RC ReaderCloser<T>>(r &mut RC, cap_ Int, @a Arena) ![] mut T {
     defer { _ = r.close() }
 
-    -- todo: Use Int.max
-    let cap = if cap_ < 0 { 100000000000 } else { cap_ }
+    let cap = if cap_ < 0 { Int.max_value } else { cap_ }
     let @local = Arena()
     let buf = unsafe @local.slice_uninit<T>(4096)
     mut res = unsafe @local.slice_uninit<T>(0)
