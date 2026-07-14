@@ -353,6 +353,12 @@ func (c *TypeContext) isSync(typeID TypeID) bool {
 	}
 }
 
+// isAssignableTo reports whether a value of type got can be used where
+// expected is required. Invariant: every coercion permitted here must preserve
+// the runtime representation (flag drops, covariant reinterpretation, enum
+// subset to root over the same backing). unifyBranchTypes relies on this:
+// branch values meet in a raw phi, so a coercion that needed conversion code
+// would miscompile there.
 func (c *TypeContext) isAssignableTo(got TypeID, expected TypeID) bool {
 	if got == expected || got == c.neverTyp {
 		return true
@@ -396,6 +402,19 @@ func (c *TypeContext) isAssignableTo(got TypeID, expected TypeID) bool {
 		return gotKind.Root != InvalidTypeID && gotKind.Root == expected
 	}
 	return false
+}
+
+// unifyBranchTypes joins the types of two if/when/match branches: the one the
+// other widens to, e.g. []U8 for []mut U8 vs []U8. Sound because
+// isAssignableTo only permits representation-preserving coercions.
+func (c *TypeContext) unifyBranchTypes(a TypeID, b TypeID) (TypeID, bool) {
+	if c.isAssignableTo(b, a) {
+		return a, true
+	}
+	if c.isAssignableTo(a, b) {
+		return b, true
+	}
+	return InvalidTypeID, false
 }
 
 // lookupInTypeModule resolves a member of a type's home module, e.g.

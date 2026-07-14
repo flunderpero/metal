@@ -2696,6 +2696,58 @@ Block: Int
       Int: Int
 ```
 
+**If branches unify []U8 and []mut U8**
+
+```metall
+{ let @a = Arena() if true { b"ab" } else { @a.slice<U8>(2, 0) } }
+```
+
+```types
+Block: []U8
+  AllocatorVar: void
+    TypeConstruction: Arena
+      Ident: Arena
+  If: []U8
+    Bool: Bool
+    Block: []U8
+      String: []U8
+    Block: []mut U8
+      Call: []mut U8
+        FieldAccess: fun01
+          Ident: Arena
+          SimpleType: U8
+        Int: Int
+        Int: U8
+---
+fun01 = fun(Arena, Int, U8) []mut U8
+```
+
+**If branches unify []mut U8 and []U8**
+
+```metall
+{ let @a = Arena() if true { @a.slice<U8>(2, 0) } else { b"ab" } }
+```
+
+```types
+Block: []U8
+  AllocatorVar: void
+    TypeConstruction: Arena
+      Ident: Arena
+  If: []U8
+    Bool: Bool
+    Block: []mut U8
+      Call: []mut U8
+        FieldAccess: fun01
+          Ident: Arena
+          SimpleType: U8
+        Int: Int
+        Int: U8
+    Block: []U8
+      String: []U8
+---
+fun01 = fun(Arena, Int, U8) []mut U8
+```
+
 **If without else**
 
 ```metall
@@ -2951,6 +3003,38 @@ Block: void
     Ident: Bool
     Block: void
       Ident: void
+```
+
+**When branches unify []mut U8 and []U8**
+
+```metall
+{
+    let @a = Arena()
+    when {
+        case true: @a.slice<U8>(2, 0)
+        else: b"ab"
+    }
+}
+```
+
+```types
+Block: []U8
+  AllocatorVar: void
+    TypeConstruction: Arena
+      Ident: Arena
+  When: []U8
+    Bool: Bool
+    Block: []mut U8
+      Call: []mut U8
+        FieldAccess: fun01
+          Ident: Arena
+          SimpleType: U8
+        Int: Int
+        Int: U8
+    Block: []U8
+      String: []U8
+---
+fun01 = fun(Arena, Int, U8) []mut U8
 ```
 
 **When without else with non-void branch**

@@ -222,11 +222,15 @@ func (e *Engine) checkUnionMatchArms( //nolint:funlen
 		}
 		if resultTypeID == 0 {
 			resultTypeID = ab.typeID
-		} else if ab.typeID != resultTypeID {
+			continue
+		}
+		unified, ok := e.unifyBranchTypes(resultTypeID, ab.typeID)
+		if !ok {
 			e.diag(e.ast.Node(ab.body).Span, "match arm type mismatch: expected %s, got %s",
 				e.env.TypeDisplay(resultTypeID), e.env.TypeDisplay(ab.typeID))
 			return InvalidTypeID, TypeFailed
 		}
+		resultTypeID = unified
 	}
 	if resultTypeID == 0 {
 		return e.neverTyp, TypeOK
@@ -512,11 +516,15 @@ func (e *Engine) checkEnumMatchArms( //nolint:funlen
 		}
 		if resultTypeID == 0 {
 			resultTypeID = bodyTypeID
-		} else if bodyTypeID != resultTypeID {
+			continue
+		}
+		unified, ok := e.unifyBranchTypes(resultTypeID, bodyTypeID)
+		if !ok {
 			e.diag(e.ast.Node(body).Span, "match arm type mismatch: expected %s, got %s",
 				e.env.TypeDisplay(resultTypeID), e.env.TypeDisplay(bodyTypeID))
 			return InvalidTypeID, TypeFailed
 		}
+		resultTypeID = unified
 	}
 	if resultTypeID == 0 {
 		return e.neverTyp, TypeOK

@@ -188,6 +188,50 @@ fun01   = sync fun() Int
 union01 = Tri = Int | Bool | Str
 ```
 
+**Match union arms unify []mut U8 and []U8**
+
+```metall
+{
+    let @a = Arena()
+    union Foo = Str | Int
+    let x = Foo("hello")
+    match x {
+        case Str: @a.slice<U8>(2, 0)
+        case Int: b"ab"
+    }
+}
+```
+
+```types
+Block: []U8
+  AllocatorVar: void
+    TypeConstruction: Arena
+      Ident: Arena
+  Union: union01
+    SimpleType: ?
+    SimpleType: ?
+  Var: void
+    TypeConstruction: union01
+      Ident: union01
+      String: Str
+  Match: []U8
+    Ident: union01
+    SimpleType: Str
+    Block: []mut U8
+      Call: []mut U8
+        FieldAccess: fun01
+          Ident: Arena
+          SimpleType: U8
+        Int: Int
+        Int: U8
+    SimpleType: Int
+    Block: []U8
+      String: []U8
+---
+union01 = Foo = Str | Int
+fun01   = fun(Arena, Int, U8) []mut U8
+```
+
 **Match union with generic type**
 
 ```metall
@@ -508,6 +552,51 @@ union01 = Tri = Str | Int | Bool
 ```
 
 ```error
+```
+
+**Enum match arms unify []mut U8 and []U8**
+
+```metall
+{
+    let @a = Arena()
+    enum Color U8 = red | green
+    let c = Color.red
+    match c {
+        case Color.red: @a.slice<U8>(2, 0)
+        case Color.green: b"ab"
+    }
+}
+```
+
+```types
+Block: []U8
+  AllocatorVar: void
+    TypeConstruction: Arena
+      Ident: Arena
+  Enum: enum01
+    SimpleType: U8
+    EnumVariant: ?
+    EnumVariant: ?
+  Var: void
+    Ident: enum01
+  Match: []U8
+    Ident: enum01
+    FieldAccess: enum01
+      SimpleType: enum01
+    Block: []mut U8
+      Call: []mut U8
+        FieldAccess: fun01
+          Ident: Arena
+          SimpleType: U8
+        Int: Int
+        Int: U8
+    FieldAccess: enum01
+      SimpleType: enum01
+    Block: []U8
+      String: []U8
+---
+enum01 = Color = red | green
+fun01  = fun(Arena, Int, U8) []mut U8
 ```
 
 **Open enum match with a subset arm, a variant arm, and else**

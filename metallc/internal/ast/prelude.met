@@ -1578,10 +1578,7 @@ pub fun Float.from_ascii_str(str []U8) !Float {
                 n += 1
             }
         }
-        -- todo: The explicit []U8 rebind only works around the type checker not
-        --       coercing []mut U8 to []U8 across if branches. Drop it once fixed.
-        let cleaned []U8 = buf[0..n]
-        cleaned
+        buf[0..n]
     }
     if str.len == 0 {
         return NumParseErr.empty

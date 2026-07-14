@@ -662,7 +662,8 @@ func (e *Engine) checkIf(if_ ast.If, typeHint *TypeID) (TypeID, TypeStatus) {
 	if thenType == e.neverTyp {
 		return elseType, TypeOK
 	}
-	if thenType != elseType {
+	unified, ok := e.unifyBranchTypes(thenType, elseType)
+	if !ok {
 		e.diag(
 			e.ast.Node(*if_.Else).Span,
 			"if branch type mismatch: expected %s, got %s",
@@ -671,7 +672,7 @@ func (e *Engine) checkIf(if_ ast.If, typeHint *TypeID) (TypeID, TypeStatus) {
 		)
 		return InvalidTypeID, TypeFailed
 	}
-	return thenType, TypeOK
+	return unified, TypeOK
 }
 
 func (e *Engine) checkWhen(when ast.When, typeHint *TypeID) (TypeID, TypeStatus) {
@@ -712,7 +713,8 @@ func (e *Engine) checkWhen(when ast.When, typeHint *TypeID) (TypeID, TypeStatus)
 			resultType = &bodyType
 			return TypeOK, true
 		}
-		if bodyType != *resultType {
+		unified, ok := e.unifyBranchTypes(*resultType, bodyType)
+		if !ok {
 			e.diag(
 				e.ast.Node(body).Span,
 				"when branch type mismatch: expected %s, got %s",
@@ -721,6 +723,7 @@ func (e *Engine) checkWhen(when ast.When, typeHint *TypeID) (TypeID, TypeStatus)
 			)
 			return TypeFailed, false
 		}
+		resultType = &unified
 		return TypeOK, true
 	}
 	for _, bodyNodeID := range bodyNodeIDs {

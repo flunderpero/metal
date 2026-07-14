@@ -752,6 +752,47 @@ fun main() void {
 123
 ```
 
+**branches unify mutable and immutable slices**
+
+One program covers all constructs that join branch values in a phi: `if` in
+both branch orders, `when`, and `match`. Each picks between a `[]U8` and a
+`[]mut U8` at runtime, and lengths differ per case so a wrong pick shows.
+
+```metall
+fun main() void {
+    let @a = Arena()
+    let i = b"abc"
+
+    let a = if true { i } else { @a.slice<U8>(2, 7) }
+    DebugIntern.print_int(a.len)
+    let b = if false { @a.slice<U8>(2, 7) } else { i }
+    DebugIntern.print_int(b.len)
+
+    let c = when {
+        case false: @a.slice<U8>(2, 7)
+        else: i
+    }
+    DebugIntern.print_int(c.len)
+
+    union Foo = Int | Bool
+    let u = Foo(true)
+    let d = match u {
+        case Int: i
+        case Bool: @a.slice<U8>(2, 7)
+    }
+    DebugIntern.print_int(d.len)
+    DebugIntern.print_int(d[0].to_int())
+}
+```
+
+```output
+3
+3
+3
+2
+7
+```
+
 **if yields the live value for every kind of diverging branch**
 
 One program exercises all four diversions (`return`, `panic`, `break`, `continue`),
