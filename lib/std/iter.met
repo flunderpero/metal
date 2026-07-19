@@ -1,3 +1,39 @@
+--- # Iterator Support
+
+    The canonical way to work with iterators is actually the `for` loop.
+    It is the form that makes intent the clearest most of the time.
+
+    However some idioms are harder to express in `for`-loops or require
+    iterator chaining.
+
+    ## Pipelines
+
+    Sometimes things are easier expressed with iterator pipelines. A loop
+    is a statement and runs once, where it stands. A pipeline is a value:
+    name it, pass it around, and consume it more than once. Each consumer
+    drives its own copy of the pipeline.
+
+        let lower = iter.pipe("Hello".iter()).filter(fun(a) { a.is_lower() })
+
+        lower.count()                                    -- 4
+        lower.any(fun(a) { a == 'o' })                   -- true
+        lower.map(fun(a) { a.to_u32() }).collect(8, @a)  -- [101, 108, 108, 111]
+
+    Written as loops, that is three loops, each repeating the filter.
+
+    ## Convenience Functions
+
+    Some common tasks like counting the elements of an iterator or finding
+    an element are a bit cumbersome to express in a `for` loop. This module
+    provides convenience functions like `find()`, `count()`, or `any()`.
+
+        let word = "hello"
+        iter.count(word.iter())                                      -- 5
+        iter.countf(word.iter(), fun(a) { a == 'l' })                -- 2
+        iter.find(word.iter(), fun(a) { a == 'o' })                  -- Option('o')
+        iter.any(word.iter(), fun(a) { a == 'z' })                   -- false
+        iter.find(word.iter(), fun(a) { a == 'z' }).or_default('?')  -- '?'
+---
 use std.list.List
 
 struct Skip {}
@@ -115,6 +151,29 @@ pub fun TakeWhileIter.next(t &mut TakeWhileIter) PipeIterVal<A> {
     }
 }
 
+struct SkipWhileIter<A, I PipeIter<A>> {
+    it I
+    f fun(A) Bool
+    skipping Bool
+}
+
+pub fun SkipWhileIter.next(t &mut SkipWhileIter) PipeIterVal<A> {
+    if not t.skipping {
+        return t.it.next()
+    }
+    match t.it.next() {
+        case None: None()
+        case Skip: Skip()
+        else a:
+            if t.f(a) {
+                Skip()
+            } else {
+                t.skipping = false
+                a
+            }
+    }
+}
+
 
 --- Iterator pipeline with adaptors that shape the iteration stream, e.g. `map()`, `filter()`, and
     consumers that end the iteration, e.g. `count()`, `find()`, `fold()`, `collect()`. ---
@@ -142,10 +201,17 @@ pub fun Pipeline.take(p Pipeline, n Int) Pipeline<A, TakeIter<A, I>> {
     Pipeline(TakeIter(p.it, n))
 }
 
---- Consume elements until the given `predicate` yields false. This consumes one element
-    more than matches - the first one that does not match. ---
+--- Consume elements until the given `predicate` yields false.
+
+    This consumes one element more than matches - the first one that does not match. ---
 pub fun Pipeline.take_while(p Pipeline, predicate fun(A) Bool) Pipeline<A, TakeWhileIter<A, I>> {
     Pipeline(TakeWhileIter(p.it, predicate)) 
+}
+
+--- Skip elements while the given `predicate` yields true, then yield the rest
+    starting with the first element that does not match. ---
+pub fun Pipeline.skip_while(p Pipeline, predicate fun(A) Bool) Pipeline<A, SkipWhileIter<A, I>> {
+    Pipeline(SkipWhileIter(p.it, predicate, true))
 }
 
 --- Chain two iterators together, i.e. first, read all elements from the current iterator
@@ -260,4 +326,44 @@ pub fun Pipeline.collect_list(p Pipeline, initial_capacity Int, @a Arena) &mut L
         }
     }
     l
+}
+
+--- Count all elements in the iterator. ---
+pub fun count<I Iter>(it I) Int {
+    mut res = 0
+    for _ in it {
+        res += 1
+    }
+    res
+}
+
+--- Count all elements in the iterator that match the given predicate. ---
+pub fun countf<A, I Iter<A>>(it I, pred fun(A) Bool) Int {
+    mut res = 0
+    for x in it {
+        if pred(x) { 
+            res += 1
+        }
+    }
+    res
+}
+
+--- Find the first matching element in the iterator. ---
+pub fun find<A, I Iter<A>>(it I, pred fun(A) Bool) ?A {
+    for x in it {
+        if pred(x) {
+            return x
+        }
+    }
+    None()
+}
+
+--- Test if any element in the iterator matches the predicate. ---
+pub fun any<A, I Iter<A>>(it I, pred fun(A) Bool) Bool {
+    for x in it {
+        if pred(x) {
+            return true
+        }
+    }
+    false
 }

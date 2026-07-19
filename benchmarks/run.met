@@ -25,6 +25,8 @@ let benchmarks = [
     Benchmark("iter", "take", 0.90, 2.40, 2.40),
     --- take_while a late threshold then fold: an early-exit traversal. ---
     Benchmark("iter", "take_while", 1.00, 1.00, 1.00),
+    --- skip_while to a late threshold then fold the tail: a discarding scan. ---
+    Benchmark("iter", "skip_while", 0.60, 1.00, 4.00),
     --- Collect the pipeline into a List: an allocating, growing sink. ---
     Benchmark("iter", "collect", 0.95, 1.00, 1.40),
 

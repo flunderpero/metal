@@ -64,6 +64,12 @@ fn main() {
                 .fold(0u64, |acc, x| acc.wrapping_add(x));
             println!("take_while: {}", r);
         }
+        "skip_while" => {
+            let threshold = hash(499_999_990).wrapping_mul(17).wrapping_add(42);
+            let r = pipeline().skip_while(|&x| x != threshold)
+                .fold(0u64, |acc, x| acc.wrapping_add(x));
+            println!("skip_while: {}", r);
+        }
         other => {
             eprintln!("Unknown mode: {}", other);
             std::process::exit(1);

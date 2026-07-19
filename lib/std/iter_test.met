@@ -33,6 +33,16 @@ fun main() void {
             sut
                 .take_while(fun(a) { a != 'O' })
                 .collect_list(16, @local).as_slice())
+        -- skip_while()
+        try test.eq(['O'][..],
+            sut
+                .skip_while(fun(a) { a != 'O' })
+                .collect_list(16, @local).as_slice())
+        try test.eq(['H', 'E', 'L', 'L', 'O'][..],
+            sut
+                .skip_while(fun(a) { a == 'z' })
+                .collect_list(16, @local).as_slice())
+        try test.eq(0, sut.skip_while(fun(a) { a.is_upper() }).count())
         -- fold()
         try test.eq(
             'H'.to_u32() + 'E'.to_u32() + 'L'.to_u32() + 'L'.to_u32() + 'O'.to_u32(),
@@ -56,6 +66,22 @@ fun main() void {
         try test.eq(Option('L'), it.next())
         try test.eq(Option('O'), it.next())
         try test.eq(Option<Rune>(None()), it.next())
+    })
+    suite.test("count", fun() !void {
+        try test.eq(5, iter.count("hello".iter()))
+        try test.eq(0, iter.count("".iter()))
+    })
+    suite.test("countf", fun() !void {
+        try test.eq(2, iter.countf("hello".iter(), fun(a) { a == 'l' }))
+        try test.eq(0, iter.countf("hello".iter(), fun(a) { a == 'z' }))
+    })
+    suite.test("find", fun() !void {
+        try test.eq(Option('o'), iter.find("hello".iter(), fun(a) { a == 'o' }))
+        try test.eq(Option<Rune>(None()), iter.find("hello".iter(), fun(a) { a == 'z' }))
+    })
+    suite.test("any", fun() !void {
+        try test.eq(true, iter.any("hello".iter(), fun(a) { a == 'e' }))
+        try test.eq(false, iter.any("hello".iter(), fun(a) { a == 'z' }))
     })
     _ = suite.run()
 }

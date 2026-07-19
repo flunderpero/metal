@@ -121,6 +121,29 @@ func main() {
 			acc += y
 		}
 		fmt.Printf("take_while: %d\n", acc)
+	case "skip_while":
+		threshold := hash(499_999_990)*17 + 42
+		var acc uint64
+		i := uint64(0)
+		// Search and sum split into two loops so the search phase has no
+		// loop-carried state.
+		for ; i < N; i++ {
+			h := hash(i)
+			if h%3 == 0 {
+				continue
+			}
+			if h*17+42 == threshold {
+				break
+			}
+		}
+		for ; i < N; i++ {
+			h := hash(i)
+			if h%3 == 0 {
+				continue
+			}
+			acc += h*17 + 42
+		}
+		fmt.Printf("skip_while: %d\n", acc)
 	case "collect":
 		buf := make([]uint64, 0, 1024)
 		for i := uint64(0); i < N; i++ {

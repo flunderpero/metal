@@ -92,6 +92,23 @@ int main(int argc, char **argv) {
             acc += y;
         }
         printf("take_while: %llu\n", (unsigned long long)acc);
+    } else if (!strcmp(mode, "skip_while")) {
+        uint64_t threshold = hash(499999990ULL) * 17 + 42;
+        uint64_t acc = 0;
+        uint64_t i = 0;
+        /* Search and sum split into two loops so the search phase has no
+         * loop-carried state and can vectorize. */
+        for (; i < N; i++) {
+            uint64_t h = hash(i);
+            if (h % 3 == 0) continue;
+            if (h * 17 + 42 == threshold) break;
+        }
+        for (; i < N; i++) {
+            uint64_t h = hash(i);
+            if (h % 3 == 0) continue;
+            acc += h * 17 + 42;
+        }
+        printf("skip_while: %llu\n", (unsigned long long)acc);
     } else if (!strcmp(mode, "collect")) {
         size_t cap = 1024;
         uint64_t *buf = (uint64_t *)malloc(cap * sizeof(uint64_t));

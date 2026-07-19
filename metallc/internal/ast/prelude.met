@@ -1278,6 +1278,10 @@ pub fun Result.is_ok(r Result) Bool {
     }
 }
 
+pub fun Result.or_default(r Result, default T) T {
+    try r else { return default }
+}
+
 --- Number conversion errors. ---
 pub enum NumConvErr Err = out_of_range
 

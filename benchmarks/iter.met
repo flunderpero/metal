@@ -88,6 +88,12 @@ pub fun main() !void {
             .take_while(fun[threshold](x) { x != threshold })
             .fold(U64(0), fun(acc, x) { acc +% x })
         io.println(result)
+    case mode.eq("skip_while"):
+        let threshold = (hash(U64(499999990)) *% 17) +% 42
+        let result = it
+            .skip_while(fun[threshold](x) { x != threshold })
+            .fold(U64(0), fun(acc, x) { acc +% x })
+        io.println(result)
     else:
         panic("unknown mode")
     }
