@@ -12,9 +12,11 @@
 //   - Each scope gets a unique TaintID (its ScopeTaint).
 //   - `&x` PREPENDS {scope where x lives} to x's chain. For `mut z = &mut y`
 //     then `&z`, the chain is [{scope(z)}, {scope(y)}].
-//   - `x.*` DROPS the head: x.chain[1:]. The depth-d slot is chain[d].
+//   - `x.*` DROPS the head (a sticky TAIL taint survives, see dropHeadByShift).
+//     The depth-d slot is chain[d].
 //   - A read of `x.f` carries the container's chain only if the result type
-//     contains a ref/alloc; a scalar read carries {}.
+//     contains a ref/alloc; a scalar read carries {}. A read THROUGH a ref
+//     (or out of a slice) also drops the head: the value lives one deref in.
 //   - Writing `p.* = rhs` checks rhs against storageScopes(p.*), which is
 //     chain(p)[0] (where p points). `w.*.*` consults chain(w)[1], the depth-2
 //     slot, so the dangling write is caught at the exact depth.
@@ -47,9 +49,11 @@ import (
 //     tags a slot with the enclosing scope's taint and `&a` borrows it. Inner
 //     scopes are shorter-lived, so a value carrying an inner scope's taint must
 //     not leave that scope, that leaving is the dangling-reference ESCAPE.
-//   - PARAM taint: one per reference-carrying function parameter, standing for
+//   - PARAM taint: per reference-carrying function parameter, standing for
 //     caller-provided storage of UNKNOWN lifetime. It belongs to no scope, so it
 //     never escapes inside the body; whether it escapes is decided at call sites.
+//     A param gets two: its own backing at depth 0 and a sticky TAIL taint for
+//     everything deeper (see analyzeFunParam).
 type TaintID int
 
 func (t TaintID) String() string { return fmt.Sprintf("a%d", t) }
@@ -103,17 +107,6 @@ func (c Chain) Prepend(head TaintSet) Chain {
 	out = append(out, head)
 	out = append(out, c...)
 	return out
-}
-
-// DropHead builds `x.*` from x's chain: drop the immediate borrow so chain[d]
-// becomes the depth-(d+1) storage of x.
-//
-//	w.chain = [{scope(z)}, {scope(y)}]; w.chain.DropHead() = [{scope(y)}]
-func (c Chain) DropHead() Chain {
-	if len(c) == 0 {
-		return nil
-	}
-	return slices.Clone(c[1:])
 }
 
 // HeadTaintSet returns chain[0], the immediate storage a ref points at. An empty
@@ -225,7 +218,7 @@ func newScopeState(scope *ast.Scope, scopeTaint TaintID) *ScopeState {
 // slice/ref (an element), whose storage is one deref past the param's own backing.
 // Applying a shift-d flow at a call site drops the argument's first d storage
 // levels, so copying an element out of a stack-backed slice does not drag the
-// stack backing along (a param taint in those levels survives, see dropHeadByShift).
+// stack backing along (a tail taint in those levels survives, see dropHeadByShift).
 //
 //	fun foo(a &Int) &Int { a }
 //	  --> ReturnTaints: {0: 0}            (param 0 reaches the return whole)
@@ -285,6 +278,8 @@ type LifetimeCheck struct {
 	chains         map[ast.NodeID]Chain          // each analyzed node's result: the storage its value reaches
 	funEffects     map[ast.NodeID]*FunEffects    // each analyzed function's param-flow summary
 	closureResults map[ast.NodeID]Chain          // closure Fun node --> chain its BODY returns
+	returnChains   map[ast.NodeID]Chain          // Fun node --> merged chains of its early returns
+	tailTaintDepth map[TaintID]int               // param TAIL taints: sticky under drops, and their deref depth
 	taintOrigin    map[TaintID]ast.NodeID        // which &x created this taint (for blaming in diagnostics)
 	status         map[ast.NodeID]analysisStatus // visitation state per node (cache + cycle guard)
 	shapeContracts *shapeContractsCheck
@@ -341,6 +336,8 @@ func NewLifetimeAnalyzer(a *ast.AST, g *ast.ScopeGraph, env *TypeEnv, funs []Fun
 		chains:         map[ast.NodeID]Chain{},
 		funEffects:     map[ast.NodeID]*FunEffects{},
 		closureResults: map[ast.NodeID]Chain{},
+		returnChains:   map[ast.NodeID]Chain{},
+		tailTaintDepth: map[TaintID]int{},
 		taintOrigin:    map[TaintID]ast.NodeID{},
 		status:         map[ast.NodeID]analysisStatus{},
 		shapeContracts: nil,
@@ -492,7 +489,7 @@ func (a *LifetimeCheck) projection(nodeID ast.NodeID) (target ast.NodeID, throug
 //	x          (var)      --> x.chain.Prepend({scope(x)})
 //	x.f / x[i] (x value)  --> root.chain.Prepend({storageScope(root)})
 //	x.f / x[i] (x a ref)  --> x.chain (the ref already points into the referent)
-//	x.*                   --> x.chain.DropHead() (one level past x's referent)
+//	x.*                   --> x.chain (aliases x: same referent, same reach)
 func (a *LifetimeCheck) placeChain(nodeID ast.NodeID) Chain {
 	if target, throughRef, ok := a.projection(nodeID); ok {
 		// `&p.f` through a ref points at storage in the referent, same depth-0
@@ -510,8 +507,9 @@ func (a *LifetimeCheck) placeChain(nodeID ast.NodeID) Chain {
 		}
 		return vt.Chain.Prepend(TaintSet{vt.StorageTaint})
 	case ast.Deref:
-		// `&x.*` points one level past x's referent: x.chain.DropHead().
-		return a.flow(kind.Expr).DropHead()
+		// `&x.*` aliases x: it points at x's referent (chain[0]) and reaches
+		// onward exactly what x reaches.
+		return a.flow(kind.Expr)
 	default:
 		return nil
 	}
@@ -582,20 +580,28 @@ func (a *LifetimeCheck) projectionSource(nodeID ast.NodeID) (ast.NodeID, int) {
 			return root, depth + 1
 		}
 		return root, depth
+	case ast.SubSlice:
+		// A subslice points at the same data as its target (+0), so peel through
+		// it for a slice target. A value-array subslice borrows the array's own
+		// storage and is not a projection past it.
+		if _, isSlice := a.env.TypeOfNode(kind.Target).Kind.(SliceType); isSlice {
+			return a.projectionSource(kind.Target)
+		}
+		return nodeID, 0
 	default:
 		return nodeID, 0
 	}
 }
 
 // dropHeadByShift consumes a chain at deref depth `shift`: it drops the first
-// `shift` levels but keeps any PARAM taints found there, merged into the new head.
-// A param taint stands for caller storage at every depth, so it survives the drop
-// (without this, dropping a slice param's backing to model an element copy would
-// lose the borrow entirely and miss real escapes). A scope taint in the dropped
-// prefix is the container's own backing, which an element copy does not carry, so
-// it is correctly dropped. This is how a function effect's shift is applied to a
-// concrete argument: an element copied out of a stack-backed slice (shift 1) does
-// not drag the stack backing along, but a param-backed slice keeps its caller taint.
+// `shift` levels but keeps any TAIL taints found there, merged into the new head.
+// A tail taint stands for caller storage at every depth from its own on, so it
+// survives the drop (without this, dropping a slice param's backing to model an
+// element copy would lose the borrow entirely and miss real escapes). Any other
+// taint in the dropped prefix is storage of an exactly-known depth, which the
+// projected value no longer reaches, so it is correctly dropped. This is both
+// how a read consumes a container (`it.data` sheds the receiver's own slot) and
+// how a function effect's shift is applied to a concrete argument.
 func (a *LifetimeCheck) dropHeadByShift(chain Chain, shift int) Chain {
 	if shift <= 0 {
 		return chain
@@ -604,7 +610,7 @@ func (a *LifetimeCheck) dropHeadByShift(chain Chain, shift int) Chain {
 	var retained TaintSet
 	for _, level := range chain[:cut] {
 		for _, t := range level {
-			if a.scopeByTaint[t] == nil {
+			if _, tail := a.tailTaintDepth[t]; tail {
 				retained = retained.Merge(TaintSet{t})
 			}
 		}
@@ -618,21 +624,6 @@ func (a *LifetimeCheck) dropHeadByShift(chain Chain, shift int) Chain {
 	}
 	tail[0] = tail[0].Merge(retained)
 	return tail
-}
-
-// blockResultExpr returns the expression a block yields: its last expression, or
-// the returned expression when that is an explicit `return`. Used to read the
-// deref shift of a function whose result is a direct projection (`fun f(s) { s[0] }`).
-func (a *LifetimeCheck) blockResultExpr(blockNodeID ast.NodeID) ast.NodeID {
-	block, ok := a.ast.Node(blockNodeID).Kind.(ast.Block)
-	if !ok || len(block.Exprs) == 0 {
-		return blockNodeID
-	}
-	last := block.Exprs[len(block.Exprs)-1]
-	if ret, ok := a.ast.Node(last).Kind.(ast.Return); ok {
-		return ret.Expr
-	}
-	return last
 }
 
 // analyzeIdent: reading a variable yields its value chain.
@@ -650,7 +641,7 @@ func (a *LifetimeCheck) analyzeIdent(nodeID ast.NodeID, ident ast.Ident) {
 // storage, gated by the result type so a scalar deref carries nothing:
 //
 //	sum + r.*   (r &Int)         --> [] : reading the Int does not poison sum
-//	w.* (w &mut &Int)            --> w.chain.DropHead() : still a ref chain
+//	w.* (w &mut &Int)            --> w.chain dropped by one : still a ref chain
 func (a *LifetimeCheck) analyzeDeref(nodeID ast.NodeID, deref ast.Deref) {
 	a.ast.Walk(nodeID, a.Check)
 	if !a.nodeCanEscape(nodeID) {
@@ -658,7 +649,7 @@ func (a *LifetimeCheck) analyzeDeref(nodeID ast.NodeID, deref ast.Deref) {
 		a.debug(1, nodeID, "analyzeDeref: [] (gated)")
 		return
 	}
-	chain := a.flow(deref.Expr).DropHead()
+	chain := a.dropHeadByShift(a.flow(deref.Expr), 1)
 	a.chains[nodeID] = chain
 	a.debug(1, nodeID, "analyzeDeref: %s", chain)
 }
@@ -725,15 +716,24 @@ func (a *LifetimeCheck) analyzeFieldAccess(nodeID ast.NodeID, fa ast.FieldAccess
 
 // gatedRead implements the TYPE-GATED read for `x.f`, `x[i]`. If the result
 // type can escape (ref/alloc/slice/ffi ptr), the read yields the container's
-// chain (conservative: the field reaches whatever the container reaches); a
-// scalar read yields []. This keeps scalar reads (`sum + x.f`) from poisoning
-// accumulators while still tracking borrowed storage that leaves through a
-// slice or ref field.
+// chain; a scalar read yields []. This keeps scalar reads (`sum + x.f`) from
+// poisoning accumulators while still tracking borrowed storage that leaves
+// through a slice or ref field.
+//
+// A read THROUGH a ref (or out of a slice) yields a value one deref past the
+// container, so it drops the container's own backing: `it.data` for a `&mut It`
+// receiver borrows what `data` points at, not the receiver's slot (a param tail
+// taint survives the drop, see dropHeadByShift). A value-container read stays at
+// the same depth: `localIt.data` reaches exactly what `localIt` reaches.
 func (a *LifetimeCheck) gatedRead(resultNodeID, containerNodeID ast.NodeID) Chain {
 	if !a.nodeCanEscape(resultNodeID) {
 		return nil
 	}
-	return a.flow(containerNodeID)
+	chain := a.flow(containerNodeID)
+	if _, throughRef, ok := a.projection(resultNodeID); ok && throughRef {
+		chain = a.dropHeadByShift(chain, 1)
+	}
+	return chain
 }
 
 // isModuleFieldAccess returns true if the FieldAccess targets a module.
@@ -840,7 +840,7 @@ func (a *LifetimeCheck) analyzeArenaAllocCall(nodeID ast.NodeID, call ast.Call) 
 	var contents Chain
 	for _, argNodeID := range call.Args {
 		argTypeID := a.env.TypeOfNode(argNodeID).ID
-		if a.typeContains(argTypeID, borrowRefOrAllocator|borrowShape|borrowClosure) {
+		if a.typeContains(argTypeID, borrowAny|borrowShape) {
 			contents = contents.Merge(a.flow(argNodeID))
 		}
 	}
@@ -1058,21 +1058,20 @@ func (a *LifetimeCheck) analyzeCall(nodeID ast.NodeID, call ast.Call) { //nolint
 		}
 	}
 
-	// Map param chains into the return value, dropping each param's backing by the
-	// shift the callee consumed it at (plus the arg's own projection depth, so
-	// `f(s[0])` consumes one level deeper than `f(s)`).
+	// Map param chains into the return value, dropping each param's backing by
+	// the shift the callee consumed it at. An argument that is itself a
+	// projection (`f(s[0])`) already carries the element's chain, so no extra
+	// depth is added here.
 	var result Chain
 	for paramIdx, shift := range effects.ReturnTaints {
-		_, argDepth := a.projectionSource(args[paramIdx])
-		result = result.Merge(a.dropHeadByShift(a.flow(args[paramIdx]), shift+argDepth))
+		result = result.Merge(a.dropHeadByShift(a.flow(args[paramIdx]), shift))
 	}
 	// Apply side effects: write each source arg through its target arg.
 	//   fun foo(a &mut Foo, b &Int) { a.one = b }
 	//   --> foo(&mut y, &z) checks &z against y's storage and merges it in.
 	for targetIdx, srcShifts := range effects.SideEffects {
 		for srcIdx, shift := range srcShifts {
-			_, argDepth := a.projectionSource(args[srcIdx])
-			a.writeThroughArg(nodeID, args[targetIdx], a.flow(args[srcIdx]), shift+argDepth)
+			a.writeThroughArg(nodeID, args[targetIdx], a.flow(args[srcIdx]), shift)
 		}
 	}
 	// If the callee returns noescape, the result must not escape the scope where
@@ -1082,7 +1081,7 @@ func (a *LifetimeCheck) analyzeCall(nodeID ast.NodeID, call ast.Call) { //nolint
 	// meaningful when the return can carry a reference; on a value return
 	// (`noescape Int`) nothing is reachable to dangle.
 	if calleeFun.NoescapeReturn && a.typeContains(calleeFun.Return, borrowAny) {
-		result = result.Merge(Chain{TaintSet{a.scopeState(nodeID).ScopeTaint}})
+		result = result.Merge(Chain{TaintSet{a.noescapeTaint(nodeID)}})
 	}
 	// Carry whatever the callee contributes through its OWN chain (not via any
 	// argument): the captures a closure returns, or a fun-typed param's
@@ -1129,13 +1128,26 @@ func (a *LifetimeCheck) closureCallContribution(callID, callee, declID ast.NodeI
 	return nil
 }
 
+// noescapeTaint mints the taint that confines a noescape call result to the
+// scope the call was made in. It acts as that scope's own taint (local to it, so
+// leaving is an escape) but is sticky under drops, so a projection out of the
+// noescape value (`a(&h).value`) stays confined. A fresh taint per call keeps
+// the stickiness from bleeding into the scope's ordinary taint.
+func (a *LifetimeCheck) noescapeTaint(nodeID ast.NodeID) TaintID {
+	ss := a.scopeState(nodeID)
+	t := a.newTaintID()
+	a.scopeByTaint[t] = ss.Scope
+	a.tailTaintDepth[t] = 0
+	ss.LocalTaints = ss.LocalTaints.Merge(TaintSet{t})
+	return t
+}
+
 // applyBuiltinEffects applies pre-defined lifetime effects for a builtin function call.
 func (a *LifetimeCheck) applyBuiltinEffects(nodeID ast.NodeID, effects FunEffects) {
 	args := a.env.CallArgNodes(nodeID)
 	var result Chain
 	for paramIdx, shift := range effects.ReturnTaints {
-		_, argDepth := a.projectionSource(args[paramIdx])
-		result = result.Merge(a.dropHeadByShift(a.flow(args[paramIdx]), shift+argDepth))
+		result = result.Merge(a.dropHeadByShift(a.flow(args[paramIdx]), shift))
 	}
 	a.chains[nodeID] = result
 }
@@ -1146,10 +1158,10 @@ func (a *LifetimeCheck) applyPessimisticEffects(nodeID ast.NodeID, call ast.Call
 	args := a.env.CallArgNodes(nodeID)
 	allArgs := a.mergeFlows(args)
 	funType := base.Cast[FunType](a.env.TypeOfNode(call.Callee).Kind)
-	if a.typeContains(funType.Return, borrowRefOrAllocator|borrowShape) {
+	if a.typeContains(funType.Return, borrowRefOrAllocator|borrowShape|borrowClosure) {
 		result := allArgs
 		if funType.NoescapeReturn && a.typeContains(funType.Return, borrowAny) {
-			result = result.Merge(Chain{TaintSet{a.scopeState(nodeID).ScopeTaint}})
+			result = result.Merge(Chain{TaintSet{a.noescapeTaint(nodeID)}})
 		}
 		// Carry closure captures / fun-typed-param caller-taints through the
 		// call (see closureCallContribution). Empty for ordinary named/method calls.
@@ -1174,19 +1186,30 @@ func (a *LifetimeCheck) applyPessimisticEffects(nodeID ast.NodeID, call ast.Call
 //
 // `shift` is the deref depth the callee consumed the source at (see FunEffects):
 // an element copied out of a slice (shift 1) writes only what the elements point
-// at, not the source slice's own backing.
+// at, not the source slice's own backing, so the raw argument chain is dropped
+// by that much first.
 func (a *LifetimeCheck) writeThroughArg(nodeID, arg ast.NodeID, src Chain, shift int) {
+	src = a.dropHeadByShift(src, shift)
 	// Applying a callee's side effect is itself a write through the arg's storage,
 	// so a caller that forwards a &mut param inherits the effect.
 	a.checkWrite(nodeID, src, a.flow(arg).HeadTaintSet(), shift, "via mutation of outer variable")
 	// Peel a leading `&`/`&mut` to find the referenced variable to accumulate
 	// into. A computed pointer (e.g. `identity(&mut y)`) has no root ident, so
-	// the escape check above is the only effect.
+	// the escape check above is the only effect. The deposit lands one deref
+	// past a ref/slice-valued argument (the callee writes into its referent),
+	// but directly into the contents of a `&`-taken place.
 	target := arg
+	var depth int
 	if ref, ok := a.ast.Node(arg).Kind.(ast.Ref); ok {
 		target = ref.Target
+		_, depth = a.projectionSource(target)
+	} else {
+		_, depth = a.projectionSource(arg)
+		if a.isReferenceType(a.env.TypeOfNode(arg).ID) {
+			depth++
+		}
 	}
-	a.accumulateIntoRoot(nodeID, a.placeRoot(target), src, shift)
+	a.accumulateIntoRoot(nodeID, a.placeRoot(target), src, depth)
 }
 
 // analyzeMatch: the result is the union of the arm bodies (like analyzeIf). A
@@ -1204,19 +1227,14 @@ func (a *LifetimeCheck) analyzeMatch(nodeID ast.NodeID, match ast.Match) {
 			// A reference binding (`case Foo &x`) aliases the matched value's storage,
 			// so it always carries the matched value's reach. A value binding only
 			// propagates taint when a matched variant type can itself carry a borrow
-			// (a ref, allocator, or raw ffi pointer): `case Err e:` on a union that
-			// also holds `&mut File` must not taint `e`, but a value that borrows an
-			// arena through an ffi pointer must keep that borrow when unwrapped.
+			// (a bare slice included: it is a borrow of its backing): `case Err e:`
+			// on a union that also holds `&mut File` must not taint `e`.
 			bindingChain := exprChain
 			if !arm.Ref {
 				carries := false
 				for _, p := range arm.Patterns {
-					// borrowSlice is intentionally excluded: slice taint through
-					// container methods is too coarse to keep on a value binding
-					// without false positives (it would flag returning a slice read
-					// out of a local iterator that borrows a longer-lived param).
 					if pt := a.env.TypeOfNode(p); pt != nil &&
-						a.typeContains(pt.ID, borrowRefOrAllocator|borrowFFIPtr|borrowClosure) {
+						a.typeContains(pt.ID, borrowAny) {
 						carries = true
 						break
 					}
@@ -1348,7 +1366,7 @@ func (a *LifetimeCheck) elseBindingChain(match ast.Match, exprChain Chain) Chain
 		}
 	}
 	if slices.ContainsFunc(uncoveredVariants(covered, union), func(t TypeID) bool {
-		return a.typeContains(t, borrowRefOrAllocator|borrowFFIPtr|borrowClosure)
+		return a.typeContains(t, borrowAny)
 	}) {
 		return exprChain
 	}
@@ -1430,20 +1448,26 @@ func (a *LifetimeCheck) analyzeVar(nodeID ast.NodeID, varNode ast.Var) {
 }
 
 // analyzeFunParam: a param whose type can escape (ref, alloc, slice, ffi ptr)
-// gets a unique caller PARAM-TAINT (distinct from the function body's scope
+// gets unique caller PARAM-TAINTS (distinct from the function body's scope
 // taint). A param-taint is not any scope's LocalTaint, so a value carrying it
-// never escapes inside the body; escapes are only decided at call sites. Slices
-// get a param-taint so returning one is caught by noescape, but they are not
-// side-effect SOURCES (see analyzeFun). A `fun() &Int` param also gets a
-// param-taint so calling it carries an identity ReturnTaints can pick up: in
-// `fun apply(f fun() &Int) &Int { f() }`, `f()` must reach the return value.
+// never escapes inside the body; escapes are only decided at call sites.
+//
+// The chain has TWO levels: chain[0] is the param's own backing (what a ref or
+// slice immediately points at), chain[1] is everything reachable further in,
+// which is opaque, so its taint is a TAIL taint: sticky under drops (a deeper
+// projection still reaches caller storage) and carrying depth 1, the shallowest
+// deref shift it can stand for (see recordReturnShift). This is what lets
+// `it.data` (a slice field read through a &mut receiver) keep the caller borrow
+// while shedding the receiver's own slot.
 func (a *LifetimeCheck) analyzeFunParam(nodeID ast.NodeID, param ast.FunParam) {
 	a.ast.Walk(nodeID, a.Check)
 	ss := a.scopeState(nodeID)
 	var callerChain Chain
 	paramTypeID := a.env.TypeOfNode(nodeID).ID
 	if a.typeContains(paramTypeID, borrowAny|borrowShape) || a.funTypeReturnCanEscape(paramTypeID) {
-		callerChain = Chain{TaintSet{a.newTaintID()}}
+		tail := a.newTaintID()
+		a.tailTaintDepth[tail] = 1
+		callerChain = Chain{TaintSet{a.newTaintID()}, TaintSet{tail}}
 	}
 	ss.Vars[param.Name.Name] = &VarTaint{nodeID, ss.ScopeTaint, callerChain}
 	a.debug(1, nodeID, "analyzeFunParam: %s scope=%s callerChain=%s", param.Name.Name, ss.ID(), callerChain)
@@ -1605,7 +1629,8 @@ func (a *LifetimeCheck) analyzeAssign(nodeID ast.NodeID, assign ast.Assign) {
 		// exact depth. We accumulate rhs into the root pointer's chain but do not
 		// write back into the specific pointee (unobservable without aliases).
 		a.checkWrite(nodeID, rhs, a.storageScopes(assign.LHS), shift, "via deref assignment")
-		a.accumulateIntoRoot(nodeID, a.placeRoot(assign.LHS), rhs, shift)
+		_, placeDepth := a.projectionSource(assign.LHS)
+		a.accumulateIntoRoot(nodeID, a.placeRoot(assign.LHS), rhs, placeDepth)
 	default:
 		panic(base.Errorf("unknown LHS kind: %T", lhsKind))
 	}
@@ -1618,13 +1643,17 @@ func (a *LifetimeCheck) analyzeAssign(nodeID ast.NodeID, assign ast.Assign) {
 // writeInto implements the WRITE RULE for `place = rhs` where place is a
 // field/index projection. It checks rhs against the storage the place writes
 // into, then accumulates rhs into the root variable so the mutation is visible
-// everywhere (this replaces the block-end propagation pass).
+// everywhere (this replaces the block-end propagation pass). The accumulation
+// seats rhs at the PLACE's deref depth from the root: `r.data = arr[..]` for a
+// ref r deposits into the referent's contents, one deref past r, so a later
+// through-ref read of `r.data` (which drops one level) still sees the borrow.
 //
 //	struct Foo { one &Int }
 //	mut y = Foo(&x); { mut z = 99; y.one = &z }  --> &z escapes y's scope
 func (a *LifetimeCheck) writeInto(nodeID ast.NodeID, place ast.NodeID, rhs Chain, shift int, detail string) {
 	a.checkWrite(nodeID, rhs, a.storageScopes(place), shift, detail)
-	a.accumulateIntoRoot(nodeID, a.placeRoot(place), rhs, shift)
+	_, placeDepth := a.projectionSource(place)
+	a.accumulateIntoRoot(nodeID, a.placeRoot(place), rhs, placeDepth)
 }
 
 // placeRoot peels field/index/deref projections to the root expression.
@@ -1651,10 +1680,10 @@ func (a *LifetimeCheck) placeRoot(place ast.NodeID) ast.NodeID {
 // accumulateIntoRoot merges rhs into the root variable's chain (per depth),
 // writing into the variable's DECLARING scope so the mutation is visible
 // everywhere. This powers function SideEffects and closure capture writes, and
-// replaces the block-end propagation. `shift` places the value at the element
-// depth it is written at, so `copy[i] = src[i]` records that copy reaches src's
-// elements one level in, not src's backing.
-func (a *LifetimeCheck) accumulateIntoRoot(nodeID ast.NodeID, root ast.NodeID, rhs Chain, shift int) {
+// replaces the block-end propagation. `depth` is the written place's deref
+// depth from the root, so `copy[i] = src[i]` records that copy reaches the
+// deposited borrow at its element level, not at its own backing.
+func (a *LifetimeCheck) accumulateIntoRoot(nodeID ast.NodeID, root ast.NodeID, rhs Chain, depth int) {
 	ident, ok := a.ast.Node(root).Kind.(ast.Ident)
 	if !ok {
 		return
@@ -1663,17 +1692,18 @@ func (a *LifetimeCheck) accumulateIntoRoot(nodeID ast.NodeID, root ast.NodeID, r
 	if vt == nil {
 		return
 	}
-	vt.Chain = vt.Chain.Merge(a.dropHeadByShift(rhs, shift).ShiftDown(shift))
+	vt.Chain = vt.Chain.Merge(rhs.ShiftDown(depth))
 	a.debug(1, nodeID, "accumulateIntoRoot: %s += %s --> %s", ident.Name, rhs, vt.Chain)
 }
 
 // checkWrite handles a write of rhs into `storage`: it reports an in-function
 // escape and records the cross-function side effect a forwarding caller inherits.
-// Both halves belong to every write through a referenced place. `shift` drops the
-// rhs's backing for an element write (see dropHeadByShift), and is recorded so a
-// forwarding caller re-applies the same drop to its own concrete argument.
+// Both halves belong to every write through a referenced place. rhs must already
+// sit at the depth it is written at (a projection's chain is dropped at the
+// read); `shift` is only recorded, so a forwarding caller re-applies the same
+// drop to its own raw argument.
 func (a *LifetimeCheck) checkWrite(nodeID ast.NodeID, rhs Chain, storage TaintSet, shift int, detail string) {
-	src := a.dropHeadByShift(rhs, shift).CarriedTaints()
+	src := rhs.CarriedTaints()
 	a.checkEscape(nodeID, src, storage, detail)
 	if len(src) == 0 {
 		return
@@ -1763,7 +1793,8 @@ func (a *LifetimeCheck) analyzeReturn(nodeID ast.NodeID, ret ast.Return) {
 	a.chains[nodeID] = chain
 	taints := chain.CarriedTaints()
 	// Walk up scopes from the return to the enclosing function. At each scope,
-	// the return escapes if it carries a taint local to that scope.
+	// the return escapes if it carries a taint local to that scope; the value
+	// then exits the scope, so its local taints are stripped from what flows on.
 	scope := a.scopeGraph.NodeScope(nodeID)
 	for scope != nil {
 		if _, isFun := a.ast.Node(scope.Node).Kind.(ast.Fun); isFun {
@@ -1773,7 +1804,16 @@ func (a *LifetimeCheck) analyzeReturn(nodeID ast.NodeID, ret ast.Return) {
 		if taints.ContainsAny(ss.LocalTaints) {
 			a.diagEscape(ret.Expr, taints, ss, "via return")
 		}
+		chain = chain.Without(ss.LocalTaints)
 		scope = scope.Parent
+	}
+	// A mid-block return never reaches the block-result chain, so record it on
+	// the enclosing function: the summary must see EVERY path a param takes to
+	// the return value, or a caller drops too much (recordReturnShift keeps the
+	// shallowest shift across paths).
+	if len(a.analyzingFun) > 0 {
+		funID := a.analyzingFun[len(a.analyzingFun)-1]
+		a.returnChains[funID] = a.returnChains[funID].Merge(chain)
 	}
 }
 
@@ -1850,9 +1890,12 @@ func (a *LifetimeCheck) analyzeFun(nodeID ast.NodeID, fun ast.Fun) {
 		}
 	}
 
-	// Now analyze the body.
+	// Now analyze the body. The result chain is the block's fall-through chain
+	// plus every early return's (reset first: instance re-analysis reruns the
+	// body with fresh taints).
+	a.returnChains[nodeID] = nil
 	a.Check(fun.Block)
-	blockChain := a.flow(fun.Block)
+	blockChain := a.flow(fun.Block).Merge(a.returnChains[nodeID])
 	blockTaints := blockChain.CarriedTaints()
 
 	effects := &FunEffects{
@@ -1869,27 +1912,17 @@ func (a *LifetimeCheck) analyzeFun(nodeID ast.NodeID, fun ast.Fun) {
 			break
 		}
 	}
-	// Which param taints reach the return value, and at what deref depth? A param's
-	// backing sits at depth 0; an element it yields sits one level in, so the call
-	// site drops that much of the argument's backing (see dropHeadByShift).
-	for depth, level := range blockChain {
-		for _, t := range level {
-			if idx, ok := paramTaintToIdx[t]; ok {
-				recordReturnShift(effects, idx, depth)
-			}
+	// Which param taints reach the return value, and at what deref depth? The
+	// shift is the TAINT's own depth, not its chain position: an exact taint
+	// (depth 0) means the caller keeps the whole argument, a tail taint stands
+	// for its opaque depth. Positions are deliberately not consulted: an
+	// EMBEDDED argument (`@a.new(p)` seats p one level down) sits deep in the
+	// result, yet the caller must still keep the whole argument chain.
+	for _, t := range blockChain.CarriedTaints() {
+		if idx, ok := paramTaintToIdx[t]; ok {
+			recordReturnShift(effects, idx, a.tailTaintDepth[t])
 		}
 	}
-	// A result that is wholly one through-ref projection of a param returns an
-	// element, not the container. The chain alone cannot tell (a slice index reads
-	// the whole container chain, see analyzeIndex), so derive the depth structurally.
-	if root, depth := a.projectionSource(a.blockResultExpr(fun.Block)); depth > 0 {
-		for _, t := range a.flow(root).CarriedTaints() {
-			if idx, ok := paramTaintToIdx[t]; ok {
-				effects.ReturnTaints[idx] = depth
-			}
-		}
-	}
-
 	// A param receives a side effect when a write deposited a foreign source borrow
 	// into its storage taint (storageScopes already resolved aliases to that taint).
 	//   fun foo(a &mut Int, b &Int) { a.* = b.* }  --> param 0 received param 1.
@@ -1897,7 +1930,10 @@ func (a *LifetimeCheck) analyzeFun(nodeID ast.NodeID, fun ast.Fun) {
 		for _, pt := range paramIdentityTaint[i] {
 			for t, shift := range a.sideEffectByParamTaint[pt] {
 				if srcIdx, ok := paramTaintToIdx[t]; ok && srcIdx != i && sideEffectSrc[t] {
-					recordSideEffectEdge(effects, i, srcIdx, shift)
+					// A tail taint deposited here stands for the source param's
+					// storage at its own depth even if the write site saw it at
+					// a shallower syntactic shift.
+					recordSideEffectEdge(effects, i, srcIdx, max(shift, a.tailTaintDepth[t]))
 				}
 			}
 		}
@@ -1932,7 +1968,7 @@ func (a *LifetimeCheck) analyzeFun(nodeID ast.NodeID, fun ast.Fun) {
 		// this precise chain lets a direct call carry ONLY the returned captures.
 		//   fun bar(p &Int) &Int { mut local = 99  let g = fun[&local, p]() &Int { p }  g() }
 		// g's body returns p (the param), not local, so g() must not be rejected.
-		a.closureResults[nodeID] = a.flow(fun.Block)
+		a.closureResults[nodeID] = blockChain
 
 		// A capturing closure borrows the frame its context is alloca'd on, so seed
 		// the capture chain with the enclosing FUNCTION body, not the closure's
@@ -1949,7 +1985,10 @@ func (a *LifetimeCheck) analyzeFun(nodeID ast.NodeID, fun ast.Fun) {
 // capture context lives, the enclosing frame for a bare closure or the arena for
 // `@a.closure`) plus each capture's reach. A by-ref capture adds its referent's
 // storage; a by-value capture adds the captured var's own chain (nothing for a
-// plain value, the referent for a captured reference).
+// plain value, the referent for a captured reference). The result is made
+// sticky: a capture can resurface at ANY deref depth of a value the closure
+// flows into (boxed, stored in a struct, called through a field), so no drop
+// may shed it.
 func (a *LifetimeCheck) closureCaptureChain(funNodeID ast.NodeID, fun ast.Fun, seed TaintSet) Chain {
 	chain := Chain{seed}
 	for _, capNodeID := range fun.Captures {
@@ -1965,7 +2004,38 @@ func (a *LifetimeCheck) closureCaptureChain(funNodeID ast.NodeID, fun ast.Fun, s
 			chain = chain.Merge(vt.Chain)
 		}
 	}
-	return chain
+	return a.stickyChain(chain)
+}
+
+// stickyChain replaces every plain scope taint with a sticky alias: a fresh
+// taint in the same scope (same escape boundary, added to its LocalTaints) that
+// dropHeadByShift retains. Param taints and already-sticky taints pass through.
+// The alias inherits the original's blame origin (or none, so diagnostics fall
+// back to the escape site).
+func (a *LifetimeCheck) stickyChain(chain Chain) Chain {
+	out := make(Chain, len(chain))
+	for i, level := range chain {
+		var ts TaintSet
+		for _, t := range level {
+			scope := a.scopeByTaint[t]
+			if _, sticky := a.tailTaintDepth[t]; sticky || scope == nil {
+				ts = ts.Merge(TaintSet{t})
+				continue
+			}
+			alias := a.newTaintID()
+			a.scopeByTaint[alias] = scope
+			a.tailTaintDepth[alias] = 0
+			if ss, ok := a.scopes[scope.ID]; ok {
+				ss.LocalTaints = ss.LocalTaints.Merge(TaintSet{alias})
+			}
+			if origin, ok := a.taintOrigin[t]; ok {
+				a.taintOrigin[alias] = origin
+			}
+			ts = ts.Merge(TaintSet{alias})
+		}
+		out[i] = ts
+	}
+	return out
 }
 
 // flow returns the chain a node's value carries.

@@ -54,10 +54,10 @@ struct GitSut {
     dir fs.Path
 }
 
-fun GitSut.new() !GitSut {
+fun GitSut.new(@a Arena) !GitSut {
     let @local = Arena()
     let dir = { 
-        let mktemp = try os.shell_output(["mktemp", "-d"][..], @local) 
+        let mktemp = try os.shell_output(["mktemp", "-d"][..], @a) 
         fs.Path.from_str(mktemp.trim())
     }
     try os.chdir(dir)
@@ -141,7 +141,7 @@ fun main() void {
     })
 
     #if not os.wasm
-    let git_sut = try GitSut.new() else e { io.println("failed to create git_sut") return void }
+    let git_sut = try GitSut.new(@local) else e { io.println("failed to create git_sut") return void }
     suite.test("happy_path", fun[&git_sut]() !void {
         try test_happy_path(git_sut)
     })

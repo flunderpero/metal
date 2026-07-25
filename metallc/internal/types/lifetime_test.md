@@ -2512,11 +2512,38 @@ test.met:5:26: reference escaping its allocation scope (via block result)
         }
     }
     let x = 42
-    handle(FileResult(&x))
+    _ = handle(FileResult(&x))
 }
 ```
 
 ```error
+```
+
+**value binding of a slice variant carries the matched value's borrow**
+
+A bare slice is a borrow, so a value binding whose variant is a slice must carry
+the scrutinee's reach like any other borrow-carrying binding. Here `s` binds a
+slice into the function-local array `[a, b]` and must not leave through the return.
+
+```metall
+{
+    union Foo = []Int | Int
+    fun mk(a Int, b Int, safe []Int) []Int {
+        let f = Foo([a, b][..])
+        match f {
+            case Int: safe
+            else s: s
+        }
+    }
+}
+```
+
+```error
+test.met:4:21: reference escaping its allocation scope (via block result)
+        fun mk(a Int, b Int, safe []Int) []Int {
+            let f = Foo([a, b][..])
+                        ^^^^^^^^^^
+            match f {
 ```
 
 **subslice of by-value param array field escapes via return**
@@ -2560,6 +2587,365 @@ test.met:7:9: reference escaping its allocation scope (via block result)
 ```
 
 ```error
+```
+
+**value read out of a local iterator over a param does not escape**
+
+A `&mut self` iterator yields a slice into its `data` field. When `data` borrows a
+longer-lived source (here the param `p`), the yield borrows that source, not the
+local iterator, so returning it is fine.
+
+```metall
+{
+    struct It { data []U8 }
+    fun It.next(it &mut It) ?[]U8 {
+        if it.data.len == 0 { None() } else { it.data[1..] }
+    }
+    fun base(p []U8, safe []U8) []U8 {
+        mut it = It(p)
+        try it.next() else { return safe }
+    }
+}
+```
+
+```error
+```
+
+**value read out of a local iterator over a local escapes**
+
+Same iterator, but `data` now borrows a function-local array, so the yield borrows
+the local and must not leave the function.
+
+```metall
+{
+    struct It { data []U8 }
+    fun It.next(it &mut It) ?[]U8 {
+        if it.data.len == 0 { None() } else { it.data[1..] }
+    }
+    fun base(safe []U8) []U8 {
+        mut arr = [U8(1), U8(2), U8(3)]
+        mut it = It(arr[..])
+        try it.next() else { return safe }
+    }
+}
+```
+
+```error
+test.met:8:21: reference escaping its allocation scope (via block result)
+            mut arr = [U8(1), U8(2), U8(3)]
+            mut it = It(arr[..])
+                        ^^^^^^^
+            try it.next() else { return safe }
+```
+
+**a yield wrapped in a construction and a binding keeps its depth**
+
+The depth of a projection is carried by its chain, not read off the returning
+expression, so wrapping the yield in a struct and a `let` before it leaves the
+arm changes nothing: the result still borrows the source, not the iterator.
+
+```metall
+{
+    struct It { data []U8 }
+    struct Chunk { bytes []U8 }
+    fun It.next(it &mut It) ?Chunk {
+        if it.data.len == 0 { None() } else {
+            let c = Chunk(it.data[1..])
+            c
+        }
+    }
+    fun base(p []U8, safe []U8) Chunk {
+        mut it = It(p)
+        try it.next() else { return Chunk(safe) }
+    }
+}
+```
+
+```error
+```
+
+**a yield delegated through a nested iterator field keeps the source's borrow**
+
+An outer iterator delegating to an inner one held in a struct field
+(`o.src.next()`) yields what the inner yields: a slice borrowing the original
+source, not the outer iterator's own slot. Here `v` borrows the param `src`, so
+writing it into `out` is fine.
+
+```metall
+{
+    struct Inner { data []U8 }
+    fun Inner.next(s &mut Inner) ?[]U8 {
+        if s.data.len == 0 { None() } else { s.data[0..1] }
+    }
+    struct Outer { src Inner }
+    fun Outer.next(o &mut Outer) ?[]U8 {
+        o.src.next()
+    }
+    fun fill(src []U8, out []mut []U8) void {
+        mut it = Outer(Inner(src))
+        match it.next() {
+            case None:
+            else v: out[0] = v
+        }
+    }
+}
+```
+
+```error
+```
+
+**subslice of a ref receiver's inline array field escapes via return**
+
+The field is an inline array, so its data lives in the receiver's own storage. A
+subslice of it borrows the local receiver and must not leave through the return.
+
+```metall
+{
+    struct Buf { store [4]U8 }
+    fun Buf.get(b &mut Buf) []U8 { b.store[0..2] }
+    fun make() []U8 {
+        mut buf = Buf([U8(0), U8(0), U8(0), U8(0)])
+        buf.get()
+    }
+}
+```
+
+```error
+test.met:6:9: reference escaping its allocation scope (via block result)
+            mut buf = Buf([U8(0), U8(0), U8(0), U8(0)])
+            buf.get()
+            ^^^
+        }
+```
+
+**intrusive slice field pointing into the receiver's own storage escapes**
+
+`view` is set to a subslice of the sibling inline array, so it borrows the
+receiver's own storage. The shift applied to indirection fields must not hide
+this: reslicing an inline array still carries the container scope.
+
+```metall
+{
+    struct Buf {
+        store [4]U8
+        view []U8
+    }
+    fun Buf.get(b &mut Buf) []U8 { b.view }
+    fun make() []U8 {
+        mut buf = Buf([U8(1), U8(2), U8(3), U8(4)], b"")
+        buf.view = buf.store[0..2]
+        buf.get()
+    }
+}
+```
+
+```error
+test.met:9:20: reference escaping its allocation scope (via block result)
+            mut buf = Buf([U8(1), U8(2), U8(3), U8(4)], b"")
+            buf.view = buf.store[0..2]
+                       ^^^^^^^^^^^^^^^
+            buf.get()
+```
+
+## Writes land at the place's depth
+
+A write deposits its value at the written PLACE's deref depth from the root
+variable: `r.data = x` through a ref lands in the referent's contents, one deref
+past `r`. A later read through the ref drops that one level again, so the two
+must agree or the borrow silently vanishes between the write and the read-back.
+
+**slice field written through a ref is seen by a later read through the ref**
+
+```metall
+{
+    struct Holder { data []U8 }
+    fun leak(safe []U8) []U8 {
+        mut h = Holder(safe)
+        let r = &mut h
+        mut arr = [U8(1), U8(2)]
+        r.data = arr[..]
+        r.data
+    }
+}
+```
+
+```error
+test.met:5:17: reference escaping its allocation scope (via block result)
+            mut h = Holder(safe)
+            let r = &mut h
+                    ^^^^^^
+            mut arr = [U8(1), U8(2)]
+```
+
+**slice element overwritten with a borrow is seen when indexed back out**
+
+```metall
+{
+    fun leak(safe &mut Int) &mut Int {
+        mut y = 7
+        mut arr = [safe]
+        mut dst = arr[..]
+        dst[0] = &mut y
+        dst[0]
+    }
+}
+```
+
+```error
+test.met:5:19: reference escaping its allocation scope (via block result)
+            mut arr = [safe]
+            mut dst = arr[..]
+                      ^^^^^^^
+            dst[0] = &mut y
+```
+
+**deref-assigned slice is seen by a later deref read**
+
+```metall
+{
+    fun leak(safe []U8) []U8 {
+        mut sl = safe
+        let p = &mut sl
+        mut arr = [U8(1), U8(2)]
+        p.* = arr[..]
+        p.*
+    }
+}
+```
+
+```error
+test.met:4:17: reference escaping its allocation scope (via block result)
+            mut sl = safe
+            let p = &mut sl
+                    ^^^^^^^
+            mut arr = [U8(1), U8(2)]
+```
+
+**method side effect through a ref receiver is seen by a later field read**
+
+```metall
+{
+    struct It { data []U8 }
+    fun It.set(it &mut It, s []U8) void {
+        it.data = s
+    }
+    fun leak(safe []U8) []U8 {
+        mut it = It(safe)
+        let r = &mut it
+        mut arr = [U8(1), U8(2)]
+        r.set(arr[..])
+        r.data
+    }
+}
+```
+
+```error
+test.met:8:17: reference escaping its allocation scope (via block result)
+            mut it = It(safe)
+            let r = &mut it
+                    ^^^^^^^
+            mut arr = [U8(1), U8(2)]
+```
+
+**storing a yield through a &mut param keeps only the source's borrow**
+
+The yield borrows the source `p`, one deref past the iterator, so depositing it
+through `out` is a side effect of `p` on `out`, not of the iterator's own slot.
+
+```metall
+{
+    struct It { data []U8 }
+    fun It.next(it &mut It) ?[]U8 {
+        if it.data.len == 0 { None() } else { it.data[1..] }
+    }
+    fun grab(p []U8, out &mut []U8) void {
+        mut it = It(p)
+        match it.next() {
+            case None:
+            else v: out.* = v
+        }
+    }
+}
+```
+
+```error
+```
+
+**storing a locally backed yield through a &mut param escapes**
+
+```metall
+{
+    struct It { data []U8 }
+    fun It.next(it &mut It) ?[]U8 {
+        if it.data.len == 0 { None() } else { it.data[1..] }
+    }
+    fun grab(out &mut []U8) void {
+        mut arr = [U8(1), U8(2), U8(3)]
+        mut it = It(arr[..])
+        match it.next() {
+            case None:
+            else v: out.* = v
+        }
+    }
+}
+```
+
+```error
+test.met:8:21: reference escaping its allocation scope (via deref assignment)
+            mut arr = [U8(1), U8(2), U8(3)]
+            mut it = It(arr[..])
+                        ^^^^^^^
+            match it.next() {
+```
+
+## Function summaries keep every path and depth
+
+**a reborrow returned through a function aliases the whole argument**
+
+`&r.*` points at exactly the storage `r` points at, so `reborrow` returns its
+argument whole (shift 0) and the caller's local borrow must not leave.
+
+```metall
+{
+    fun reborrow(r &Int) &Int { &r.* }
+    fun leak() &Int {
+        mut y = 2
+        reborrow(&y)
+    }
+}
+```
+
+```error
+test.met:5:18: reference escaping its allocation scope (via block result)
+            mut y = 2
+            reborrow(&y)
+                     ^^
+        }
+```
+
+**a param returned only through an early return reaches the summary**
+
+```metall
+{
+    fun pick(r &Int, fb &Int, c Bool) &Int {
+        if c {
+            return r
+        }
+        fb
+    }
+    fun leak(safe &Int) &Int {
+        mut y = 2
+        pick(&y, safe, true)
+    }
+}
+```
+
+```error
+test.met:10:14: reference escaping its allocation scope (via block result)
+            mut y = 2
+            pick(&y, safe, true)
+                 ^^
+        }
 ```
 
 ## Cross-Module Lifetime Tests
@@ -4803,6 +5189,60 @@ test.met:18:20: reference escaping its allocation scope (via block result)
         }
 ```
 
+**a slice stored in an arena box keeps its backing borrow**
+
+A bare slice is a borrow like a ref: boxing one into an arena must carry the
+slice's backing, or a stack-backed slice would outlive its frame inside the box.
+
+```metall
+{
+    struct Box { s []U8 }
+    fun leak(@a Arena) void {
+        let b = {
+            mut buf = [U8(1), U8(2)]
+            @a.new<Box>(Box(buf[..]))
+        }
+    }
+}
+```
+
+```error
+test.met:6:29: reference escaping its allocation scope (via block result)
+                mut buf = [U8(1), U8(2)]
+                @a.new<Box>(Box(buf[..]))
+                                ^^^^^^^
+            }
+```
+
+**an argument embedded into an arena box keeps its whole borrow**
+
+The box holds the argument one deref in, but the caller must still treat the
+result as reaching everything the argument reaches: embedding is not a
+projection, so nothing of the argument's borrow may be dropped.
+
+```metall
+{
+    struct Box { p &Int }
+    fun boxed(p &Int, @a Arena) &Box {
+        @a.new<Box>(Box(p))
+    }
+    fun leak(@a Arena) void {
+        let b = {
+            mut y = 2
+            boxed(&y, @a)
+        }
+    }
+}
+```
+
+```error
+test.met:9:19: reference escaping its allocation scope (via block result)
+                mut y = 2
+                boxed(&y, @a)
+                      ^^
+            }
+```
+
 ## Closure escape soundness
 
 A closure that captures an inner local and is INVOKED must not lose the captured
@@ -4985,10 +5425,123 @@ test.met:6:5: reference escaping its allocation scope (via block result)
     }
 ```
 
+**a closure returned by value through an unknown function keeps its captures**
+
+`mk` is opaque (a fun-typed param), so its result must be assumed to hold the
+closure, captures included, even though `H` is a plain value.
+
+```metall
+{
+    struct H { f fun() &Int }
+    fun leak(mk fun(fun() &Int) H) &Int {
+        mut x = 1
+        let c = fun[&x]() &Int { x }
+        let h = mk(c)
+        h.f()
+    }
+}
+```
+
+```error
+test.met:7:9: reference escaping its allocation scope (via block result)
+            let h = mk(c)
+            h.f()
+            ^^^^^
+        }
+```
+
+**a capture survives reading the closure's holder through a reference**
+
+A capture may resurface at any deref depth of a value the closure flows into,
+so the through-ref read of `h.f` must not shed it.
+
+```metall
+{
+    struct H { f fun() &Int }
+    fun leak(mk fun(fun() &Int) &H) &Int {
+        mut x = 1
+        let c = fun[&x]() &Int { x }
+        let h = mk(c)
+        h.f()
+    }
+}
+```
+
+```error
+test.met:7:9: reference escaping its allocation scope (via block result)
+            let h = mk(c)
+            h.f()
+            ^^^^^
+        }
+```
+
+**an arena-boxed capturing closure read back through the box keeps its captures**
+
+```metall
+{
+    struct H { f fun() &Int }
+    fun boxit(c fun() &Int, @a Arena) &H {
+        @a.new<H>(H(c))
+    }
+    fun leak(@a Arena) &Int {
+        mut x = 1
+        let c = fun[&x]() &Int { x }
+        let h = boxit(c, @a)
+        h.f()
+    }
+}
+```
+
+```error
+test.met:10:9: reference escaping its allocation scope (via block result)
+            let h = boxit(c, @a)
+            h.f()
+            ^^^^^
+        }
+```
+
 ## Accepted false positives
 
 We accept the following false positives to keep the implementation lean. We might
 revisit them later.
+
+**delegation through a &mut iterator field is capped at the tail depth**
+
+The yield truly borrows the caller-provided `src` (two derefs past the outer
+receiver: its own slot, then the `&mut Inner` field). A param's opaque tail
+stands for depth 1, so the effect cannot express the second hop and the
+intermediate local's slot is conservatively retained. Delegation through a
+VALUE field (see `a yield delegated through a nested iterator field`) adds no
+hop and is precise.
+
+```metall
+{
+    struct Inner { data []U8 }
+    fun Inner.next(s &mut Inner) ?[]U8 {
+        if s.data.len == 0 { None() } else { s.data[0..1] }
+    }
+    struct Outer { src &mut Inner }
+    fun Outer.next(o &mut Outer) ?[]U8 {
+        o.src.next()
+    }
+    fun fill(src []U8, out []mut []U8) void {
+        mut inner = Inner(src)
+        mut it = Outer(&mut inner)
+        match it.next() {
+            case None:
+            else v: out[0] = v
+        }
+    }
+}
+```
+
+```error
+test.met:12:24: reference escaping its allocation scope (via mutation of outer variable)
+            mut inner = Inner(src)
+            mut it = Outer(&mut inner)
+                           ^^^^^^^^^^
+            match it.next() {
+```
 
 **closure captures are merged into a single taint set**
 
