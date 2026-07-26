@@ -229,8 +229,15 @@ func newScopeState(scope *ast.Scope, scopeTaint TaintID) *ScopeState {
 //	fun bar(a &mut Int, b &Int) void { a.* = b.* }
 //	  --> SideEffects: {0: {1: 0}}        (param 1 flows into param 0 whole)
 type FunEffects struct {
-	ReturnTaints map[int]int         // param idx --> min deref shift into the return value
-	SideEffects  map[int]map[int]int // target param --> (source param --> min shift in)
+	ReturnTaints   map[int]int         // param idx --> min deref shift into the return value
+	SideEffects    map[int]map[int]int // target param --> (source param --> min shift in)
+	UnionReassigns map[int]int         // param idx --> min deref shift of a whole-union write through it
+	// Storage the function reassigns a whole union into without any param
+	// involved. A capture write records the captured variable's REAL storage
+	// taint, so a call to the closure (or to a wrapper that calls it) re-tags
+	// that exact storage no matter how the value arrived at the call. Body-local
+	// taints in here are dead outside their own analysis and never match.
+	UnionWrites TaintSet
 }
 
 // recordReturnShift keeps the SHALLOWEST shift a param reaches the return at: a
@@ -299,15 +306,26 @@ type LifetimeCheck struct {
 	// the inner map keeps each source taint's min deref shift (see FunEffects).
 	sideEffectByParamTaint map[TaintID]map[TaintID]int
 
-	// Union storages aliased by an enclosing by-reference match arm. A whole-union
-	// write to one of these would switch the active variant under a live
-	// binding, which checkBorrowedUnionReassign rejects.
-	borrowedUnions []unionBorrow
+	// Storage taints that received a whole-union write, per function. A hit on a
+	// param taint means the callee may switch the caller's active variant, so
+	// the effect summary carries it (see FunEffects.UnionReassigns).
+	unionWriteByTaint map[TaintID]bool
+
+	// Taints of the current function's union-reaching reference params. Metall
+	// `&mut` is non-exclusive, so two such params may be two routes to one
+	// caller storage: a freeze through one and a write through another must be
+	// treated as touching the same union even though their taints differ.
+	unionParamTaints TaintSet
+
+	// Stack of storages frozen for whole-union writes by enclosing by-reference
+	// match arms. Reassigning frozen storage would switch the active variant
+	// under a live binding, which checkUnionReassign rejects.
+	frozenUnions []frozenUnion
 }
 
-// unionBorrow records a union storage aliased by an enclosing by-reference match
-// arm, with the binding name for the diagnostic.
-type unionBorrow struct {
+// frozenUnion records a union storage frozen by a by-reference match arm, with
+// the binding name for the diagnostic.
+type frozenUnion struct {
 	storage TaintSet
 	binding string
 }
@@ -349,7 +367,9 @@ func NewLifetimeAnalyzer(a *ast.AST, g *ast.ScopeGraph, env *TypeEnv, funs []Fun
 		analyzingFun:           nil,
 		analyzingInstance:      false,
 		sideEffectByParamTaint: map[TaintID]map[TaintID]int{},
-		borrowedUnions:         nil,
+		unionWriteByTaint:      map[TaintID]bool{},
+		unionParamTaints:       nil,
+		frozenUnions:           nil,
 	}
 	lc.shapeContracts = &shapeContractsCheck{LifetimeCheck: lc, funWorks: funWorks}
 	return lc
@@ -1004,17 +1024,25 @@ func (a *LifetimeCheck) analyzeCall(nodeID ast.NodeID, call ast.Call) { //nolint
 		effectsTypeID = origin
 	}
 	declID, _ := a.env.FunDeclNode(call.Callee)
-	if declID == 0 {
-		declID = a.env.DeclNode(effectsTypeID)
-	}
-	// If we still can't find the declaration, try looking up the binding
-	// by name (handles shape method calls like S.do).
+	// A named binding resolves the exact declaration (handles shape method
+	// calls like S.do and let-bound closures).
 	if declID == 0 {
 		if ref, ok := a.env.NamedFunRef(call.Callee); ok {
 			if binding, ok := a.env.Lookup(call.Callee, ref, -1); ok {
 				declID = binding.Decl
 			}
 		}
+	}
+	if declID == 0 {
+		declID = a.closureDeclOf(call.Callee)
+	}
+	// The fun-type cache is structural (one NodeID per signature, first minter
+	// wins), so a declID recovered from it may name an UNRELATED same-signature
+	// fun. Its summary is then unusable as proof that no union is reassigned.
+	structuralDecl := false
+	if declID == 0 {
+		declID = a.env.DeclNode(effectsTypeID)
+		structuralDecl = declID != 0
 	}
 	// A call resolving to a decl whose body is on the analysis stack is recursion
 	// (direct or mutual): its effects aren't computed yet, so fall back to
@@ -1025,6 +1053,7 @@ func (a *LifetimeCheck) analyzeCall(nodeID ast.NodeID, call ast.Call) { //nolint
 	// carries. Falls back to the generic path for non-generic calls.
 	effects := a.instanceEffects(calleeType.ID)
 	ok := effects != nil
+	trustedInstance := ok
 	if !ok {
 		effects, ok = a.funEffects[declID]
 	}
@@ -1074,6 +1103,19 @@ func (a *LifetimeCheck) analyzeCall(nodeID ast.NodeID, call ast.Call) { //nolint
 			a.writeThroughArg(nodeID, args[targetIdx], a.flow(args[srcIdx]), shift)
 		}
 	}
+	// A callee that reassigns a whole union through a param re-tags whatever
+	// storage the argument reaches past the recorded shift, just like a direct
+	// write here. Its UnionWrites (capture re-tags) hit their storage with no
+	// argument involved at all.
+	for paramIdx, shift := range effects.UnionReassigns {
+		a.checkUnionReassign(nodeID, a.dropHeadByShift(a.flow(args[paramIdx]), shift).CarriedTaints())
+	}
+	a.checkUnionReassign(nodeID, effects.UnionWrites)
+	// A structurally-recovered summary may describe the wrong fun, so it cannot
+	// prove the absence of a reassignment: fall back to assuming one.
+	if structuralDecl && !trustedInstance {
+		a.pessimisticUnionReassigns(nodeID, call, args)
+	}
 	// If the callee returns noescape, the result must not escape the scope where
 	// the call was made: tag it with that scope's taint (a LocalTaint), so it is
 	// caught the moment it reaches a longer-lived place (an outer binding, a
@@ -1091,6 +1133,38 @@ func (a *LifetimeCheck) analyzeCall(nodeID ast.NodeID, call ast.Call) { //nolint
 	result = result.Merge(a.closureCallContribution(nodeID, call.Callee, declID, calleeFun.Return))
 	a.chains[nodeID] = result
 	a.debug(1, nodeID, "analyzeCall: %s", result)
+}
+
+// closureDeclOf resolves a direct call of a let-bound closure to its Fun node.
+// `let f = fun[...](...) ...` parses as a Var whose expression is a block
+// declaring the fun and yielding its name, and analyzeVar rebinds the name to
+// that Var, so the Fun sits at the block's first expression. Anything else
+// (a reassigned fun variable, an alias, a param) returns 0 and stays on the
+// conservative path.
+func (a *LifetimeCheck) closureDeclOf(calleeID ast.NodeID) ast.NodeID {
+	ident, ok := a.ast.Node(calleeID).Kind.(ast.Ident)
+	if !ok {
+		return 0
+	}
+	vt := a.lookupVar(calleeID, ident.Name)
+	if vt == nil {
+		return 0
+	}
+	if _, isFun := a.ast.Node(vt.DiagNode).Kind.(ast.Fun); isFun {
+		return vt.DiagNode
+	}
+	varNode, ok := a.ast.Node(vt.DiagNode).Kind.(ast.Var)
+	if !ok {
+		return 0
+	}
+	block, ok := a.ast.Node(varNode.Expr).Kind.(ast.Block)
+	if !ok || len(block.Exprs) == 0 {
+		return 0
+	}
+	if _, isFun := a.ast.Node(block.Exprs[0]).Kind.(ast.Fun); isFun {
+		return block.Exprs[0]
+	}
+	return 0
 }
 
 // closureCallContribution returns what a call carries through its CALLEE chain,
@@ -1153,7 +1227,12 @@ func (a *LifetimeCheck) applyBuiltinEffects(nodeID ast.NodeID, effects FunEffect
 }
 
 // applyPessimisticEffects: assume every arg flows into the return value and
-// into every &mut arg. Used when we can't determine the actual effects.
+// into every &mut arg. Used when we can't determine the actual effects. The
+// same assumption covers unions: a callee handed anything that reaches a
+// union (a `&mut` arg by type, or the callee value itself by chain, e.g. a
+// closure that captured the union) is assumed to reassign it whole. This
+// over-rejects recursive forwards of a matched union, which is the accepted
+// direction: a summary we don't have must never hide a re-tag.
 func (a *LifetimeCheck) applyPessimisticEffects(nodeID ast.NodeID, call ast.Call) {
 	args := a.env.CallArgNodes(nodeID)
 	allArgs := a.mergeFlows(args)
@@ -1174,6 +1253,25 @@ func (a *LifetimeCheck) applyPessimisticEffects(nodeID ast.NodeID, call ast.Call
 			a.writeThroughArg(nodeID, arg, allArgs, 0)
 		}
 	}
+	a.pessimisticUnionReassigns(nodeID, call, args)
+}
+
+// pessimisticUnionReassigns assumes a callee without a trustworthy summary
+// reassigns every union it can reach: through any argument whose type reaches
+// a union, through a closure argument's captures, and through the callee
+// value's own captures.
+func (a *LifetimeCheck) pessimisticUnionReassigns(nodeID ast.NodeID, call ast.Call, args []ast.NodeID) {
+	for _, arg := range args {
+		argType := a.env.TypeOfNode(arg)
+		if argType == nil {
+			continue
+		}
+		_, isFun := argType.Kind.(FunType)
+		if isFun || a.typeReachesUnion(argType.ID) {
+			a.checkUnionReassign(nodeID, a.flow(arg).CarriedTaints())
+		}
+	}
+	a.checkUnionReassign(nodeID, a.flow(call.Callee).CarriedTaints())
 }
 
 // writeThroughArg applies the WRITE RULE for a function side effect: the source
@@ -1245,10 +1343,7 @@ func (a *LifetimeCheck) analyzeMatch(nodeID ast.NodeID, match ast.Match) {
 			}
 			ss.Vars[arm.Binding.Name] = &VarTaint{arm.Body, ss.ScopeTaint, bindingChain}
 		}
-		if arm.Guard != nil {
-			a.Check(*arm.Guard)
-		}
-		a.analyzeMatchArmBody(arm.Body, arm.Ref, arm.Binding, exprChain)
+		a.analyzeMatchArmBody(arm.Guard, arm.Body, arm.Ref, arm.Binding, exprChain)
 	}
 	if match.Else != nil {
 		if match.Else.Binding != nil {
@@ -1261,7 +1356,7 @@ func (a *LifetimeCheck) analyzeMatch(nodeID ast.NodeID, match ast.Match) {
 			}
 			ss.Vars[match.Else.Binding.Name] = &VarTaint{match.Else.Body, ss.ScopeTaint, bindingChain}
 		}
-		a.analyzeMatchArmBody(match.Else.Body, match.Else.Ref, match.Else.Binding, exprChain)
+		a.analyzeMatchArmBody(nil, match.Else.Body, match.Else.Ref, match.Else.Binding, exprChain)
 	}
 	// A diverging arm (`return`/`break`/`panic`) never yields a value through the
 	// match, so its borrows do not flow to the match result. Dropping it mirrors
@@ -1281,20 +1376,32 @@ func (a *LifetimeCheck) analyzeMatch(nodeID ast.NodeID, match ast.Match) {
 	a.debug(1, nodeID, "analyzeMatch: %s", merged)
 }
 
-// analyzeMatchArmBody analyzes a match-arm (or else) body. For a by-reference
-// binding it records the matched union's storage as borrowed for the body's
-// duration, so checkBorrowedUnionReassign can reject reassigning the union while
-// the binding still aliases it.
-func (a *LifetimeCheck) analyzeMatchArmBody(body ast.NodeID, ref bool, binding *ast.Name, exprChain Chain) {
+// analyzeMatchArmBody analyzes a match-arm (or else) guard and body. For a
+// by-reference binding it freezes the matched union's storage first, so
+// checkUnionReassign can reject reassigning the union while the binding still
+// aliases it. The guard is inside the freeze: the binding is already live
+// there, so a re-tag in the guard confuses the body's reads just the same.
+func (a *LifetimeCheck) analyzeMatchArmBody(
+	guard *ast.NodeID,
+	body ast.NodeID,
+	ref bool,
+	binding *ast.Name,
+	exprChain Chain,
+) {
 	if ref && binding != nil {
-		a.borrowedUnions = append(a.borrowedUnions, unionBorrow{exprChain.HeadTaintSet(), binding.Name})
-		defer func() { a.borrowedUnions = a.borrowedUnions[:len(a.borrowedUnions)-1] }()
+		a.frozenUnions = append(a.frozenUnions, frozenUnion{exprChain.HeadTaintSet(), binding.Name})
+		defer func() { a.frozenUnions = a.frozenUnions[:len(a.frozenUnions)-1] }()
+	}
+	if guard != nil {
+		a.Check(*guard)
 	}
 	a.Check(body)
 }
 
-// checkBorrowedUnionReassign rejects reassigning a union while a by-reference match
-// arm still aliases it:
+// checkUnionReassign handles a whole-union write into `storage`: it rejects the
+// write if that storage is frozen by a by-reference match arm, and records it
+// so a forwarding caller inherits the effect. Both halves belong to every
+// union reassignment, direct or through a callee:
 //
 //	mut u = U(A(1))
 //	match &mut u {
@@ -1307,29 +1414,47 @@ func (a *LifetimeCheck) analyzeMatchArmBody(body ast.NodeID, ref bool, binding *
 //
 // `u = U(B(2))` overwrites the storage `x` aliases and switches the union to its B
 // variant, so a later read through `x` reinterprets B's bytes as an A: a type
-// confusion / out-of-bounds read reachable with no `unsafe`. A field write through
-// the binding (`x.v = 5`) has a non-union LHS type and is fine. Aliasing is caught
-// for free: storageScopes resolves any write target (`u = ...`, or `p.* = ...`
-// through a copied `&mut`) to the same storage taint the binding aliases.
-func (a *LifetimeCheck) checkBorrowedUnionReassign(assignNodeID, lhs ast.NodeID) {
-	if len(a.borrowedUnions) == 0 {
-		return
+// confusion / out-of-bounds read reachable with no `unsafe`. Aliasing is caught
+// for free: every write target (`u = ...`, `p.* = ...` through a copied `&mut`,
+// a `&mut u` argument to a reassigning callee, or a captured `&mut u`) resolves
+// to the same storage taint the arm froze.
+func (a *LifetimeCheck) checkUnionReassign(nodeID ast.NodeID, storage TaintSet) {
+	for _, st := range storage {
+		a.unionWriteByTaint[st] = true
 	}
-	lhsType := a.env.TypeOfNode(lhs)
-	if lhsType == nil {
-		return
-	}
-	if _, isUnion := lhsType.Kind.(UnionType); !isUnion {
-		return
-	}
-	target := a.storageScopes(lhs)
-	for _, b := range a.borrowedUnions {
-		if target.ContainsAny(b.storage) {
-			a.diag(a.ast.Node(assignNodeID).Span,
-				"cannot reassign a union whose variant is borrowed by `%s` in a by-reference match arm", b.binding)
+	for _, f := range a.frozenUnions {
+		if a.unionStorageHit(storage, f.storage) {
+			// One site can hit through several routes (a trusted summary plus a
+			// pessimistic re-check); report it once.
+			span := a.ast.Node(nodeID).Span
+			key := escapeDiagKey{span, "union reassign " + f.binding}
+			if !a.emittedEscape[key] {
+				a.emittedEscape[key] = true
+				a.diag(span,
+					"cannot reassign a union whose variant is borrowed by `%s` in a by-reference match arm", f.binding)
+			}
 			return
 		}
 	}
+}
+
+// unionStorageHit reports whether a whole-union write into `storage` can touch
+// `frozen`. Beyond raw taint identity, two cases denote one storage: a sticky
+// alias shares its original's scope (stickyChain mints same-scope aliases, and
+// scope taints are per-scope anyway), and two union-reaching reference params
+// may both point at the same caller storage since `&mut` is non-exclusive.
+func (a *LifetimeCheck) unionStorageHit(storage, frozen TaintSet) bool {
+	for _, st := range storage {
+		for _, ft := range frozen {
+			if st == ft {
+				return true
+			}
+			if s := a.scopeByTaint[st]; s != nil && s == a.scopeByTaint[ft] {
+				return true
+			}
+		}
+	}
+	return storage.ContainsAny(a.unionParamTaints) && frozen.ContainsAny(a.unionParamTaints)
 }
 
 // bodyDiverges reports whether a branch body is `never`-typed, i.e. it returns,
@@ -1535,6 +1660,68 @@ func (a *LifetimeCheck) typeContains(typeID TypeID, want borrowKind) bool {
 	return false
 }
 
+// typeEmbedsUnion reports whether writing a value of this type overwrites a
+// union tag held inline in the written storage: the union itself, or a
+// struct/array carrying one by value. Indirections do not count: overwriting a
+// ref or slice replaces the pointer, not the union it points at. A type param
+// counts: it may be instantiated with an embedding type.
+func (a *LifetimeCheck) typeEmbedsUnion(typeID TypeID) bool {
+	return a.typeEmbedsUnionRec(typeID, map[TypeID]bool{})
+}
+
+func (a *LifetimeCheck) typeEmbedsUnionRec(typeID TypeID, seen map[TypeID]bool) bool {
+	if typeID == InvalidTypeID || seen[typeID] {
+		return false
+	}
+	seen[typeID] = true
+	switch kind := a.env.Type(typeID).Kind.(type) {
+	case UnionType, TypeParamType:
+		return true
+	case ArrayType:
+		return a.typeEmbedsUnionRec(kind.Elem, seen)
+	case StructType:
+		for _, field := range kind.Fields {
+			if a.typeEmbedsUnionRec(field.Type, seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// typeReachesUnion reports whether a value of this type gives access, through
+// any number of derefs or projections, to storage holding a whole union. A
+// callee handed such a value could reassign that union, so paths without a
+// real summary (pessimistic calls, shape contracts) must assume it does. A
+// type param counts: it may be instantiated with a union.
+func (a *LifetimeCheck) typeReachesUnion(typeID TypeID) bool {
+	return a.typeReachesUnionRec(typeID, map[TypeID]bool{})
+}
+
+func (a *LifetimeCheck) typeReachesUnionRec(typeID TypeID, seen map[TypeID]bool) bool {
+	if typeID == InvalidTypeID || seen[typeID] {
+		return false
+	}
+	seen[typeID] = true
+	switch kind := a.env.Type(typeID).Kind.(type) {
+	case UnionType, TypeParamType:
+		return true
+	case RefType:
+		return a.typeReachesUnionRec(kind.Type, seen)
+	case SliceType:
+		return a.typeReachesUnionRec(kind.Elem, seen)
+	case ArrayType:
+		return a.typeReachesUnionRec(kind.Elem, seen)
+	case StructType:
+		for _, field := range kind.Fields {
+			if a.typeReachesUnionRec(field.Type, seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // shapeCarriesRefs reports whether a shape's fields or method signatures carry a
 // ref or allocator, which makes a type param constrained by it effectively
 // ref-carrying: passing/storing such a T may move refs around, so the param
@@ -1595,20 +1782,26 @@ func (a *LifetimeCheck) funDeclTypeContainsRefOrAlloc(funDecl ast.FunDecl) bool 
 
 func (a *LifetimeCheck) analyzeAssign(nodeID ast.NodeID, assign ast.Assign) {
 	a.ast.Walk(nodeID, a.Check)
+	lhsNode := a.ast.Node(assign.LHS)
+	if ident, ok := lhsNode.Kind.(ast.Ident); ok && ident.Name == "_" {
+		return // a discard names no storage (and `_` has no recorded type)
+	}
 	rhs := a.flow(assign.RHS)
 	// The deref depth the rhs sits at: `dst[i] = src[i]` stores an element, so it
 	// deposits what the elements point at, not the source slice's own backing.
 	_, shift := a.projectionSource(assign.RHS)
-	lhsNode := a.ast.Node(assign.LHS)
 	if a.Debug.Enabled() {
 		a.debug(1, nodeID, "analyzeAssign: lhs=%s rhs=%s", a.ast.Debug(assign.LHS, false, 0), rhs)
 	}
-	a.checkBorrowedUnionReassign(nodeID, assign.LHS)
+	// A write whose LHS embeds a union by value rewrites that union's tag: the
+	// union itself, or an enclosing struct/array that carries it inline. A
+	// field write through a match binding (`x.v = 5`) embeds no union and is
+	// fine.
+	if lhsType := a.env.TypeOfNode(assign.LHS); lhsType != nil && a.typeEmbedsUnion(lhsType.ID) {
+		a.checkUnionReassign(nodeID, a.storageScopes(assign.LHS))
+	}
 	switch lhsKind := lhsNode.Kind.(type) {
 	case ast.Ident:
-		if lhsKind.Name == "_" {
-			return // discard
-		}
 		// `x = expr` REPLACES x's chain, preserving its storage taint. The escape
 		// check is the write rule applied to the variable place {scope(x)}.
 		ss := a.scopeState(nodeID)
@@ -1833,6 +2026,12 @@ func (a *LifetimeCheck) analyzeFun(nodeID ast.NodeID, fun ast.Fun) {
 	prevSideEffects := a.sideEffectByParamTaint
 	a.sideEffectByParamTaint = map[TaintID]map[TaintID]int{}
 	defer func() { a.sideEffectByParamTaint = prevSideEffects }()
+	prevUnionWrites := a.unionWriteByTaint
+	a.unionWriteByTaint = map[TaintID]bool{}
+	defer func() { a.unionWriteByTaint = prevUnionWrites }()
+	prevUnionParams := a.unionParamTaints
+	a.unionParamTaints = nil
+	defer func() { a.unionParamTaints = prevUnionParams }()
 	// Walk type params and return type (no special handling needed).
 	for _, tp := range fun.TypeParams {
 		a.Check(tp)
@@ -1859,6 +2058,9 @@ func (a *LifetimeCheck) analyzeFun(nodeID ast.NodeID, fun ast.Fun) {
 			for _, t := range paramIdentityTaint[i] {
 				paramTaintToIdx[t] = i
 				sideEffectSrc[t] = isSrc
+			}
+			if a.typeReachesUnion(paramTypeID) {
+				a.unionParamTaints = a.unionParamTaints.Merge(paramIdentityTaint[i])
 			}
 		}
 	}
@@ -1899,8 +2101,10 @@ func (a *LifetimeCheck) analyzeFun(nodeID ast.NodeID, fun ast.Fun) {
 	blockTaints := blockChain.CarriedTaints()
 
 	effects := &FunEffects{
-		SideEffects:  map[int]map[int]int{},
-		ReturnTaints: map[int]int{},
+		SideEffects:    map[int]map[int]int{},
+		ReturnTaints:   map[int]int{},
+		UnionReassigns: map[int]int{},
+		UnionWrites:    nil,
 	}
 	paramScope := a.scopeGraph.NodeScope(fun.Block)
 
@@ -1936,9 +2140,21 @@ func (a *LifetimeCheck) analyzeFun(nodeID ast.NodeID, fun ast.Fun) {
 					recordSideEffectEdge(effects, i, srcIdx, max(shift, a.tailTaintDepth[t]))
 				}
 			}
+			// A whole-union write into a param's storage lets this function
+			// switch the caller's active variant. The taint's own depth is the
+			// shift: a write behind the param (`s.slot.* = ...`) cannot touch
+			// the argument's head storage, only what it points at.
+			if a.unionWriteByTaint[pt] {
+				if cur, ok := effects.UnionReassigns[i]; !ok || a.tailTaintDepth[pt] < cur {
+					effects.UnionReassigns[i] = a.tailTaintDepth[pt]
+				}
+			}
 		}
 	}
 
+	for t := range a.unionWriteByTaint {
+		effects.UnionWrites = append(effects.UnionWrites, t)
+	}
 	a.funEffects[nodeID] = effects
 	a.debug(1, nodeID, "analyzeFun: effects for %s (nodeID=%d): taints=%v sideEffects=%v",
 		fun.Name.Name, nodeID, effects.ReturnTaints, effects.SideEffects)
@@ -2305,8 +2521,10 @@ type shapeContractsCheck struct {
 // expectedEffects computes the FunEffects implied by a shape method declaration.
 func (s *shapeContractsCheck) expectedEffects(declID ast.NodeID, funDecl ast.FunDecl, calleeType FunType) *FunEffects {
 	effects := &FunEffects{
-		SideEffects:  map[int]map[int]int{},
-		ReturnTaints: map[int]int{},
+		SideEffects:    map[int]map[int]int{},
+		ReturnTaints:   map[int]int{},
+		UnionReassigns: map[int]int{},
+		UnionWrites:    nil,
 	}
 	// All parameters may flow to the return value, but only if the return type
 	// can carry references. The contract makes no depth promise, so a param may
@@ -2314,6 +2532,13 @@ func (s *shapeContractsCheck) expectedEffects(declID ast.NodeID, funDecl ast.Fun
 	if s.typeContains(calleeType.Return, borrowRefOrAllocator|borrowShape) {
 		for i := range funDecl.Params {
 			effects.ReturnTaints[i] = 0
+		}
+	}
+	// The contract says nothing about union reassignment, so an implementation
+	// may re-tag any union a parameter reaches, at any depth (shift 0).
+	for i, paramType := range calleeType.Params {
+		if s.typeReachesUnion(paramType) {
+			effects.UnionReassigns[i] = 0
 		}
 	}
 	s.funEffects[declID] = effects

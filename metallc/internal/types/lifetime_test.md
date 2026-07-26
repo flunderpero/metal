@@ -5635,7 +5635,12 @@ test.met:8:15: reference escaping its allocation scope (via return)
                 case A or B &mut x: return x
 ```
 
-**ref binding borrowing a reference parameter is valid**
+**ref binding borrowing a reference parameter is valid, a recursive forward is not**
+
+Returning the binding is fine: it borrows the parameter, which outlives the call.
+The recursive forward of the matched union is conservatively rejected: recursion
+has no effect summary yet, and a missing summary must never hide a whole-union
+reassignment. Rebinding or matching by value avoids the rejection.
 
 ```metall
 {
@@ -5652,6 +5657,11 @@ test.met:8:15: reference escaping its allocation scope (via return)
 ```
 
 ```error
+test.met:8:35: cannot reassign a union whose variant is borrowed by `y` in a by-reference match arm
+                case A &mut x: return x
+                case B &mut y: return foo(u)
+                                      ^^^^^^
+            }
 ```
 
 **reading through a ref binding stays local**
@@ -5776,6 +5786,372 @@ test.met:10:17: cannot reassign a union whose variant is borrowed by `x` in a by
                     u = U(B(2))   -- evil: re-tag u to a B while x still aliases it
                     ^^^^^^^^^^^
                     x.v           -- x would now view B's payload as an A: type confusion
+```
+
+**reassigning the scrutinee through a call under a ref binding is rejected**
+
+A callee taking `&mut U` can re-tag the union just like a direct write, so passing
+the matched union to a `&mut` parameter while a by-reference binding is live is
+rejected too.
+
+```metall
+{
+    struct A { v Int }
+    struct B { v Int }
+    union U = A | B
+    fun retag(u &mut U) void {
+        u.* = U(B(2))
+    }
+    fun confuse() Int {
+        mut u = U(A(1))
+        match &mut u {
+            case A &mut x: {
+                retag(&mut u)   -- re-tags u to a B while x still aliases it
+                x.v
+            }
+            case B &mut y: y.v
+        }
+    }
+}
+```
+
+```error
+test.met:12:17: cannot reassign a union whose variant is borrowed by `x` in a by-reference match arm
+                case A &mut x: {
+                    retag(&mut u)   -- re-tags u to a B while x still aliases it
+                    ^^^^^^^^^^^^^
+                    x.v
+```
+
+**a discard assignment under a ref binding is accepted**
+
+`_` names no storage, so a discard cannot re-tag the borrowed union. It must not
+be treated as a union reassignment (and must not crash the checker).
+
+```metall
+{
+    union U = Int | Str
+    fun read() Int {
+        let u U = 5
+        match &u {
+            case Int &i: {
+                _ = i.*
+                i.*
+            }
+            case Str: 0
+        }
+    }
+}
+```
+
+```error
+```
+
+**reassigning the scrutinee through a closure capture under a ref binding is rejected**
+
+A closure that captures `&mut u` re-tags u's storage with no argument involved,
+so calling it while a by-reference binding is live is rejected just like the
+direct write.
+
+```metall
+{
+    union U = Int | Str
+    fun confuse() Int {
+        mut u U = 5
+        let retag = fun[&mut u]() void { u.* = "gotcha" }
+        match &mut u {
+            case Int &mut i: {
+                retag()
+                i.*
+            }
+            case Str: 0
+        }
+    }
+}
+```
+
+```error
+test.met:8:17: cannot reassign a union whose variant is borrowed by `i` in a by-reference match arm
+                case Int &mut i: {
+                    retag()
+                    ^^^^^^^
+                    i.*
+```
+
+**calling an opaque fun value with the scrutinee under a ref binding is rejected**
+
+A fun-typed parameter has no effect summary, and a missing summary must never
+hide a whole-union reassignment, so passing the matched union to it is rejected.
+
+```metall
+{
+    union U = Int | Str
+    fun apply(u &mut U, f fun(&mut U) void) Int {
+        match u {
+            case Int &mut i: {
+                f(u)
+                i.*
+            }
+            case Str: 0
+        }
+    }
+}
+```
+
+```error
+test.met:6:17: cannot reassign a union whose variant is borrowed by `i` in a by-reference match arm
+                case Int &mut i: {
+                    f(u)
+                    ^^^^
+                    i.*
+```
+
+**calling a closure with unrelated captures under a ref binding is valid**
+
+The closure's summary shows it only writes storage the binding does not alias.
+
+```metall
+{
+    union U = Int | Str
+    fun fine() Int {
+        mut counter = 0
+        mut u U = 5
+        let bump = fun[&mut counter]() void { counter.* = counter.* + 1 }
+        match &mut u {
+            case Int &mut i: {
+                bump()
+                i.*
+            }
+            case Str: 0
+        }
+    }
+}
+```
+
+```error
+```
+
+**reassigning the enclosing struct under a ref binding is rejected**
+
+Overwriting a struct that embeds the matched union by value rewrites the
+union's tag through a non-union LHS, so it is rejected like the direct
+reassign.
+
+```metall
+{
+    union U = Int | Str
+    struct Holder { u U }
+    fun confuse() Int {
+        mut h = Holder(5)
+        match &mut h.u {
+            case Int &mut i: {
+                h = Holder("gotcha")
+                i.*
+            }
+            case Str: 0
+        }
+    }
+}
+```
+
+```error
+test.met:8:17: cannot reassign a union whose variant is borrowed by `i` in a by-reference match arm
+                case Int &mut i: {
+                    h = Holder("gotcha")
+                    ^^^^^^^^^^^^^^^^^^^^
+                    i.*
+```
+
+**reassigning the enclosing struct through a call under a ref binding is rejected**
+
+```metall
+{
+    union U = Int | Str
+    struct Holder { u U }
+    fun reset(h &mut Holder) void {
+        h.* = Holder("gotcha")
+    }
+    fun confuse() Int {
+        mut h = Holder(5)
+        match &mut h.u {
+            case Int &mut i: {
+                reset(&mut h)
+                i.*
+            }
+            case Str: 0
+        }
+    }
+}
+```
+
+```error
+test.met:11:17: cannot reassign a union whose variant is borrowed by `i` in a by-reference match arm
+                case Int &mut i: {
+                    reset(&mut h)
+                    ^^^^^^^^^^^^^
+                    i.*
+```
+
+**reassigning through a second aliasing param under a ref binding is rejected**
+
+`&mut` is non-exclusive, so two union-reaching reference params may be two
+routes to one caller storage. A whole-union write through one while the other
+is matched by reference must assume they alias.
+
+```metall
+{
+    union U = Int | Str
+    fun bad(a &mut U, b &mut U) Int {
+        match a {
+            case Int &mut i: {
+                b.* = "gotcha"
+                i.*
+            }
+            case Str: 0
+        }
+    }
+}
+```
+
+```error
+test.met:6:17: cannot reassign a union whose variant is borrowed by `i` in a by-reference match arm
+                case Int &mut i: {
+                    b.* = "gotcha"
+                    ^^^^^^^^^^^^^^
+                    i.*
+```
+
+**reassigning the scrutinee in an arm guard is rejected**
+
+The binding is live in its own guard, so a re-tag there confuses the body's
+reads just like one in the body.
+
+```metall
+{
+    union U = Int | Str
+    fun retag(u &mut U) Bool {
+        u.* = "gotcha"
+        true
+    }
+    fun confuse() Int {
+        mut u U = 5
+        match &mut u {
+            case Int &mut i if retag(&mut u): i.*
+            else: 0
+        }
+    }
+}
+```
+
+```error
+test.met:10:32: cannot reassign a union whose variant is borrowed by `i` in a by-reference match arm
+            match &mut u {
+                case Int &mut i if retag(&mut u): i.*
+                                   ^^^^^^^^^^^^^
+                else: 0
+```
+
+**reassigning through a closure passed to a wrapper under a ref binding is rejected**
+
+The wrapper's summary marks its fun param as invoking a possible reassigner,
+and the closure argument's captures reach the frozen storage.
+
+```metall
+{
+    union U = Int | Str
+    fun call_it(f fun() void) void {
+        f()
+    }
+    fun confuse() Int {
+        mut u U = 5
+        let retag = fun[&mut u]() void { u.* = "gotcha" }
+        match &mut u {
+            case Int &mut i: {
+                call_it(retag)
+                i.*
+            }
+            case Str: 0
+        }
+    }
+}
+```
+
+```error
+test.met:11:17: cannot reassign a union whose variant is borrowed by `i` in a by-reference match arm
+                case Int &mut i: {
+                    call_it(retag)
+                    ^^^^^^^^^^^^^^
+                    i.*
+```
+
+**reassigning through a by-value carrier at an opaque call under a ref binding is rejected**
+
+A by-value struct holding `&mut U` gives an unsummarized callee mutable reach
+to the union, so the pessimistic path must assume the reassignment.
+
+```metall
+{
+    union U = Int | Str
+    struct Carrier { p &mut U }
+    fun retag_via(c Carrier) void {
+        c.p.* = "gotcha"
+    }
+    fun apply(f fun(Carrier) void, c Carrier) void {
+        f(c)
+    }
+    fun confuse() Int {
+        mut u U = 5
+        let c = Carrier(&mut u)
+        match &mut u {
+            case Int &mut i: {
+                apply(retag_via, c)
+                i.*
+            }
+            case Str: 0
+        }
+    }
+}
+```
+
+```error
+test.met:15:17: cannot reassign a union whose variant is borrowed by `i` in a by-reference match arm
+                case Int &mut i: {
+                    apply(retag_via, c)
+                    ^^^^^^^^^^^^^^^^^^^
+                    i.*
+```
+
+**a callee's deep union write past the frozen head is valid**
+
+The effect records the write's depth: writing through a ref field stored in s
+cannot touch s's own frozen slot, so the call is accepted even though the
+argument's head storage is frozen.
+
+```metall
+{
+    union U = Int | Str
+    struct Slot { p &mut U }
+    fun set_deep(s &mut Slot, v Int) void {
+        s.p.* = U(v)
+    }
+    fun fine() Int {
+        mut b U = "x"
+        {
+            mut u U = 1
+            mut s = Slot(&mut b)
+            match &mut u {
+                case Int &mut i: {
+                    set_deep(&mut s, 7)
+                    i.*
+                }
+                case Str: 0
+            }
+        }
+    }
+}
+```
+
+```error
 ```
 
 **reading enum associated data through a ref binding is valid**
