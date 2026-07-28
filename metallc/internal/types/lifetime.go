@@ -81,6 +81,16 @@ func (t TaintSet) ContainsAny(other TaintSet) bool {
 	return false
 }
 
+func (t TaintSet) Intersect(other TaintSet) TaintSet {
+	var result TaintSet
+	for _, id := range t {
+		if slices.Contains(other, id) {
+			result = append(result, id)
+		}
+	}
+	return result
+}
+
 func (t TaintSet) Without(exclude TaintSet) TaintSet {
 	var result TaintSet
 	for _, id := range t {
@@ -1328,7 +1338,14 @@ func (a *LifetimeCheck) analyzeMatch(nodeID ast.NodeID, match ast.Match) {
 			// (a bare slice included: it is a borrow of its backing): `case Err e:`
 			// on a union that also holds `&mut File` must not taint `e`.
 			bindingChain := exprChain
-			if !arm.Ref {
+			if arm.Ref {
+				// The binding aliases the payload of the matched variant, which
+				// only holds that variant while the arm runs. Adding the arm's
+				// taint bounds the borrow there, so storing it anywhere
+				// longer-lived escapes: a later reassignment would re-tag the
+				// union under a reference still claiming the old variant's type.
+				bindingChain = exprChain.Merge(Chain{TaintSet{ss.ScopeTaint}})
+			} else {
 				carries := false
 				for _, p := range arm.Patterns {
 					if pt := a.env.TypeOfNode(p); pt != nil &&
@@ -1352,7 +1369,8 @@ func (a *LifetimeCheck) analyzeMatch(nodeID ast.NodeID, match ast.Match) {
 			// propagate taint if an uncovered variant can carry references.
 			bindingChain := a.elseBindingChain(match, exprChain)
 			if match.Else.Ref {
-				bindingChain = exprChain
+				// Bounded to the else body like an arm binding above.
+				bindingChain = exprChain.Merge(Chain{TaintSet{ss.ScopeTaint}})
 			}
 			ss.Vars[match.Else.Binding.Name] = &VarTaint{match.Else.Body, ss.ScopeTaint, bindingChain}
 		}
@@ -1934,7 +1952,7 @@ func (a *LifetimeCheck) checkEscape(nodeID ast.NodeID, rhs, storage TaintSet, de
 			// A param-taint storage outlives every body scope, so a body-local
 			// rhs always escapes through it. Otherwise require strict nesting.
 			if a.scopeByTaint[st] == nil || a.strictlyNested(rt, st) {
-				a.diagEscapeTaint(nodeID, rt, detail)
+				a.diagEscape(nodeID, TaintSet{rt}, detail)
 				return
 			}
 		}
@@ -1972,8 +1990,9 @@ func (a *LifetimeCheck) analyzeBlock(nodeID ast.NodeID, block ast.Block) {
 
 	// Skip if the last expression is a return: analyzeReturn already checked it.
 	_, lastIsReturn := a.ast.Node(lastExpr).Kind.(ast.Return)
-	if !lastIsReturn && lastTaints.ContainsAny(ss.LocalTaints) {
-		a.diagEscape(lastExpr, lastTaints, ss, "via block result")
+	escaping := lastTaints.Intersect(ss.LocalTaints)
+	if !lastIsReturn && len(escaping) > 0 {
+		a.diagEscape(lastExpr, escaping, "via block result")
 	}
 	resultChain := lastChain.Without(ss.LocalTaints)
 	a.chains[nodeID] = resultChain
@@ -1989,16 +2008,18 @@ func (a *LifetimeCheck) analyzeReturn(nodeID ast.NodeID, ret ast.Return) {
 	// the return escapes if it carries a taint local to that scope; the value
 	// then exits the scope, so its local taints are stripped from what flows on.
 	scope := a.scopeGraph.NodeScope(nodeID)
+	var escaping TaintSet
 	for scope != nil {
 		if _, isFun := a.ast.Node(scope.Node).Kind.(ast.Fun); isFun {
 			break
 		}
 		ss := a.scopeFor(scope)
-		if taints.ContainsAny(ss.LocalTaints) {
-			a.diagEscape(ret.Expr, taints, ss, "via return")
-		}
+		escaping = escaping.Merge(taints.Intersect(ss.LocalTaints))
 		chain = chain.Without(ss.LocalTaints)
 		scope = scope.Parent
+	}
+	if len(escaping) > 0 {
+		a.diagEscape(ret.Expr, escaping, "via return")
 	}
 	// A mid-block return never reaches the block-result chain, so record it on
 	// the enclosing function: the summary must see EVERY path a param takes to
@@ -2108,13 +2129,11 @@ func (a *LifetimeCheck) analyzeFun(nodeID ast.NodeID, fun ast.Fun) {
 	}
 	paramScope := a.scopeGraph.NodeScope(fun.Block)
 
-	// A non-param taint in the result is function-local (e.g. a by-value param's
-	// stack slot) and must not escape.
-	for _, t := range blockTaints {
-		if _, ok := paramTaintToIdx[t]; !ok {
-			a.diagEscape(fun.Block, blockTaints, a.scopeFor(paramScope), "via block result")
-			break
-		}
+	// A result taint local to the body (e.g. a by-value param's stack slot) must
+	// not escape. Param taints belong to no scope, so they are never LocalTaints
+	// and drop out here on their own.
+	if escaping := blockTaints.Intersect(a.scopeFor(paramScope).LocalTaints); len(escaping) > 0 {
+		a.diagEscape(fun.Block, escaping, "via block result")
 	}
 	// Which param taints reach the return value, and at what deref depth? The
 	// shift is the TAINT's own depth, not its chain position: an exact taint
@@ -2340,12 +2359,26 @@ func (a *LifetimeCheck) debug(level int, nodeID ast.NodeID, msg string, args ...
 	indent()
 }
 
-// diagEscapeTaint blames a single escaping taint (used by the write rule, where
-// the escaping scope is known directly rather than via LocalTaints membership).
-func (a *LifetimeCheck) diagEscapeTaint(fallbackNodeID ast.NodeID, taint TaintID, detail string) {
+// diagEscape reports the escape of `escaping`, the taints a value carries whose
+// storage dies before the place the value reached. Callers pass them already
+// selected and non-empty, because each knows its own escaping side: a
+// LocalTaints membership for a value leaving a scope, the one offending taint
+// for the write rule.
+//
+// One value leaving one place is ONE diagnostic however many taints it carries
+// out. Blame the borrow's origin when a taint records one (`&x` locates the
+// borrow better than the store it flowed into), else the site it leaves from.
+func (a *LifetimeCheck) diagEscape(fallbackNodeID ast.NodeID, escaping TaintSet, detail string) {
+	if len(escaping) == 0 {
+		panic(base.Errorf("diagEscape without an escaping taint at %s",
+			a.ast.Node(fallbackNodeID).Span.DebugLine()))
+	}
 	diagNode := fallbackNodeID
-	if origin, ok := a.taintOrigin[taint]; ok {
-		diagNode = origin
+	for _, t := range escaping {
+		if origin, ok := a.taintOrigin[t]; ok {
+			diagNode = origin
+			break
+		}
 	}
 	span := a.ast.Node(diagNode).Span
 	key := escapeDiagKey{span, detail}
@@ -2354,30 +2387,6 @@ func (a *LifetimeCheck) diagEscapeTaint(fallbackNodeID ast.NodeID, taint TaintID
 	}
 	a.emittedEscape[key] = true
 	a.diag(span, "reference escaping its allocation scope (%s)", detail)
-}
-
-func (a *LifetimeCheck) diagEscape(fallbackNodeID ast.NodeID, taints TaintSet, ss *ScopeState, detail string) {
-	reported := map[ast.NodeID]bool{}
-	for _, t := range taints {
-		if !slices.Contains(ss.LocalTaints, t) {
-			continue
-		}
-		diagNode := fallbackNodeID
-		if origin, ok := a.taintOrigin[t]; ok {
-			diagNode = origin
-		}
-		if reported[diagNode] {
-			continue
-		}
-		reported[diagNode] = true
-		span := a.ast.Node(diagNode).Span
-		key := escapeDiagKey{span, detail}
-		if a.emittedEscape[key] {
-			continue
-		}
-		a.emittedEscape[key] = true
-		a.diag(span, "reference escaping its allocation scope (%s)", detail)
-	}
 }
 
 // checkMeaninglessNoescape rejects `noescape` on a CONCRETE type that cannot

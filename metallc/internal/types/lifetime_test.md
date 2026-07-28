@@ -5635,12 +5635,14 @@ test.met:8:15: reference escaping its allocation scope (via return)
                 case A or B &mut x: return x
 ```
 
-**ref binding borrowing a reference parameter is valid, a recursive forward is not**
+**returning a ref binding is rejected, and so is a recursive forward**
 
-Returning the binding is fine: it borrows the parameter, which outlives the call.
-The recursive forward of the matched union is conservatively rejected: recursion
-has no effect summary yet, and a missing summary must never hide a whole-union
-reassignment. Rebinding or matching by value avoids the rejection.
+Returning the binding is rejected even though it borrows a parameter that
+outlives the call: it points at the payload of the matched variant, and the
+caller is free to re-tag the union afterwards, which would leave the returned
+reference claiming the old variant's type. The recursive forward of the matched
+union is rejected separately: recursion has no effect summary yet, and a missing
+summary must never hide a whole-union reassignment.
 
 ```metall
 {
@@ -5657,6 +5659,12 @@ reassignment. Rebinding or matching by value avoids the rejection.
 ```
 
 ```error
+test.met:7:35: reference escaping its allocation scope (via return)
+            match u {
+                case A &mut x: return x
+                                      ^
+                case B &mut y: return foo(u)
+
 test.met:8:35: cannot reassign a union whose variant is borrowed by `y` in a by-reference match arm
                 case A &mut x: return x
                 case B &mut y: return foo(u)
@@ -5733,6 +5741,89 @@ test.met:9:15: reference escaping its allocation scope (via mutation of outer va
             match &mut u {
                   ^^^^^^
                 case A &mut x: keep = x
+```
+
+**storing a ref binding into a same-scope variable escapes**
+
+A by-reference binding points at the payload of the matched variant, and the
+payload is only that variant for as long as the arm runs. Storing the binding
+anywhere that outlives the arm lets a later reassignment re-tag the union while
+the stored reference still claims the old variant's type.
+
+```metall
+{
+    union U = Int | Str
+    fun confuse() Int {
+        let zero = 0
+        mut k &Int = &zero
+        mut u U = 5
+        match &u {
+            case Int &i: k = i
+            case Str: {}
+        }
+        u = "gotcha"
+        k.*
+    }
+}
+```
+
+```error
+test.met:8:26: reference escaping its allocation scope (via mutation of outer variable)
+            match &u {
+                case Int &i: k = i
+                             ^^^^^
+                case Str: {}
+```
+
+**capturing a ref binding in a closure that outlives the arm escapes**
+
+```metall
+{
+    union U = Int | Str
+    fun confuse() Int {
+        let zero = 0
+        mut u U = 5
+        mut read = fun[&zero]() Int { zero.* }
+        match &u {
+            case Int &i: read = fun[i]() Int { i.* }
+            case Str: {}
+        }
+        u = "gotcha"
+        read()
+    }
+}
+```
+
+```error
+test.met:8:26: reference escaping its allocation scope (via mutation of outer variable)
+            match &u {
+                case Int &i: read = fun[i]() Int { i.* }
+                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                case Str: {}
+```
+
+**passing a ref binding into a call is valid**
+
+The callee runs and returns inside the arm, so a binding passed down cannot
+outlive the variant it points at. Only storing it out is an escape.
+
+```metall
+{
+    union U = Int | Str
+    fun twice(n &Int) Int {
+        n.* + n.*
+    }
+    fun read() Int {
+        mut u U = 5
+        match &u {
+            case Int &i: twice(i)
+            case Str: 0
+        }
+    }
+}
+```
+
+```error
 ```
 
 **mutating in place through a ref binding is valid**
