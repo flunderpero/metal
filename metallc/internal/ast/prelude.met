@@ -729,6 +729,15 @@ pub fun Slice.set(dst []mut T, src []T) Int {
     i
 }
 
+--- Interpret the byte-slice as an utf8 Str.
+
+    The caller has to make sure that the slice is valid utf8 and that it is never
+    mutated after calling this function. That's why it is `unsafe`.
+---
+pub unsafe fun Slice.as_str(s []U8) Str {
+    Str(s)
+}
+
 --- `Slice` can be used as an `LPattern`. ---
 pub fun Slice.lfind_pattern<U HasEq>(needle []U, haystack []U) ?Range {
     if needle.len == 0 {

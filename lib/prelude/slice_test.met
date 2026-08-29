@@ -60,6 +60,15 @@ fun main() void {
         try test.eq(Option(3), it.next())
         try test.eq(Option<Int>(None()), it.next())
     })
+    suite.test("as_str", fun() !void {
+        mut input = [U8(65), 66, 67][..]
+        let s = unsafe input.as_str()
+        try test.eq("ABC", s) 
+        -- We still can mutate the source slice. We shouldn't as per the function's
+        -- contract. That's why it is `unsafe`.
+        input[0] = 68
+        try test.eq("DBC", s) 
+    })
     suite.test("ltrim", fun() !void {
         try test.eq("hi ".as_bytes(), " ,. hi ".as_bytes().ltrim([U8(' '), ',', '.'][..]))
     })
