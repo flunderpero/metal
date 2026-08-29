@@ -752,6 +752,34 @@ fun main() void {
         try test.eq(U64(0x8000_0000_0000_0000), Int(-0x8000_0000_0000_0000).abs_unsigned())
     })
     _ = abs_unsigned_suite.run()
+
+    let rotr_suite = test.Suite.new("rotr", @local)
+    rotr_suite.test("U8.rotr", fun() !void {
+        try test.eq(U8(0x80), U8(1).rotr(1))
+        try test.eq(U8(0xBA), U8(0xAB).rotr(4))
+    })
+    rotr_suite.test("U16.rotr", fun() !void {
+        try test.eq(U16(0x8000), U16(1).rotr(1))
+        try test.eq(U16(0xCDAB), U16(0xABCD).rotr(8))
+    })
+    rotr_suite.test("U32.rotr", fun() !void {
+        try test.eq(U32(0x8000_0000), U32(1).rotr(1))
+        try test.eq(U32(0x12AB_CDEF), U32(0xABCD_EF12).rotr(8))
+    })
+    rotr_suite.test("U64.rotr", fun() !void {
+        try test.eq(U64(0x8000_0000_0000_0000), U64(1).rotr(1))
+        try test.eq(U64(0xCDEF_0123_4567_89AB), U64(0x0123_4567_89AB_CDEF).rotr(16))
+    })
+    rotr_suite.test("n is taken modulo the bit width", fun() !void {
+        try test.eq(U8(0xAB), U8(0xAB).rotr(0))
+        try test.eq(U8(0xAB), U8(0xAB).rotr(8))
+        try test.eq(U32(0x8000_0000), U32(1).rotr(33))
+    })
+    rotr_suite.test("a negative number rotates left", fun() !void {
+        try test.eq(U8(0x57), U8(0xAB).rotr(-1))
+        try test.eq(U64(2), U64(1).rotr(-1))
+    })
+    _ = rotr_suite.run()
 }
 
 fun fmt_ext_int(v Int, base Int, upper Bool, width Int, @a Arena) Str {

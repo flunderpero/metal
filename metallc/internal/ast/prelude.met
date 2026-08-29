@@ -1928,6 +1928,14 @@ pub fun F32.trunc(f F32) F32 { unsafe __llvm_trunc_f32(f) }
 pub fun Float.atan2(y Float, x Float) Float { unsafe __llvm_atan2_f64(y, x) }
 pub fun F32.atan2(y F32, x F32) F32 { unsafe __llvm_atan2_f32(y, x) }
 
+--- Rotate the bits right by `n` positions.
+
+    `n` is taken modulo the bit width, so a negative `n` rotates left. ---
+pub fun U8.rotr(v U8, n Int) U8 { unsafe __llvm_fshr_i8(v, v, n.to_u8_wrapping()) }
+pub fun U16.rotr(v U16, n Int) U16 { unsafe __llvm_fshr_i16(v, v, n.to_u16_wrapping()) }
+pub fun U32.rotr(v U32, n Int) U32 { unsafe __llvm_fshr_i32(v, v, n.to_u32_wrapping()) }
+pub fun U64.rotr(v U64, n Int) U64 { unsafe __llvm_fshr_i64(v, v, n.to_u64_wrapping()) }
+
 extern fun __strtod(buf []U8, consumed &mut Int) Float
 extern fun __snprintf_float(v Float, prec Int, mode U8, buf []mut U8) Int
 extern("llvm.sqrt.f32") fun __llvm_sqrt_f32(x F32) F32
@@ -1966,5 +1974,9 @@ extern("llvm.trunc.f32") fun __llvm_trunc_f32(x F32) F32
 extern("llvm.trunc.f64") fun __llvm_trunc_f64(x Float) Float
 extern("llvm.atan2.f32") fun __llvm_atan2_f32(x F32, y F32) F32
 extern("llvm.atan2.f64") fun __llvm_atan2_f64(x Float, y Float) Float
+extern("llvm.fshr.i8") fun __llvm_fshr_i8(a U8, b U8, n U8) U8
+extern("llvm.fshr.i16") fun __llvm_fshr_i16(a U16, b U16, n U16) U16
+extern("llvm.fshr.i32") fun __llvm_fshr_i32(a U32, b U32, n U32) U32
+extern("llvm.fshr.i64") fun __llvm_fshr_i64(a U64, b U64, n U64) U64
 extern("cbrt") fun __cbrt_f64(x Float) Float
 extern("cbrtf") fun __cbrt_f32(x F32) F32
