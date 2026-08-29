@@ -6,7 +6,8 @@ fun main() void {
     let @local = Arena()
     let sha256_suite = test.Suite.new("sha256", @local)
     let sha256hex = fun[@local](s Str) Str {
-        fmt.hex_str(hash.sha256(s.as_bytes())[..], @local)
+        let digest = hash.sha256(s.as_bytes())
+        fmt.to_str(digest, @local)
     }
 
     sha256_suite.test("happy path", fun() {
@@ -16,8 +17,16 @@ fun main() void {
         h.update("abc".as_bytes())
         try test.eq(
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-            fmt.hex_str(h.digest()[..], @local))
+            f"{h.digest()}".build(@local))
 
+    })
+
+    sha256_suite.test("digest eq", fun() {
+        let abc = hash.sha256("abc".as_bytes())
+        let abc_again = hash.sha256("abc".as_bytes())
+        let abd = hash.sha256("abd".as_bytes())
+        try test.ok(abc.eq(&abc_again))
+        try test.not_ok(abc.eq(&abd))
     })
 
     sha256_suite.test("known vectors", fun[sha256hex]() {
@@ -51,7 +60,7 @@ fun main() void {
         for i in 0..data.len {
             data[i] = i.to_u8_wrapping()
         }
-        let want = fmt.hex_str(hash.sha256(data)[..], @local)
+        let want = fmt.to_str(hash.sha256(data), @local)
         for chunk_size in [Int(1), 7, 64][..] {
             mut h = hash.SHA256.new()
             h.update("".as_bytes())
@@ -61,7 +70,7 @@ fun main() void {
                 h.update(rest[0..n])
                 rest = rest[n..]
             }
-            try test.eq(want, fmt.hex_str(h.digest()[..], @local))
+            try test.eq(want, fmt.to_str(h.digest(), @local))
         }
     })
 
@@ -69,9 +78,9 @@ fun main() void {
         let @local = Arena()
         mut h = hash.SHA256.new()
         h.update("hello ".as_bytes())
-        try test.eq(sha256hex("hello "), fmt.hex_str(h.digest()[..], @local))
+        try test.eq(sha256hex("hello "), fmt.to_str(h.digest(), @local))
         h.update("world".as_bytes())
-        try test.eq(sha256hex("hello world"), fmt.hex_str(h.digest()[..], @local))
+        try test.eq(sha256hex("hello world"), fmt.to_str(h.digest(), @local))
     })
 
     sha256_suite.test("one million a", fun[sha256hex]() {
