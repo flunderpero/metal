@@ -402,6 +402,19 @@ pub fun Str.concat(s Str, other Str, @a Arena) Str {
     Str(data)
 }
 
+pub fun Str.repeat(s Str, n Int, @a Arena) Str {
+    if n < 0 {
+        panic("`n` must be >= 0")
+    }
+    mut out = unsafe @a.slice_uninit<U8>(s.data.len * n)
+    mut i = 0
+    for _ in 0..n {
+        _ = out[i..].set(s.data)
+        i += s.data.len
+    }
+    Str(out)
+}
+
 let default_trim_runes = [' ', '\t', '\n', '\r'][..]
 
 pub fun Str.trim(s Str, runes []Rune = default_trim_runes) Str {

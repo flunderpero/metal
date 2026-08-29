@@ -15,6 +15,12 @@ fun main() void {
         let @local = Arena()
         try test.eq("hello there", "hello ".concat("there", @local))
     })
+    suite.test("repeat", fun() !void {
+        let @local = Arena()
+        try test.eq("a a a a ", "a ".repeat(4, @local))
+        try test.eq("", "".repeat(4, @local))
+        try test.eq("", "a ".repeat(0, @local))
+    })
     suite.test("hash", fun() !void {
         try test.eq(U64(686710930086579414), "hello".hash())
         try test.eq(U64(0), "".hash())
