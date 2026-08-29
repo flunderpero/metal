@@ -1,0 +1,85 @@
+use std.test
+use std.hash
+use std.fmt
+
+fun main() void {
+    let @local = Arena()
+    let sha256_suite = test.Suite.new("sha256", @local)
+    let sha256hex = fun[@local](s Str) Str {
+        fmt.hex_str(hash.sha256(s.as_bytes())[..], @local)
+    }
+
+    sha256_suite.test("happy path", fun() {
+        let @local = Arena()
+        mut out = [32 of U8(0)]
+        mut h = hash.SHA256.new()
+        h.update("abc".as_bytes())
+        try test.eq(
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            fmt.hex_str(h.digest()[..], @local))
+
+    })
+
+    sha256_suite.test("known vectors", fun[sha256hex]() {
+        try test.eq(
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            sha256hex(""))
+        try test.eq(
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+            sha256hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"))
+        try test.eq(
+            "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1",
+            sha256hex("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"))
+    })
+
+    -- Closing a message needs 9 padding bytes minimum (the 0x80 marker plus 8
+    -- length bytes), so a 55-byte message finishes in one block and at exactly
+    -- 56 the padding spills into a second one.
+    sha256_suite.test("padding boundaries", fun[sha256hex]() {
+        let @local = Arena()
+        try test.eq(
+            "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318",
+            sha256hex("a".repeat(55, @local)))
+        try test.eq(
+            "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a",
+            sha256hex("a".repeat(56, @local)))
+    })
+
+    sha256_suite.test("streaming equals one-shot", fun() {
+        let @local = Arena()
+        mut data = @local.slice<U8>(150, 0)
+        for i in 0..data.len {
+            data[i] = i.to_u8_wrapping()
+        }
+        let want = fmt.hex_str(hash.sha256(data)[..], @local)
+        for chunk_size in [Int(1), 7, 64][..] {
+            mut h = hash.SHA256.new()
+            h.update("".as_bytes())
+            mut rest = data[0..data.len]
+            for rest.len > 0 {
+                let n = if chunk_size < rest.len { chunk_size } else { rest.len }
+                h.update(rest[0..n])
+                rest = rest[n..]
+            }
+            try test.eq(want, fmt.hex_str(h.digest()[..], @local))
+        }
+    })
+
+    sha256_suite.test("digest does not disturb the stream", fun[sha256hex]() {
+        let @local = Arena()
+        mut h = hash.SHA256.new()
+        h.update("hello ".as_bytes())
+        try test.eq(sha256hex("hello "), fmt.hex_str(h.digest()[..], @local))
+        h.update("world".as_bytes())
+        try test.eq(sha256hex("hello world"), fmt.hex_str(h.digest()[..], @local))
+    })
+
+    sha256_suite.test("one million a", fun[sha256hex]() {
+        let @local = Arena()
+        try test.eq(
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0",
+            sha256hex("a".repeat(1000000, @local)))
+    })
+
+    _ = sha256_suite.run()
+}

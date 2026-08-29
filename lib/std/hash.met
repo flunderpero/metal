@@ -1,0 +1,199 @@
+--- A streaming SHA-256 hasher (FIPS 180-4). ---
+pub struct SHA256 {
+    -- The running state. These 8 words, written out big-endian, are the digest.
+    h [8]U32
+    -- Input bytes parked here until a full 64-byte block is together.
+    buf [64]U8
+    -- How many bytes of `buf` are filled.
+    buf_len Int
+    -- Total input bytes fed in so far.
+    total U64
+}
+
+pub fun SHA256.new() SHA256 {
+    SHA256(
+        [U32(0x6A09_E667), 0xBB67_AE85, 0x3C6E_F372, 0xA54F_F53A, 0x510E_527F, 0x9B05_688C, 0x1F83_D9AB, 0x5BE0_CD19],
+        [64 of U8(0)],
+        0,
+        0)
+}
+
+pub fun sha256(data []U8) [32]U8 {
+    mut s = SHA256.new()
+    s.update(data)
+    s.digest()
+}
+
+--- Feed input bytes. Any number of calls of any size. ---
+pub fun SHA256.update(s &mut SHA256, data []U8) void {
+    s.total = s.total +% data.len.to_u64_wrapping()
+    mut data = data
+    -- Finish the seam first: top up a partially filled buffer and compress it
+    -- once full. Compressing eagerly at exactly 64 keeps buf_len below 64
+    -- between calls, so digest never sees a full leftover block.
+    if s.buf_len > 0 {
+        let n = s.buf[s.buf_len..].set(data)
+        s.buf_len += n
+        data = data[n..]
+        if s.buf_len < 64 {
+            return void
+        }
+        s.compress(s.buf[..])
+        s.buf_len = 0
+    }
+    -- Whole blocks are hashed straight out of `data`, no copy.
+    for data.len >= 64 {
+        s.compress(data[0..64])
+        data = data[64..]
+    }
+    _ = s.buf[..].set(data)
+    s.buf_len = data.len
+}
+
+-- The 64 round constants (FIPS 180-4, section 4.2.2), one per round. Like the
+-- start values in `new` they are "nothing up my sleeve" numbers (fractional
+-- parts of the cube roots of the first 64 primes). Copied, never understood.
+-- A typo in here is caught by the very first known-answer test.
+let k = [
+    U32(0x428A_2F98), 0x7137_4491, 0xB5C0_FBCF, 0xE9B5_DBA5,
+    0x3956_C25B, 0x59F1_11F1, 0x923F_82A4, 0xAB1C_5ED5,
+    0xD807_AA98, 0x1283_5B01, 0x2431_85BE, 0x550C_7DC3,
+    0x72BE_5D74, 0x80DE_B1FE, 0x9BDC_06A7, 0xC19B_F174,
+    0xE49B_69C1, 0xEFBE_4786, 0x0FC1_9DC6, 0x240C_A1CC,
+    0x2DE9_2C6F, 0x4A74_84AA, 0x5CB0_A9DC, 0x76F9_88DA,
+    0x983E_5152, 0xA831_C66D, 0xB003_27C8, 0xBF59_7FC7,
+    0xC6E0_0BF3, 0xD5A7_9147, 0x06CA_6351, 0x1429_2967,
+    0x27B7_0A85, 0x2E1B_2138, 0x4D2C_6DFC, 0x5338_0D13,
+    0x650A_7354, 0x766A_0ABB, 0x81C2_C92E, 0x9272_2C85,
+    0xA2BF_E8A1, 0xA81A_664B, 0xC24B_8B70, 0xC76C_51A3,
+    0xD192_E819, 0xD699_0624, 0xF40E_3585, 0x106A_A070,
+    0x19A4_C116, 0x1E37_6C08, 0x2748_774C, 0x34B0_BCB5,
+    0x391C_0CB3, 0x4ED8_AA4A, 0x5B9C_CA4F, 0x682E_6FF3,
+    0x748F_82EE, 0x78A5_636F, 0x84C8_7814, 0x8CC7_0208,
+    0x90BE_FFFA, 0xA450_6CEB, 0xBEF9_A3F7, 0xC671_78F2]
+
+-- Scramble one 64-byte block into the state. This is the entire algorithm,
+-- everything else in this file is delivery.
+fun SHA256.compress(s &mut SHA256, block []U8) void {
+    -- Phase 1: the message schedule. The 64 rounds in phase 2 each consume one
+    -- U32, so the 64-byte block is stretched into 64 words w[0]..w[63]. The
+    -- first 16 carry the input verbatim, the other 48 are remixes of it.
+    mut w = unsafe [64 uninit U32]
+
+    -- The first 16 words are the block itself, read 4 bytes at a time,
+    -- big-endian: the first byte lands in the most significant position.
+    for i in 0..16 {
+        w[i] = block[4 * i].to_u32() << 24 |
+            block[4 * i + 1].to_u32() << 16 |
+            block[4 * i + 2].to_u32() << 8 |
+            block[4 * i + 3].to_u32()
+    }
+
+    -- Each remaining word combines four earlier ones: two taken as-is
+    -- (w[i-16] and w[i-7]) and two first pushed through a smear.
+    --
+    -- A smear is three copies of one word at different rotations, xored.
+    -- Any single bit of the input word now influences three different bit
+    -- positions of the result, so a tiny input difference starts spreading.
+    -- One of the three copies uses a plain shift instead of a rotation. That
+    -- drops a few bits and makes the smear lopsided on purpose, the spec
+    -- wants it not to be a neat, invertible-looking symmetry.
+    --
+    -- The additions must wrap: overflowing past 2^32 constantly is part of
+    -- the mixing, a checked `+` would panic on real input.
+    for i in 16..64 {
+        let s0 = w[i - 15].rotr(7) ^ w[i - 15].rotr(18) ^ (w[i - 15] >> 3)
+        let s1 = w[i - 2].rotr(17) ^ w[i - 2].rotr(19) ^ (w[i - 2] >> 10)
+        w[i] = w[i - 16] +% s0 +% w[i - 7] +% s1
+    }
+
+    -- Phase 2: the rounds churn 8 working variables, not the state itself.
+    -- Copy the state in. The single-letter names a..h are the spec's own,
+    -- and every SHA-256 text uses them, so we keep them.
+    mut a = s.h[0]
+    mut b = s.h[1]
+    mut c = s.h[2]
+    mut d = s.h[3]
+    mut e = s.h[4]
+    mut f = s.h[5]
+    mut g = s.h[6]
+    mut h = s.h[7]
+
+    -- The rounds. Each one consumes one schedule word w[i] and one constant
+    -- k[i], mixes them into the working variables, and shifts everything one
+    -- slot down the line. big_s0/big_s1 are the spec's uppercase-sigma mixes,
+    -- same three-rotations-xored smear as in the schedule, different amounts.
+    for i in 0..64 {
+        -- ch = "choose": e's bits act as 32 parallel if/else switches.
+        -- Where e has a 1 the result bit comes from f, where 0 it comes from g.
+        let big_s1 = e.rotr(6) ^ e.rotr(11) ^ e.rotr(25)
+        let ch = (e & f) ^ (~e & g)
+        let temp1 = h +% big_s1 +% ch +% k[i] +% w[i]
+        -- maj = "majority": each result bit is what at least 2 of a, b, c say.
+        let big_s0 = a.rotr(2) ^ a.rotr(13) ^ a.rotr(22)
+        let maj = (a & b) ^ (a & c) ^ (b & c)
+        let temp2 = big_s0 +% maj
+        -- The conveyor: every variable moves one slot down (a into b, b into
+        -- c, ...), old h falls off the end (it lives on inside temp1), and
+        -- the two freshly mixed values enter at a and e.
+        h = g
+        g = f
+        f = e
+        e = d +% temp1
+        d = c
+        c = b
+        b = a
+        a = temp1 +% temp2
+    }
+
+    -- Phase 3: fold the churned variables back into the state, wrapping.
+    -- This feedback is what makes the scramble one-way. The rounds alone
+    -- could be run backwards (each round is invertible), but the final
+    -- addition of the pre-block state cannot be undone without knowing it.
+    s.h[0] = s.h[0] +% a
+    s.h[1] = s.h[1] +% b
+    s.h[2] = s.h[2] +% c
+    s.h[3] = s.h[3] +% d
+    s.h[4] = s.h[4] +% e
+    s.h[5] = s.h[5] +% f
+    s.h[6] = s.h[6] +% g
+    s.h[7] = s.h[7] +% h
+}
+
+--- The digest of all bytes fed so far.
+
+    It is safe to continue with `update()` calls afterwards. ---
+pub fun SHA256.digest(s SHA256) [32]U8 {
+    -- Padding closes the message: a 0x80 end marker, zeros, and the message
+    -- length in bits in the final 8 bytes of the last block. It makes the
+    -- total a multiple of 64 and, more importantly, makes "abc" and
+    -- "abc\0" pad to different blocks.
+    --
+    -- The padding is just more input, so it is fed through update, which
+    -- already knows how to fill and flush blocks. The receiver is a copy,
+    -- so none of this touches the caller's hasher.
+    mut s = s
+    -- Captured before the padding bytes inflate the count.
+    let bit_len = s.total *% 8
+    -- Marker, then zeros up to the point where 8 bytes are left in the block,
+    -- then the length. Up to 55 leftover bytes that lands in the current
+    -- block, from 56 on it needs a second one, hence the two lengths.
+    mut pad = [72 of U8(0)]
+    pad[0] = 0x80
+    let zeros_end = if s.buf_len <= 55 { 56 - s.buf_len } else { 120 - s.buf_len }
+    for i in 0..8 {
+        pad[zeros_end + i] = (bit_len >> (56 - 8 * i).to_u64_wrapping()).to_u8_wrapping()
+    }
+    -- This lands exactly on a block boundary, so update compresses everything
+    -- and no fed byte is left waiting.
+    s.update(pad[0..zeros_end + 8])
+
+    mut out = [32 of U8(0)]
+    for i in 0..8 {
+        out[4 * i] = (s.h[i] >> 24).to_u8_wrapping()
+        out[4 * i + 1] = (s.h[i] >> 16).to_u8_wrapping()
+        out[4 * i + 2] = (s.h[i] >> 8).to_u8_wrapping()
+        out[4 * i + 3] = s.h[i].to_u8_wrapping()
+    }
+    out
+}
