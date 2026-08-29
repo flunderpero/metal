@@ -1,0 +1,55 @@
+use std.io
+use std.os
+use std.hash
+use std.fmt
+
+let bulk_len = 256 * 1024 * 1024
+let small_messages = 4000000
+let chunked_len = 64 * 1024 * 1024
+let chunk_len = 7
+
+pub fun main() void {
+    let args = os.args()
+    let mode = if args.len > 1 { args[1] } else { "bulk" }
+    let @a = Arena()
+
+    let digest = when {
+    case mode.eq("bulk"):
+        mut data = unsafe @a.slice_uninit<U8>(bulk_len)
+        for i in 0..bulk_len {
+            data[i] = (i % 256).to_u8_wrapping()
+        }
+        let bytes []U8 = data
+        hash.sha256(bytes)
+    case mode.eq("small"):
+        mut msg = [32 of U8(0)]
+        mut acc = [32 of U8(0)]
+        for i in 0..small_messages {
+            for j in 0..8 {
+                msg[j] = ((i >> (8 * j)) & 0xFF).to_u8_wrapping()
+            }
+            let d = hash.sha256(msg[..])
+            for j in 0..32 {
+                acc[j] = acc[j] ^ d[j]
+            }
+        }
+        acc
+    case mode.eq("chunked"):
+        mut data = unsafe @a.slice_uninit<U8>(chunked_len)
+        for i in 0..chunked_len {
+            data[i] = (i % 256).to_u8_wrapping()
+        }
+        let bytes []U8 = data
+        mut h = hash.SHA256.new()
+        mut rest = bytes[0..chunked_len]
+        for rest.len > 0 {
+            let n = if chunk_len < rest.len { chunk_len } else { rest.len }
+            h.update(rest[0..n])
+            rest = rest[n..]
+        }
+        h.digest()
+    else:
+        panic("unknown mode")
+    }
+    io.println(fmt.hex_str(digest[..], @a))
+}

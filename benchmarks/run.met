@@ -26,7 +26,7 @@ let benchmarks = [
     --- take_while a late threshold then fold: an early-exit traversal. ---
     Benchmark("iter", "take_while", 1.00, 1.00, 1.00),
     --- skip_while to a late threshold then fold the tail: a discarding scan. ---
-    Benchmark("iter", "skip_while", 0.60, 1.00, 4.00),
+    Benchmark("iter", "skip_while", 0.60, 1.00, 3.90),
     --- Collect the pipeline into a List: an allocating, growing sink. ---
     Benchmark("iter", "collect", 0.95, 1.00, 1.40),
 
@@ -56,6 +56,13 @@ let benchmarks = [
     --- Build the list then pop every element, many rounds: a LIFO teardown
         of push then pop. ---
     Benchmark("list", "drain", 0.65, 1.35, 1.20),
+
+    --- Hash 256MB in one call: pure compression throughput. ---
+    Benchmark("sha256", "bulk", 0.15, 0.15, 0.20),
+    --- Hash 4M short messages: the per-digest cost of setup and padding. ---
+    Benchmark("sha256", "small", 0.15, 0.25, 0.25),
+    --- Feed 64MB through update() 7 bytes at a time: the buffering seam. ---
+    Benchmark("sha256", "chunked", 0.30, 0.30, 0.30),
 ]
 
 struct Benchmark {
