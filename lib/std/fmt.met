@@ -1,3 +1,10 @@
+--- Create a string by calling `o.fmt()`. ---
+pub fun to_str<T HasFmt>(o T, @a Arena) Str {
+    mut sw = StrWriter.new(32, @a)
+    o.fmt(sw)
+    sw.as_str()
+}
+
 --- Format the given byte sequence as a hexadecimal string into `out`.
 
     `out` must be at least twice the size of `bytes`.
