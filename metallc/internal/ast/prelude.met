@@ -1643,7 +1643,7 @@ pub fun F32.from_ascii_str(str []U8) !F32 {
 --- Format the integer value as a string and write it into `dst`.
 
     Return `None()` if the stringified value wouldn't fit `dst`. ---
-pub fun Int.fmt_into(v Int, dst []mut U8, base Int = 10, upper Bool = false, width Int = 0) ?Int {
+pub fun Int.fmt_into(v Int, dst []mut U8, base Int = 10, upper Bool = false, width Int = 0, fill U8 = 32) ?Int {
     if base != 2 and base != 8 and base != 10 and base != 16 {
         panic("invalid base")
     }
@@ -1654,7 +1654,7 @@ pub fun Int.fmt_into(v Int, dst []mut U8, base Int = 10, upper Bool = false, wid
         }
         dst[len - 1] = '0'
         for i in 0..len - 1 {
-            dst[i] = ' '
+            dst[i] = fill
         }
         return len
     }
@@ -1699,7 +1699,7 @@ pub fun Int.fmt_into(v Int, dst []mut U8, base Int = 10, upper Bool = false, wid
         i -= 1
     }
     for i >= 0 {
-        dst[i] = ' '
+        dst[i] = fill
         i -= 1
     }
     len
@@ -1708,7 +1708,7 @@ pub fun Int.fmt_into(v Int, dst []mut U8, base Int = 10, upper Bool = false, wid
 --- Format the integer value as a string and write it into `dst`.
 
     Return `None()` if the stringified value wouldn't fit `dst`. ---
-pub fun U64.fmt_into(v U64, dst []mut U8, base Int = 10, upper Bool = false, width Int = 0) ?Int {
+pub fun U64.fmt_into(v U64, dst []mut U8, base Int = 10, upper Bool = false, width Int = 0, fill U8 = 32) ?Int {
     if base != 2 and base != 8 and base != 10 and base != 16 {
         panic("invalid base")
     }
@@ -1719,7 +1719,7 @@ pub fun U64.fmt_into(v U64, dst []mut U8, base Int = 10, upper Bool = false, wid
         }
         dst[len - 1] = '0'
         for i in 0..len - 1 {
-            dst[i] = ' '
+            dst[i] = fill
         }
         return len
     }
@@ -1757,32 +1757,32 @@ pub fun U64.fmt_into(v U64, dst []mut U8, base Int = 10, upper Bool = false, wid
         x /= base
     }
     for i >= 0 {
-        dst[i] = ' '
+        dst[i] = fill
         i -= 1
     }
     len
 }
 
-pub fun I8.fmt_into(v I8, dst []mut U8, base Int = 10, upper Bool = false, width Int = 0) ?Int {
-    v.to_int().fmt_into(dst, base, upper, width)
+pub fun I8.fmt_into(v I8, dst []mut U8, base Int = 10, upper Bool = false, width Int = 0, fill U8 = 32) ?Int {
+    v.to_int().fmt_into(dst, base, upper, width, fill)
 }
-pub fun I16.fmt_into(v I16, dst []mut U8, base Int = 10, upper Bool = false, width Int = 0) ?Int {
-    v.to_int().fmt_into(dst, base, upper, width)
+pub fun I16.fmt_into(v I16, dst []mut U8, base Int = 10, upper Bool = false, width Int = 0, fill U8 = 32) ?Int {
+    v.to_int().fmt_into(dst, base, upper, width, fill)
 }
-pub fun I32.fmt_into(v I32, dst []mut U8, base Int = 10, upper Bool = false, width Int = 0) ?Int {
-    v.to_int().fmt_into(dst, base, upper, width)
+pub fun I32.fmt_into(v I32, dst []mut U8, base Int = 10, upper Bool = false, width Int = 0, fill U8 = 32) ?Int {
+    v.to_int().fmt_into(dst, base, upper, width, fill)
 }
-pub fun U8.fmt_into(v U8, dst []mut U8, base Int = 10, upper Bool = false, width Int = 0) ?Int {
-    v.to_u64().fmt_into(dst, base, upper, width)
+pub fun U8.fmt_into(v U8, dst []mut U8, base Int = 10, upper Bool = false, width Int = 0, fill U8 = 32) ?Int {
+    v.to_u64().fmt_into(dst, base, upper, width, fill)
 }
-pub fun U16.fmt_into(v U16, dst []mut U8, base Int = 10, upper Bool = false, width Int = 0) ?Int {
-    v.to_u64().fmt_into(dst, base, upper, width)
+pub fun U16.fmt_into(v U16, dst []mut U8, base Int = 10, upper Bool = false, width Int = 0, fill U8 = 32) ?Int {
+    v.to_u64().fmt_into(dst, base, upper, width, fill)
 }
-pub fun U32.fmt_into(v U32, dst []mut U8, base Int = 10, upper Bool = false, width Int = 0) ?Int {
-    v.to_u64().fmt_into(dst, base, upper, width)
+pub fun U32.fmt_into(v U32, dst []mut U8, base Int = 10, upper Bool = false, width Int = 0, fill U8 = 32) ?Int {
+    v.to_u64().fmt_into(dst, base, upper, width, fill)
 }
 
-pub fun Float.fmt_into(v Float, dst []mut U8, precision Int = -1, width Int = 0) ?Int {
+pub fun Float.fmt_into(v Float, dst []mut U8, precision Int = -1, width Int = 0, fill U8 = 32) ?Int {
     mut scratch = [48 of U8(0)][..]
     let result = when {
     case v.is_nan():
@@ -1841,13 +1841,13 @@ pub fun Float.fmt_into(v Float, dst []mut U8, precision Int = -1, width Int = 0)
     }
     let pad = len - result.len
     for i in 0..pad {
-        dst[i] = ' '
+        dst[i] = fill
     }
     Option(pad + dst[pad..len].set(result))
 }
 
-pub fun F32.fmt_into(v F32, dst []mut U8, precision Int = -1, width Int = 0) ?Int {
-    v.to_float().fmt_into(dst, precision, width)
+pub fun F32.fmt_into(v F32, dst []mut U8, precision Int = -1, width Int = 0, fill U8 = 32) ?Int {
+    v.to_float().fmt_into(dst, precision, width, fill)
 }
 
 pub fun Float.sqrt(f Float) Float { unsafe __llvm_sqrt_f64(f) }

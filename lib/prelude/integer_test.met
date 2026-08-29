@@ -496,6 +496,10 @@ fun main() void {
 
         try test.eq(Option(4), 0.fmt_into(buf, 10, false, 4))
         try test.eq("   0", Str.from_utf8_lossy(buf[0..4], @local))
+
+        -- A custom fill byte; it precedes the sign.
+        try test.eq(Option(8), -1234.fmt_into(buf, 10, false, 8, '0'))
+        try test.eq("000-1234", Str.from_utf8_lossy(buf[0..8], @local))
     })
     fmt_into_suite.test("Int.fmt_into (min and max, all bases)", fun() !void {
         let @local = Arena()
@@ -559,6 +563,9 @@ fun main() void {
 
         try test.eq(Option(4), U64(0).fmt_into(buf, 10, false, 4))
         try test.eq("   0", Str.from_utf8_lossy(buf[0..4], @local))
+
+        try test.eq(Option(8), U64(1234).fmt_into(buf, 10, false, 8, '0'))
+        try test.eq("00001234", Str.from_utf8_lossy(buf[0..8], @local))
     })
     fmt_into_suite.test("U64.fmt_into (min and max, all bases)", fun() !void {
         let @local = Arena()

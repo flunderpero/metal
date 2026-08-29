@@ -95,6 +95,9 @@ fun main() void {
         try test.eq("   NaN", Str.from_utf8_lossy(buf[0..6], @local))
         try test.eq(Option(5), Float(1.0 / 0.0).fmt_into(buf, -1, 5))
         try test.eq(" +inf", Str.from_utf8_lossy(buf[0..5], @local))
+        -- A custom fill byte; it precedes the sign.
+        try test.eq(Option(8), Float(-3.14).fmt_into(buf, -1, 8, '0'))
+        try test.eq("000-3.14", Str.from_utf8_lossy(buf[0..8], @local))
         -- A width wider than `dst` reports no fit.
         mut tiny = @local.slice<U8>(4, 0)
         try test.ok(Float(3.14).fmt_into(tiny, -1, 8).is_none())
@@ -106,6 +109,8 @@ fun main() void {
         try test.eq("2.5", Str.from_utf8_lossy(buf[0..3], @local))
         try test.eq(Option(7), F32(2.5).fmt_into(buf, 3, 7))
         try test.eq("  2.500", Str.from_utf8_lossy(buf[0..7], @local))
+        try test.eq(Option(7), F32(2.5).fmt_into(buf, 3, 7, '0'))
+        try test.eq("002.500", Str.from_utf8_lossy(buf[0..7], @local))
     })
     _ = fmt_into_suite.run()
 
