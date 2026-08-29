@@ -100,68 +100,76 @@ fun main() void {
     suite.test("from_utf8_checked", fun() !void {
         let @local = Arena()
         -- valid: ascii
-        try test.eq(Result("ABC"), Str.from_utf8_checked([U8(65), 66, 67][..]))
+        try test.eq(Result("ABC"), Str.from_utf8_checked([U8(65), 66, 67][..], @local))
         -- valid: 2-byte
-        try test.eq(Result("ä"), Str.from_utf8_checked([U8(195), 164][..]))
+        try test.eq(Result("ä"), Str.from_utf8_checked([U8(195), 164][..], @local))
         -- valid: 3-byte
-        try test.eq(Result("€"), Str.from_utf8_checked([U8(226), 130, 172][..]))
+        try test.eq(Result("€"), Str.from_utf8_checked([U8(226), 130, 172][..], @local))
         -- valid: 4-byte
-        try test.eq(Result("𝄞"), Str.from_utf8_checked([U8(240), 157, 132, 158][..]))
+        try test.eq(Result("𝄞"), Str.from_utf8_checked([U8(240), 157, 132, 158][..], @local))
         -- valid: mixed
-        try test.eq(Result("Aä€𝄞"), Str.from_utf8_checked([U8(65), 195, 164, 226, 130, 172, 240, 157, 132, 158][..]))
+        try test.eq(Result("Aä€𝄞"), Str.from_utf8_checked([U8(65), 195, 164, 226, 130, 172, 240, 157, 132, 158][..], @local))
         -- empty is valid
         let empty []U8 = []
-        try test.eq(Result(""), Str.from_utf8_checked(empty))
+        try test.eq(Result(""), Str.from_utf8_checked(empty, @local))
 
         -- bare continuation at start
-        try test.err(Str.from_utf8_checked([U8(128), 65][..]), UnicodeErr.malformed_utf8)
+        try test.err(Str.from_utf8_checked([U8(128), 65][..], @local), UnicodeErr.malformed_utf8)
         -- bare continuation in middle
-        try test.err(Str.from_utf8_checked([U8(65), 128, 66][..]), UnicodeErr.malformed_utf8)
+        try test.err(Str.from_utf8_checked([U8(65), 128, 66][..], @local), UnicodeErr.malformed_utf8)
         -- bare continuation at end
-        try test.err(Str.from_utf8_checked([U8(65), 191][..]), UnicodeErr.malformed_utf8)
+        try test.err(Str.from_utf8_checked([U8(65), 191][..], @local), UnicodeErr.malformed_utf8)
         -- multiple consecutive continuations
-        try test.err(Str.from_utf8_checked([U8(128), 191][..]), UnicodeErr.malformed_utf8)
+        try test.err(Str.from_utf8_checked([U8(128), 191][..], @local), UnicodeErr.malformed_utf8)
 
         -- invalid lead byte 248
-        try test.err(Str.from_utf8_checked([U8(248), 65][..]), UnicodeErr.malformed_utf8)
+        try test.err(Str.from_utf8_checked([U8(248), 65][..], @local), UnicodeErr.malformed_utf8)
         -- invalid lead byte 255
-        try test.err(Str.from_utf8_checked([U8(255)][..]), UnicodeErr.malformed_utf8)
+        try test.err(Str.from_utf8_checked([U8(255)][..], @local), UnicodeErr.malformed_utf8)
 
         -- truncated 2-byte: lead at end
-        try test.err(Str.from_utf8_checked([U8(65), 195][..]), UnicodeErr.malformed_utf8)
+        try test.err(Str.from_utf8_checked([U8(65), 195][..], @local), UnicodeErr.malformed_utf8)
         -- truncated 2-byte: continuation replaced by ascii
-        try test.err(Str.from_utf8_checked([U8(195), 65][..]), UnicodeErr.malformed_utf8)
+        try test.err(Str.from_utf8_checked([U8(195), 65][..], @local), UnicodeErr.malformed_utf8)
         -- truncated 2-byte: continuation replaced by lead
-        try test.err(Str.from_utf8_checked([U8(226), 195, 164][..]), UnicodeErr.malformed_utf8)
+        try test.err(Str.from_utf8_checked([U8(226), 195, 164][..], @local), UnicodeErr.malformed_utf8)
 
         -- truncated 3-byte: no continuations
-        try test.err(Str.from_utf8_checked([U8(65), 226][..]), UnicodeErr.malformed_utf8)
+        try test.err(Str.from_utf8_checked([U8(65), 226][..], @local), UnicodeErr.malformed_utf8)
         -- truncated 3-byte: one continuation then end
-        try test.err(Str.from_utf8_checked([U8(65), 226, 130][..]), UnicodeErr.malformed_utf8)
+        try test.err(Str.from_utf8_checked([U8(65), 226, 130][..], @local), UnicodeErr.malformed_utf8)
         -- truncated 3-byte: second continuation replaced by ascii
-        try test.err(Str.from_utf8_checked([U8(226), 130, 65][..]), UnicodeErr.malformed_utf8)
+        try test.err(Str.from_utf8_checked([U8(226), 130, 65][..], @local), UnicodeErr.malformed_utf8)
 
         -- truncated 4-byte: no continuations
-        try test.err(Str.from_utf8_checked([U8(65), 240][..]), UnicodeErr.malformed_utf8)
+        try test.err(Str.from_utf8_checked([U8(65), 240][..], @local), UnicodeErr.malformed_utf8)
         -- truncated 4-byte: one continuation
-        try test.err(Str.from_utf8_checked([U8(65), 240, 157][..]), UnicodeErr.malformed_utf8)
+        try test.err(Str.from_utf8_checked([U8(65), 240, 157][..], @local), UnicodeErr.malformed_utf8)
         -- truncated 4-byte: two continuations
-        try test.err(Str.from_utf8_checked([U8(65), 240, 157, 132][..]), UnicodeErr.malformed_utf8)
+        try test.err(Str.from_utf8_checked([U8(65), 240, 157, 132][..], @local), UnicodeErr.malformed_utf8)
         -- truncated 4-byte: third continuation replaced by ascii
-        try test.err(Str.from_utf8_checked([U8(240), 157, 132, 65][..]), UnicodeErr.malformed_utf8)
+        try test.err(Str.from_utf8_checked([U8(240), 157, 132, 65][..], @local), UnicodeErr.malformed_utf8)
 
         -- surrogate U+D800
-        try test.err(Str.from_utf8_checked([U8(237), 160, 128][..]), UnicodeErr.malformed_utf8)
+        try test.err(Str.from_utf8_checked([U8(237), 160, 128][..], @local), UnicodeErr.malformed_utf8)
         -- surrogate U+DFFF
-        try test.err(Str.from_utf8_checked([U8(237), 191, 191][..]), UnicodeErr.malformed_utf8)
+        try test.err(Str.from_utf8_checked([U8(237), 191, 191][..], @local), UnicodeErr.malformed_utf8)
         -- surrogate in middle, valid chars around it
-        try test.err(Str.from_utf8_checked([U8(65), 237, 160, 128, 66][..]), UnicodeErr.malformed_utf8)
+        try test.err(Str.from_utf8_checked([U8(65), 237, 160, 128, 66][..], @local), UnicodeErr.malformed_utf8)
 
         -- overlong: U+0000 encoded as 2-byte [192, 128]
-        try test.err(Str.from_utf8_checked([U8(192), 128][..]), UnicodeErr.malformed_utf8)
+        try test.err(Str.from_utf8_checked([U8(192), 128][..], @local), UnicodeErr.malformed_utf8)
 
         -- above U+10FFFF: [244, 144, 128, 128]
-        try test.err(Str.from_utf8_checked([U8(244), 144, 128, 128][..]), UnicodeErr.malformed_utf8)
+        try test.err(Str.from_utf8_checked([U8(244), 144, 128, 128][..], @local), UnicodeErr.malformed_utf8)
+    })
+    suite.test("from_utf8_checked copies", fun() !void {
+        let @local = Arena()
+        mut input = [U8(65), 66, 67][..]
+        let s = try Str.from_utf8_checked(input, @local)
+        try test.eq("ABC", s)
+        input[0] = 68
+        try test.eq("ABC", s)
     })
     suite.test("from_utf8_lossy", fun() !void {
         let @local = Arena()
@@ -238,6 +246,14 @@ fun main() void {
         try test.eq("\u{FFFD}", Str.from_utf8_lossy([U8(244), 144, 128, 128][..], @local))
         -- above U+10FFFF in middle
         try test.eq("A\u{FFFD}B", Str.from_utf8_lossy([U8(65), 244, 144, 128, 128, 66][..], @local))
+    })
+    suite.test("from_utf8_lossy copies", fun() !void {
+        let @local = Arena()
+        mut input = [U8(65), 66, 67][..]
+        let s = Str.from_utf8_lossy(input, @local)
+        try test.eq("ABC", s)
+        input[0] = 68
+        try test.eq("ABC", s)
     })
     suite.test("is_valid_index", fun() !void {
         -- ascii

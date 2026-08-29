@@ -329,8 +329,12 @@ pub fun Str.from_utf8_lossy(data []U8, @a Arena) Str {
 
 --- Create a string from the given utf8 sequence. 
     
+    This will copy `data` into a newly allocated slice. This is needed because `data`
+    could be a mutable slice and aliasing it would allow the caller to later manipulate
+    the `Str`.
+
     Return an error if the input is not a valid utf8 sequence. ---
-pub fun Str.from_utf8_checked(data []U8) !Str {
+pub fun Str.from_utf8_checked(data []U8, @a Arena) !Str {
     mut index = 0
 	for index < data.len {
         let valid = Str.check_rune_at(data, &mut index)
@@ -338,7 +342,7 @@ pub fun Str.from_utf8_checked(data []U8) !Str {
             return UnicodeErr.malformed_utf8
         }
     }
-    Str(data)
+    Str(data.copy(@a))
 }
 
 fun Str.check_rune_at(data []U8, index_out &mut Int) Bool {

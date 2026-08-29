@@ -42,7 +42,7 @@ pub fun Errno.to_str(e Errno) Str {
     -- todo: Make the first character lower case.
     let cstr = unsafe strerror_(e.value)
     let l = unsafe strlen(cstr)
-    try Str.from_utf8_checked(unsafe cstr.as_slice(l)) else e { panic(e.debug_name) }
+    unsafe (unsafe cstr.as_slice(l)).as_str()
     #end
 }
 
