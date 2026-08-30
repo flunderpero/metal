@@ -1,3 +1,10 @@
+# Build with the Go version the modules declare, whatever the machine has
+# installed.
+# Go's own toolchain selection only ever switches up, so a newer
+# system Go silently becomes the one every recipe uses, and the linter cannot
+# read its export data. Keep in step with the go line of metallc/go.mod.
+export GOTOOLCHAIN := "go1.25.5"
+
 precommit:
     just llvm build
     just go-mod
