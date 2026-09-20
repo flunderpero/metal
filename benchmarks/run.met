@@ -144,7 +144,7 @@ fun Benchmark.run(b Benchmark, loops Int, recompile Bool, @a Arena) !Bool {
         let duration_str = f"{duration}".build(@a).rpad(16, @a)
         io.print(f"{duration_str} {ratio:precision=2, width=5} / {expected_ratio:precision=2}".build(@a))
         -- We expect at least 90% of the specified performance to account for fluctuations.
-        if ratio < expected_ratio - 0.10 {
+        if ratio < expected_ratio * 0.90 {
             io.println("    \x1b[31mFAILED\x1b[0m")
             return false
         } else {
