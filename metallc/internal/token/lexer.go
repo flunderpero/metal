@@ -398,6 +398,13 @@ func lexNumber(source *base.Source, start int) Token {
 	if len(intDigits) == 0 {
 		return Token{Error, fmt.Sprintf("expected %s digit after '0%c'", baseName, source.Content[start+1]), span}
 	}
+	// A digit the base does not have stops the scan, so `0b12` would otherwise
+	// lex as `0b1` followed by a second number. Take the whole run and report it.
+	if idx < len(source.Content) && isDecDigit(source.Content[idx]) {
+		scanDigits(source, &idx, isDecDigit)
+		value = string(source.Content[start:idx])
+		return Token{Error, fmt.Sprintf("invalid %s literal: %s", baseName, value), base.NewSpan(source, start, idx-1)}
+	}
 	// Underscores must be flanked by digits: no leading, trailing, or doubled.
 	for _, run := range [][]rune{intDigits, fracDigits, expDigits} {
 		s := string(run)
@@ -906,7 +913,9 @@ func lexToken(source *base.Source, idx int) Token { //nolint:funlen
 			kind = Ident
 		}
 		return Token{kind, string(value), span}
-	case unicode.IsDigit(c):
+	// Only ASCII digits spell a number. Any other Unicode digit would leave the
+	// number scan with nothing to consume, so it falls through to Unknown.
+	case isDecDigit(c):
 		return lexNumber(source, start)
 	default:
 		return Token{Unknown, string(c), span}

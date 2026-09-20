@@ -1,0 +1,212 @@
+package compiler
+
+import (
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/flunderpero/metall/metallc/internal/base"
+)
+
+func TestCompileAndRunHello(t *testing.T) {
+	src := "fun main() void {\n    DebugIntern.print_int(123)\n}\n"
+	source := base.NewSource("test.met", "test", true, []rune(src))
+	opts := NewCompileOptsWithDefaults()
+	opts.MinimalPrelude = true
+	opts.OptLevel = OptLevelNone
+	opts.LLVMPasses = DefaultLLVMPasses
+	opts.Output = filepath.Join(t.TempDir(), "hello")
+	exitCode, output, err := CompileAndRun(t.Context(), source, opts, true)
+	if err != nil {
+		t.Fatalf("CompileAndRun failed: %s", err)
+	}
+	if exitCode != 0 {
+		t.Fatalf("exit code = %d, want 0, output:\n%s", exitCode, output)
+	}
+	if output != "123\n" {
+		t.Fatalf("output = %q, want %q", output, "123\n")
+	}
+}
+
+// Every function body a program writes is checked, and what the file is
+// called says nothing about it. Only the prelude's own bodies are checked
+// where the program reaches them, so a program in a file called prelude.met
+// runs, and one with a mistake in it says so.
+func TestCompileProgramNamedLikeThePrelude(t *testing.T) {
+	newOpts := func(output string) CompileOpts {
+		opts := NewCompileOptsWithDefaults()
+		opts.MinimalPrelude = true
+		opts.OptLevel = OptLevelNone
+		opts.LLVMPasses = DefaultLLVMPasses
+		opts.Output = output
+		return opts
+	}
+	runnable := "fun main() void {\n    DebugIntern.print_int(123)\n}\n"
+	exitCode, output, err := CompileAndRun(
+		t.Context(),
+		base.NewSource("prelude.met", "prelude", true, []rune(runnable)),
+		newOpts(filepath.Join(t.TempDir(), "prelude")),
+		true,
+	)
+	if err != nil {
+		t.Fatalf("CompileAndRun failed: %s", err)
+	}
+	if exitCode != 0 || output != "123\n" {
+		t.Fatalf("exit code = %d, output = %q, want 0 and %q", exitCode, output, "123\n")
+	}
+	mistaken := "fun main() void {\n    let x = nope\n}\n"
+	err = Compile(
+		t.Context(),
+		base.NewSource("prelude.met", "prelude", true, []rune(mistaken)),
+		newOpts(filepath.Join(t.TempDir(), "prelude_mistaken")),
+	)
+	if err == nil || !strings.Contains(err.Error(), "unknown identifier: nope") {
+		t.Fatalf("error = %v, want the unknown identifier reported", err)
+	}
+}
+
+// The program's own arguments follow its path in os.args(), so a game
+// started with `run ... game.met --demo 5` sees `--demo 5` and the compiler
+// does not.
+func TestCompileAndRunForwardsProgramArgs(t *testing.T) {
+	src := "use std.io\nuse std.os\n\n" +
+		"fun main() void {\n" +
+		"    let args = os.args()\n" +
+		"    for arg, i in args {\n" +
+		"        if i > 0 {\n" +
+		"            io.println(arg)\n" +
+		"        }\n" +
+		"    }\n" +
+		"}\n"
+	source := base.NewSource("test.met", "test", true, []rune(src))
+	opts := NewCompileOptsWithDefaults()
+	opts.MinimalPrelude = false
+	opts.OptLevel = OptLevelNone
+	opts.LLVMPasses = DefaultLLVMPasses
+	opts.IncludePaths = []string{"../../../lib"}
+	opts.Output = filepath.Join(t.TempDir(), "args")
+	exitCode, output, err := CompileAndRun(t.Context(), source, opts, true, "--demo", "5")
+	if err != nil {
+		t.Fatalf("CompileAndRun failed: %s", err)
+	}
+	if exitCode != 0 {
+		t.Fatalf("exit code = %d, want 0, output:\n%s", exitCode, output)
+	}
+	if output != "--demo\n5\n" {
+		t.Fatalf("output = %q, want %q", output, "--demo\n5\n")
+	}
+}
+
+// A dumped stage is a stage of the compilation a build runs, not of a shorter
+// pipeline of its own. `#if` is resolved and macro calls are expanded before
+// anything is lowered, so a dump of the HIR shows only the branch that holds.
+func TestCompileDumpsAStageOfTheSameCompilation(t *testing.T) {
+	src := "#if os.wasm\nfun only_on_wasm() void {\n}\n#end\n\nfun main() void {\n}\n"
+	source := base.NewSource("test.met", "test", true, []rune(src))
+	opts := NewCompileOptsWithDefaults()
+	opts.MinimalPrelude = true
+	opts.IncludePaths = []string{"../../../lib"}
+	opts.DumpStage = "hir"
+	opts.DumpFormat = "tree"
+
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := os.Stdout
+	os.Stdout = write
+	compileErr := Compile(t.Context(), source, opts)
+	os.Stdout = stdout
+	if err := write.Close(); err != nil {
+		t.Fatal(err)
+	}
+	printed, err := io.ReadAll(read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if compileErr != nil {
+		t.Fatalf("Compile failed: %s", compileErr)
+	}
+	if !strings.Contains(string(printed), `Fun(name="main")`) {
+		t.Fatalf("the dumped HIR is missing main:\n%s", printed)
+	}
+	if strings.Contains(string(printed), "only_on_wasm") {
+		t.Fatalf("the dumped HIR kept a branch that does not hold:\n%s", printed)
+	}
+}
+
+// A build whose output would be the source file says so and leaves the file
+// as it was, instead of writing the executable over the program.
+func TestCompileKeepsAnExtensionLessSource(t *testing.T) {
+	src := "fun main() void {\n    DebugIntern.print_int(123)\n}\n"
+	path := filepath.Join(t.TempDir(), "prog")
+	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts := NewCompileOptsWithDefaults()
+	opts.MinimalPrelude = true
+	opts.LLVMPasses = DefaultLLVMPasses
+	err := Compile(t.Context(), base.NewSource(path, "prog", true, []rune(src)), opts)
+	if err == nil || !strings.Contains(err.Error(), "is the source file") {
+		t.Fatalf("error = %v, want the output named as the source", err)
+	}
+	kept, err := os.ReadFile(path)
+	if err != nil || string(kept) != src {
+		t.Fatalf("source file = %q (%v), want it untouched", kept, err)
+	}
+}
+
+// A program with no `fun main` is turned down with the file it is missing
+// from named.
+func TestCompileReportsAProgramWithoutMain(t *testing.T) {
+	src := "fun helper() void {\n}\n"
+	opts := NewCompileOptsWithDefaults()
+	opts.MinimalPrelude = true
+	opts.LLVMPasses = DefaultLLVMPasses
+	opts.Output = filepath.Join(t.TempDir(), "no_main")
+	err := Compile(t.Context(), base.NewSource("no_main.met", "no_main", true, []rune(src)), opts)
+	if err == nil || !strings.Contains(err.Error(), "no_main.met has no `fun main`") {
+		t.Fatalf("error = %v, want the missing main reported", err)
+	}
+}
+
+// PrintTiming reports the whole pipeline, one line per phase that ran.
+func TestCompilePrintsPhaseTimes(t *testing.T) {
+	src := "fun main() void {\n    DebugIntern.print_int(123)\n}\n"
+	source := base.NewSource("test.met", "test", true, []rune(src))
+	opts := NewCompileOptsWithDefaults()
+	opts.MinimalPrelude = true
+	opts.OptLevel = OptLevelNone
+	opts.LLVMPasses = DefaultLLVMPasses
+	opts.PrintTiming = true
+	opts.Output = filepath.Join(t.TempDir(), "timed")
+
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := os.Stdout
+	os.Stdout = write
+	compileErr := Compile(t.Context(), source, opts)
+	os.Stdout = stdout
+	if err := write.Close(); err != nil {
+		t.Fatal(err)
+	}
+	printed, err := io.ReadAll(read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if compileErr != nil {
+		t.Fatalf("Compile failed: %s", compileErr)
+	}
+	for _, want := range []string{
+		"compilation time :", "lex", "parse", "modules", "macros",
+		"hir", "check", "mir", "lifetime", "irgen", "object", "link",
+	} {
+		if !strings.Contains(string(printed), want) {
+			t.Fatalf("timing output is missing %q:\n%s", want, printed)
+		}
+	}
+}

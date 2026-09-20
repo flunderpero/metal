@@ -1,8 +1,10 @@
+// metallc is the Metall compiler. It parses with package parsetree and lowers
+// every surface construct through explicit IRs before type checking, so no
+// pass interprets sugared syntax. See doc/design.md for the architecture.
 package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -15,33 +17,41 @@ import (
 	"github.com/flunderpero/metall/metallc/internal/modules"
 )
 
-// Version info stamped in at build time via -ldflags -X (see release.justfile),
-// never committed. A plain `go build`/`go run` reports these defaults.
-//
-//nolint:gochecknoglobals // set at link time, cannot be const
-var (
-	version     = "dev"
-	commit      = "unknown"
-	llvmVersion = "unknown"
-)
-
-type includeFlags []string
-
-func (f *includeFlags) String() string { return fmt.Sprintf("%v", *f) }
-func (f *includeFlags) Set(value string) error {
-	*f = append(*f, value)
-	return nil
-}
+var version = "dev"
 
 func main() {
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, `metallc - the Metall compiler
+		fmt.Fprint(os.Stderr, `Usage:
+  metallc build [flags] <file.met>          Compile only
+  metallc run   [flags] <file.met> [args]   Compile and run, args go to the program
+  metallc dump  [flags] <file.met>          Print a compilation stage of a file
+  metallc version                           Print version info
 
-Usage:
-  metallc build [flags] <file.met>    Compile only
-  metallc run   [flags] <file.met>    Compile and run
-  metallc version                     Print version info
+Flags for build/run:
+  -o <path>            Output binary path
+  -opt none|safe|fast  Optimization level (default none)
+  -minimal-prelude     Compile against the minimal prelude
+  -keep-ir             Keep the generated .ll file
+  -c                   Emit an object file instead of linking an executable
+  -emit-header-file    Write a C header declaring every export next to the output
+  -emit-typescript     Write TypeScript bindings for every export next to the output (wasm)
+  -tag <name>          Define a compile-time tag that #if tag.<name> tests (repeatable)
+  -target <name>       Compile target: native (default), wasm32, wasm64
+  -no-errtrace         Disable automatic error return traces (on by default)
+  -I <path>            Add an include path for module resolution (repeatable)
+  -link <flags>        Extra linker flags, LDFLAGS-style (repeatable, whitespace-split)
+  -sanitize <name>     Enable a sanitizer: all, address, alignment (repeatable)
+  -cpu <name>          Target CPU for codegen; 'native' expands to the host's
+  -arch <name>         Cross-compile the native target: x86_64, aarch64
+  -macos-version <v>   Minimum macOS version the native binary requires
+  -timing              Print compilation timing
+  -error-limit <n>     Maximum diagnostics to print, 0 for no limit (default 1)
 
+Flags for dump:
+  -stage   parse|hir|mir              Stage to dump
+  -format  tree|metall                Output format (parse is tree-only)
+  -minimal-prelude                    Check against the minimal prelude (mir)
+  -I <path>                           Add an include path for module resolution (repeatable)
 `)
 	}
 	flag.Parse()
@@ -51,21 +61,13 @@ Usage:
 	}
 	switch flag.Arg(0) {
 	case "build":
-		opts, source, errorLimit := parseCommand("build")
-		err := compiler.Compile(context.Background(), source, opts)
-		if err != nil {
-			reportError("failed to build:", err, errorLimit)
-		}
+		buildOrRun(os.Args[2:], false)
 	case "run":
-		opts, source, errorLimit := parseCommand("run")
-		exitCode, output, err := compiler.CompileAndRun(context.Background(), source, opts, false)
-		if err != nil {
-			reportError("failed to run:", err, errorLimit)
-		}
-		fmt.Print(output)
-		os.Exit(exitCode)
+		buildOrRun(os.Args[2:], true)
+	case "dump":
+		dump(os.Args[2:])
 	case "version":
-		fmt.Printf("metallc %s (%s, llvm %s)\n", version, commit, llvmVersion)
+		fmt.Printf("metallc %s\n", version)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command: %s\n\n", flag.Arg(0))
 		flag.Usage()
@@ -73,192 +75,264 @@ Usage:
 	}
 }
 
-// reportError prints err to stderr and exits. Compiler diagnostics are
-// truncated to errorLimit entries (errorLimit <= 0 prints all of them),
-// followed by a summary of how many were hidden.
-func reportError(prefix string, err error, errorLimit int) {
-	var diags base.Diagnostics
-	if !errors.As(err, &diags) {
-		fmt.Fprintln(os.Stderr, prefix, err)
+func buildOrRun(args []string, run bool) { //nolint:funlen // one line per CLI flag
+	fs := flag.NewFlagSet("build", flag.ExitOnError)
+	output := fs.String("o", "", "output binary path")
+	optLevel := fs.String("opt", "none", "optimization level: none, safe, fast")
+	minimalPrelude := fs.Bool("minimal-prelude", false, "compile against the minimal prelude")
+	keepIR := fs.Bool("keep-ir", false, "keep the generated .ll file")
+	emitObject := fs.Bool("c", false, "emit an object file instead of linking an executable")
+	emitHeader := fs.Bool("emit-header-file", false, "write a C header declaring every export")
+	emitTypeScript := fs.Bool("emit-typescript", false, "write TypeScript bindings for every export")
+	targetName := fs.String("target", "native", "compile target: native, wasm32, wasm64")
+	noErrtrace := fs.Bool("no-errtrace", false, "disable automatic error return traces (on by default)")
+	timing := fs.Bool("timing", false, "print compilation timing")
+	cpu := fs.String("cpu", "", "target CPU for codegen (e.g. 'apple-m1'); 'native' expands to the host's CPU")
+	arch := fs.String("arch", "", "cross-compile the native target to this architecture: x86_64, aarch64")
+	macosVersion := fs.String("macos-version", "", "minimum macOS version the native binary requires")
+	errorLimit := fs.Int("error-limit", 1, "maximum number of diagnostics to print, 0 for no limit")
+	var tags stringList
+	fs.Var(&tags, "tag", "define a compile-time tag that #if tag.NAME tests (repeatable)")
+	var includeArgs stringList
+	fs.Var(&includeArgs, "I", "add include path (repeatable)")
+	var link linkList
+	fs.Var(&link, "link", "extra linker flags, LDFLAGS-style (repeatable, whitespace-split)")
+	var sanitize sanitizerList
+	fs.Var(&sanitize, "sanitize", "enable a sanitizer: all, address, alignment (repeatable)")
+	// The include roots decide the module's canonical name, and that name
+	// decides which other modules count as its own, so they must be known
+	// before the source is read: the stdlib next to the working directory by
+	// default, plus a release's <exe>/lib so an installed compiler resolves
+	// imports from any working directory.
+	if err := fs.Parse(args); err != nil {
 		os.Exit(1)
 	}
-	hidden := 0
-	if errorLimit > 0 && len(diags) > errorLimit {
-		hidden = len(diags) - errorLimit
-		diags = diags[:errorLimit]
+	includes := includeArgs
+	if len(includes) == 0 {
+		includes = stringList{"lib"}
 	}
-	fmt.Fprintln(os.Stderr, prefix, diags.String())
-	if hidden > 0 {
-		plural := ""
-		if hidden > 1 {
-			plural = "s"
+	if exe, err := os.Executable(); err == nil {
+		includes = append(includes, filepath.Join(filepath.Dir(exe), "lib"))
+	}
+	source := parseSourceArg(fs, nil, includes)
+	programArgs := fs.Args()[1:]
+	if !run && len(programArgs) > 0 {
+		fmt.Fprintf(os.Stderr, "build takes one file; %q has nothing to run\n\n", strings.Join(programArgs, " "))
+		flag.Usage()
+		os.Exit(1)
+	}
+	// The given roots, else the stdlib next to the working directory, plus a
+	// release's <exe>/lib so an installed compiler resolves imports from any
+	// working directory.
+	opts := compiler.NewCompileOptsWithDefaults()
+	opts.MinimalPrelude = *minimalPrelude
+	opts.KeepIR = *keepIR
+	opts.EmitObject = *emitObject
+	opts.EmitHeaderFile = *emitHeader
+	opts.EmitTypeScript = *emitTypeScript
+	opts.ErrorTracing = !*noErrtrace
+	opts.Tags = tags
+	opts.LLVMPasses = compiler.DefaultLLVMPasses
+	opts.Output = *output
+	opts.IncludePaths = includes
+	opts.LinkFlags = link
+	opts.Sanitizers = sanitize
+	opts.PrintTiming = *timing
+	opts.TargetCPU = *cpu
+	opts.TargetArch = *arch
+	opts.MacOSDeploymentTarget = *macosVersion
+	opts.ProjectRoot = filepath.Dir(fs.Arg(0))
+	level, err := compiler.ParseOptLevel(*optLevel)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	opts.OptLevel = level
+	target, err := gen.ParseTarget(*targetName)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	opts.Target = target
+
+	if run {
+		exitCode, _, err := compiler.CompileAndRun(context.Background(), source, opts, false, programArgs...)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, renderError(err, *errorLimit))
+			os.Exit(1)
 		}
-		fmt.Fprintf(os.Stderr, "... %d more message%s (run with '--error-limit n' to see more)\n", hidden, plural)
+		os.Exit(exitCode)
 	}
-	os.Exit(1)
+	if opts.Output == "" {
+		name := filepath.Base(source.FileName)
+		opts.Output = name[:len(name)-len(filepath.Ext(name))]
+	}
+	if err := compiler.Compile(context.Background(), source, opts); err != nil {
+		fmt.Fprintln(os.Stderr, renderError(err, *errorLimit))
+		os.Exit(1)
+	}
 }
 
-type tagFlags []string
+// stringList collects a repeatable string flag in the order it was given.
+type stringList []string
 
-func (f *tagFlags) String() string { return fmt.Sprintf("%v", *f) }
-func (f *tagFlags) Set(value string) error {
-	*f = append(*f, value)
+func (l *stringList) String() string {
+	return strings.Join(*l, ",")
+}
+
+func (l *stringList) Set(value string) error {
+	*l = append(*l, value)
 	return nil
 }
 
-// linkFlags collects extra linker arguments passed straight through to clang
-// at link time. Each value is split on whitespace (LDFLAGS-style), so a single
-// `-link "-Lvendor/lib -lfoo -framework Cocoa"` expands to separate clang args.
-type linkFlags []string
+// Extra linker arguments, passed through to the linker as given.
+//
+// Each occurrence is split on whitespace, LDFLAGS-style, so one
+// `-link "-Lvendor/lib -lfoo"` becomes two arguments.
+type linkList []string
 
-func (f *linkFlags) String() string { return fmt.Sprintf("%v", *f) }
-func (f *linkFlags) Set(value string) error {
-	*f = append(*f, strings.Fields(value)...)
+func (l *linkList) String() string {
+	return strings.Join(*l, " ")
+}
+
+func (l *linkList) Set(value string) error {
+	*l = append(*l, strings.Fields(value)...)
 	return nil
 }
 
-// sanitizeFlags collects the --sanitize selections. The flag is repeatable and
-// each occurrence names one sanitizer; we validate against the closed set here
-// rather than forwarding unknown names to clang/LLVM. "all" enables every
-// implemented sanitizer.
-type sanitizeFlags []gen.Sanitizer
+// The sanitizers to instrument the program with.
+//
+// Names are validated here against the closed set rather than forwarded to
+// LLVM, so a typo is a CLI error instead of a link failure.
+type sanitizerList []compiler.Sanitizer
 
-func (f *sanitizeFlags) String() string { return fmt.Sprintf("%v", *f) }
-func (f *sanitizeFlags) Set(value string) error {
+func (l *sanitizerList) String() string {
+	names := make([]string, 0, len(*l))
+	for _, s := range *l {
+		names = append(names, string(s))
+	}
+	return strings.Join(names, ",")
+}
+
+func (l *sanitizerList) Set(value string) error {
 	switch value {
 	case "all":
-		*f = append(*f, gen.AllSanitizers()...)
-	case string(gen.SanitizerAddress):
-		*f = append(*f, gen.SanitizerAddress)
-	case string(gen.SanitizerAlignment):
-		*f = append(*f, gen.SanitizerAlignment)
+		*l = append(*l, compiler.SanitizerAddress, compiler.SanitizerAlignment)
+	case string(compiler.SanitizerAddress):
+		*l = append(*l, compiler.SanitizerAddress)
+	case string(compiler.SanitizerAlignment):
+		*l = append(*l, compiler.SanitizerAlignment)
 	default:
 		return fmt.Errorf("unknown sanitizer %q (valid: all, address, alignment)", value)
 	}
 	return nil
 }
 
-func parseCommand(command string) (compiler.CompileOpts, *base.Source, int) { //nolint:funlen
-	opts := compiler.NewCompileOptsWithDefaults()
-	var includes includeFlags
-	var tags tagFlags
-	var link linkFlags
-	var noErrtrace bool
-	var errorLimit int
-	flags := flag.NewFlagSet(command, flag.ExitOnError)
-	flags.Usage = func() {
-		fmt.Fprintf(os.Stderr, "Usage: metallc %s [flags] <file.met>\n\n", command)
-		flags.PrintDefaults()
-	}
-	flags.StringVar(&opts.Output, "o", "", "output binary path (build default: ./<name>)")
-	flags.Var(&includes, "I", "add include path (repeatable)")
-	flags.Var(&tags, "tag", "add compile-time tag (repeatable)")
-	flags.Var(&link, "link", "extra linker flags passed to clang, LDFLAGS-style (repeatable, whitespace-split)")
-	flags.BoolVar(&opts.PrintTiming, "timing", false, "print compilation timing")
-	flags.BoolVar(&opts.KeepIR, "keep-ir", false, "keep intermediate .ll files next to the output")
-	flags.Func("target", "compile target: native (default), wasm32, wasm64", func(s string) error {
-		t, err := gen.ParseTarget(s)
-		if err != nil {
-			return base.WrapErrorf(err, "failed to parse -target")
-		}
-		opts.Target = t
-		return nil
-	})
-	flags.StringVar(&opts.TargetCPU, "cpu", "",
-		"target CPU for codegen (e.g. 'apple-m1'); 'native' expands to the host's CPU model; "+
-			"default targets a portable baseline")
-	flags.StringVar(&opts.TargetArch, "arch", "",
-		"cross-compile the native target to this architecture: x86_64, aarch64 (default host)")
-	flags.StringVar(
-		&opts.MacOSDeploymentTarget,
-		"macos-version",
-		"",
-		"minimum macOS version for native binaries (default 11.0; honors $MACOSX_DEPLOYMENT_TARGET; arm64 floor is 11.0)",
-	)
-	flags.Func("opt",
-		"optimization mode: none, safe, fast (fast also strips the overflow/shift/INT_MIN checks, so `+` wraps)",
-		func(s string) error {
-			level, err := compiler.ParseOptLevel(s)
-			if err != nil {
-				return base.WrapErrorf(err, "failed to parse -opt")
+// Render compile diagnostics the way the test suites do, other errors as
+// they are.
+//
+// limit caps how many diagnostics print, with a trailing count of the rest,
+// so one broken declaration does not bury the terminal. A limit of 0 prints
+// every diagnostic.
+func renderError(err error, limit int) string {
+	var diags base.Diagnostics
+	if ok := errorsAs(err, &diags); ok {
+		if limit > 0 && len(diags) > limit {
+			hidden := len(diags) - limit
+			plural := "s"
+			if hidden == 1 {
+				plural = ""
 			}
-			opts.OptLevel = level
-			return nil
-		})
-	var sanitize sanitizeFlags
-	flags.Var(
-		&sanitize,
-		"sanitize",
-		"enable a runtime sanitizer (repeatable): all, address, alignment",
-	)
-	flags.BoolVar(
-		&opts.MinimalPrelude,
-		"minimal-prelude",
-		false,
-		"skip the stdlib prelude and load only the built-in types",
-	)
-	flags.BoolVar(&opts.EmitObject, "c", false, "emit a relocatable object file (.o) instead of linking an executable")
-	flags.BoolVar(
-		&opts.EmitHeaderFile,
-		"emit-header-file",
-		false,
-		"write a C header (.h) declaring every `export`d function next to the output (native only)",
-	)
-	flags.BoolVar(
-		&opts.EmitTypeScript,
-		"emit-typescript",
-		false,
-		"write a TypeScript module (.ts) with the embedded wasm harness and typed wrappers for every `export` (wasm only)",
-	)
-	flags.BoolVar(&opts.PrintTypesDebug, "print-types-debug", false, "print type debug info to stderr")
-	flags.BoolVar(&opts.PrintBindingsDebug, "print-bindings-debug", false, "print binding debug info to stderr")
-	flags.BoolVar(&opts.DebugTypeCheck, "debug-typecheck", false, "enable verbose type checker debug output")
-	flags.BoolVar(&opts.DebugLifetime, "print-lifetime-debug", false, "print lifetime analysis debug info")
-	flags.BoolVar(&opts.DebugArenaAllocator, "arena-debug", false, "print arena allocations to stderr")
-	flags.IntVar(&opts.ArenaStackBufSize, "arena-stack", 0, "arena inline stack buffer size")
-	flags.IntVar(&opts.ArenaPageMinSize, "arena-min", 0, "arena min overflow page size")
-	flags.IntVar(&opts.ArenaPageMaxSize, "arena-max", 0, "arena max overflow page size")
-	flags.BoolVar(&noErrtrace, "no-errtrace", false, "disable automatic error return traces (on by default)")
-	flags.IntVar(&errorLimit, "error-limit", 1, "maximum number of diagnostics to print, 0 for no limit")
-	if err := flags.Parse(flag.Args()[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "failed to parse flags:", err)
+			return fmt.Sprintf("%s\n... %d more message%s (run with '--error-limit n' to see more)",
+				diags[:limit].String(), hidden, plural)
+		}
+		return diags.String()
+	}
+	return err.Error()
+}
+
+func errorsAs(err error, target *base.Diagnostics) bool {
+	diags, ok := err.(base.Diagnostics) //nolint:errorlint // Diagnostics is the concrete error the pipeline returns
+	if ok {
+		*target = diags
+	}
+	return ok
+}
+
+// dump prints one stage of a compilation of the given file.
+//
+// It compiles the file the way `build` does and stops at the named stage, so
+// what it prints is what a build of the same file works on: macro calls are
+// expanded, `#if` is resolved, and every imported module is loaded.
+func dump(args []string) {
+	fs := flag.NewFlagSet("dump", flag.ExitOnError)
+	stage := fs.String("stage", "parse", "stage to dump")
+	format := fs.String("format", "tree", "output format")
+	minimalPrelude := fs.Bool("minimal-prelude", true, "check against the minimal prelude")
+	var includeArgs stringList
+	fs.Var(&includeArgs, "I", "add include path (repeatable)")
+	if err := fs.Parse(args); err != nil {
 		os.Exit(1)
 	}
-	if len(flags.Args()) != 1 {
-		fmt.Fprintf(os.Stderr, "%s requires a file\n\n", command)
-		flags.Usage()
-		os.Exit(1)
-	}
-	if opts.TargetCPU != "" && opts.Target.IsWasm() {
-		fmt.Fprintln(os.Stderr, "-cpu is only valid for the native target")
-		os.Exit(1)
-	}
+	includes := includeArgs
 	if len(includes) == 0 {
-		includes = []string{"lib"}
+		includes = stringList{"lib"}
 	}
-	// A release ships the stdlib next to the binary, so add <exe-dir>/lib as a
-	// fallback include path that resolves regardless of the working directory.
 	if exe, err := os.Executable(); err == nil {
 		includes = append(includes, filepath.Join(filepath.Dir(exe), "lib"))
 	}
-	fileName := flags.Arg(0)
-	if opts.Output == "" && command == "build" {
-		baseName := filepath.Base(fileName)
-		opts.Output = baseName[:len(baseName)-len(filepath.Ext(baseName))]
-	}
-	opts.ProjectRoot = filepath.Dir(fileName)
-	opts.IncludePaths = includes
-	opts.Tags = tags
-	opts.LinkFlags = link
-	opts.Sanitizers = sanitize
-	opts.ErrorTracing = !noErrtrace
-	opts.LLVMPasses = compiler.DefaultLLVMPasses
-	src, err := os.ReadFile(fileName)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "failed to read file:", err)
+	source := parseSourceArg(fs, nil, includes)
+	if fs.NArg() > 1 {
+		fmt.Fprintf(os.Stderr, "dump takes one file, got %d arguments\n\n", fs.NArg())
+		flag.Usage()
 		os.Exit(1)
 	}
-	moduleName := modules.CanonicalModuleName(fileName, opts.ProjectRoot, includes)
-	source := base.NewSource(fileName, moduleName, true, []rune(string(src)))
-	return opts, source, errorLimit
+	switch {
+	case *stage == "parse" && *format == "tree":
+	case (*stage == "hir" || *stage == "mir") && (*format == "tree" || *format == "metall"):
+	default:
+		fmt.Fprintf(os.Stderr, "unsupported stage/format: %s/%s\n", *stage, *format)
+		os.Exit(1)
+	}
+	opts := compiler.NewCompileOptsWithDefaults()
+	opts.MinimalPrelude = *minimalPrelude
+	opts.IncludePaths = includes
+	opts.ProjectRoot = filepath.Dir(fs.Arg(0))
+	opts.DumpStage = *stage
+	opts.DumpFormat = *format
+	if err := compiler.Compile(context.Background(), source, opts); err != nil {
+		fmt.Fprintln(os.Stderr, renderError(err, 0))
+		os.Exit(1)
+	}
+}
+
+// Read the source file named by the first non-flag argument.
+//
+// includes are the module roots the module name is derived against, so a
+// file reached through an include path carries the same name as when another
+// module imports it.
+//
+// Anything after the file is left in fs.Args() for the caller: `run`
+// forwards it to the compiled program, every other command rejects it. Go's
+// flag parsing stops at the first non-flag argument, so
+// `run -opt fast a.met --demo 5` needs no `--` separator to keep `--demo 5`
+// away from the compiler.
+func parseSourceArg(fs *flag.FlagSet, args []string, includes []string) *base.Source {
+	if args != nil {
+		if err := fs.Parse(args); err != nil {
+			os.Exit(1)
+		}
+	}
+	if fs.NArg() == 0 {
+		flag.Usage()
+		os.Exit(1)
+	}
+	fileName := fs.Arg(0)
+	src, err := os.ReadFile(fileName)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "failed to read %s: %s\n", fileName, err)
+		os.Exit(1)
+	}
+	moduleName := modules.CanonicalizeModuleName(fileName, filepath.Dir(fileName), includes)
+	return base.NewSource(fileName, moduleName, true, []rune(string(src)))
 }

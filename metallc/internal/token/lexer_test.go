@@ -159,6 +159,7 @@ func TestLexer(t *testing.T) {
 		{"number (int)", `123`, []want{{Number, "123", "1:1-1:3"}}},
 		{"minus before int", `-123`, []want{{Minus, "", "1:1"}, {Number, "123", "1:2-1:4"}}},
 		{"number (dec underscore)", `1_000_000`, []want{{Number, "1_000_000", "1:1-1:9"}}},
+		{"digit that is not ASCII", "\u0663", []want{{Unknown, "\u0663", "1:1"}}},
 		{"number (hex)", `0xFF`, []want{{Number, "0xFF", "1:1-1:4"}}},
 		{"number (hex lowercase)", `0xff`, []want{{Number, "0xff", "1:1-1:4"}}},
 		{"number (hex mixed)", `0xDeAdBeEf`, []want{{Number, "0xDeAdBeEf", "1:1-1:10"}}},
@@ -181,13 +182,11 @@ func TestLexer(t *testing.T) {
 			{Dot, "", "1:5"},
 			{Ident, "x", "1:6"},
 		}},
-		{"number (octal stops at 8)", `0o178`, []want{
-			{Number, "0o17", "1:1-1:4"},
-			{Number, "8", "1:5"},
+		{"number (octal with a decimal digit)", `0o178`, []want{
+			{Error, "invalid octal literal: 0o178", "1:1-1:5"},
 		}},
-		{"number (binary stops at 2)", `0b1012`, []want{
-			{Number, "0b101", "1:1-1:5"},
-			{Number, "2", "1:6"},
+		{"number (binary with a decimal digit)", `0b1012`, []want{
+			{Error, "invalid binary literal: 0b1012", "1:1-1:6"},
 		}},
 		{"float (basic)", `3.14`, []want{{Float, "3.14", "1:1-1:4"}}},
 		{"float (zero)", `0.0`, []want{{Float, "0.0", "1:1-1:3"}}},

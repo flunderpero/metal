@@ -136,6 +136,7 @@ pub enum FileOpenMode(mode_str Str) U8 =
         Output is always appended to the end of the file.
         The stream position is undefined. ---
     | read_append_create("a+b")
+
 --- Open a file. ---
 pub fun File.open(path Path, mode FileOpenMode, @a Arena) !&mut File {
     let @local = Arena()
@@ -303,8 +304,16 @@ pub let dt_link U8 = 10
 pub let dt_socket U8 = 12
 pub let dt_wht U8 = 14
 
+-- On x86_64 macOS the plain symbols carry an older `dirent` whose inode is
+-- 32 bits, not the one Dirent describes. arm64 has no `$INODE64` symbol.
+#if os.darwin and arch.x86_64
+extern("opendir$INODE64") fun opendir(name Ptr<U8>) Ptr<void>
+extern("readdir$INODE64") fun readdir(dirp Ptr<void>) Ptr<Dirent>
+#end
+#if not (os.darwin and arch.x86_64)
 extern fun opendir(name Ptr<U8>) Ptr<void>
 extern fun readdir(dirp Ptr<void>) Ptr<Dirent>
+#end
 extern fun closedir(dirp Ptr<void>) I32
 
 extern fun fopen(filename Ptr<U8>, mode Ptr<U8>) PtrMut<void>

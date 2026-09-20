@@ -72,7 +72,7 @@ func (a Assert) Equal(expected, actual any, msg ...any) {
 	expectedStr, actualStr = Diff(expectedStr, actualStr)
 	a.tb.Fatalf(
 		"%sexpected: %v (%T), got: %v (%T)",
-		details(msg),
+		buildDetails(msg),
 		expectedStr,
 		expected,
 		actualStr,
@@ -96,7 +96,7 @@ func (a Assert) NotEqual(expected, actual any, msg ...any) {
 	expectedStr, actualStr = Diff(expectedStr, actualStr)
 	a.tb.Fatalf(
 		"%sexpected: %v (%T) not to equal: %v (%T)",
-		details(msg),
+		buildDetails(msg),
 		expectedStr,
 		expected,
 		actualStr,
@@ -151,7 +151,7 @@ func (a Assert) Call(expected MockCall, calls []MockCall, msg ...any) {
 	for _, call := range calls {
 		callsStr.WriteString(call.String() + "\n")
 	}
-	a.tb.Fatalf("%sexpected call:\nwant: %s\ngot:\n%s", details(msg), expected, callsStr.String())
+	a.tb.Fatalf("%sexpected call:\nwant: %s\ngot:\n%s", buildDetails(msg), expected, callsStr.String())
 }
 
 func (a Assert) Calls(expected []MockCall, calls []MockCall, msg ...any) {
@@ -161,7 +161,7 @@ func (a Assert) Calls(expected []MockCall, calls []MockCall, msg ...any) {
 		callsStr.WriteString(call.String() + "\n")
 	}
 	if len(expected) != len(calls) {
-		a.tb.Fatalf("%sexpected %d calls, got %d\n%s", details(msg), len(expected), len(calls), callsStr.String())
+		a.tb.Fatalf("%sexpected %d calls, got %d\n%s", buildDetails(msg), len(expected), len(calls), callsStr.String())
 	}
 	for i, call := range calls {
 		a.Equal(expected[i], call, msg...)
@@ -353,42 +353,42 @@ func (a Assert) Less(x, y any, msg ...any) {
 func (a Assert) Error(err error, contains string, msg ...any) {
 	a.tb.Helper()
 	if err == nil {
-		a.tb.Fatalf("%sexpected error, got nil", details(msg))
+		a.tb.Fatalf("%sexpected error, got nil", buildDetails(msg))
 	}
 	if contains != "" && !strings.Contains(err.Error(), contains) {
-		a.tb.Fatalf("%sexpected error containing %q, got %v", details(msg), contains, err)
+		a.tb.Fatalf("%sexpected error containing %q, got %v", buildDetails(msg), contains, err)
 	}
 }
 
 func (a Assert) ErrorIs(err, target error, msg ...any) {
 	a.tb.Helper()
 	if err == nil {
-		a.tb.Fatalf("%sexpected error, got nil", details(msg))
+		a.tb.Fatalf("%sexpected error, got nil", buildDetails(msg))
 	}
 	if !errors.Is(err, target) {
-		a.tb.Fatalf("%sexpected error %v, got %v", details(msg), target, err)
+		a.tb.Fatalf("%sexpected error %v, got %v", buildDetails(msg), target, err)
 	}
 }
 
 func (a Assert) Contains(haystack any, needle any, msg ...any) {
 	if haystack == nil {
-		a.tb.Fatalf("%sexpected non-nil haystack, got nil", details(msg))
+		a.tb.Fatalf("%sexpected non-nil haystack, got nil", buildDetails(msg))
 	}
 	if arr, ok := haystack.([]any); ok {
 		if slices.Contains(arr, needle) {
 			return
 		}
-		a.tb.Fatalf("%sexpected %v in %v", details(msg), needle, arr)
+		a.tb.Fatalf("%sexpected %v in %v", buildDetails(msg), needle, arr)
 	}
 	if str, ok := haystack.(string); ok {
 		needleStr, ok := needle.(string)
 		if !ok {
-			a.tb.Fatalf("%sexpected needle to a string, got %T", details(msg), needle)
+			a.tb.Fatalf("%sexpected needle to a string, got %T", buildDetails(msg), needle)
 		}
 		if strings.Contains(str, needleStr) {
 			return
 		}
-		a.tb.Fatalf("%sexpected %q in %q", details(msg), needle, str)
+		a.tb.Fatalf("%sexpected %q in %q", buildDetails(msg), needle, str)
 	}
 }
 
@@ -400,7 +400,7 @@ func (a Assert) Nil(v any, msg ...any) {
 	if reflect.ValueOf(v).IsNil() {
 		return
 	}
-	a.tb.Fatalf("%sexpected nil, got %v (%T)", details(msg), v, v)
+	a.tb.Fatalf("%sexpected nil, got %v (%T)", buildDetails(msg), v, v)
 }
 
 func (a Assert) NotNil(v any, msg ...any) {
@@ -408,7 +408,19 @@ func (a Assert) NotNil(v any, msg ...any) {
 	if v != nil && !reflect.ValueOf(v).IsNil() {
 		return
 	}
-	a.tb.Fatalf("%sexpected non-nil, got %v (%T)", details(msg), v, v)
+	a.tb.Fatalf("%sexpected non-nil, got %v (%T)", buildDetails(msg), v, v)
+}
+
+// Assert the fields of `typ`, each rendered as `Name Type`. Pin the shape of a
+// struct here when a change to it has to be noticed by this test.
+func (a Assert) Fields(expected []string, typ reflect.Type, msg ...any) {
+	a.tb.Helper()
+	actual := make([]string, typ.NumField())
+	for i := range actual {
+		field := typ.Field(i)
+		actual[i] = field.Name + " " + field.Type.String()
+	}
+	a.Equal(expected, actual, msg...)
 }
 
 func (a Assert) NoError(err error, msg ...any) {
@@ -419,25 +431,25 @@ func (a Assert) NoError(err error, msg ...any) {
 	if reflect.ValueOf(err).IsNil() {
 		return
 	}
-	a.tb.Fatalf("%sexpected no error, got %v", details(msg), err)
+	a.tb.Fatalf("%sexpected no error, got %v", buildDetails(msg), err)
 }
 
 func (a Assert) compare(x, y any, compare func(x, y reflect.Value) bool, msg ...any) {
 	a.tb.Helper()
 	if x == nil || y == nil {
-		a.tb.Fatalf("%snil values cannot be compared: %v and %v", details(msg), x, y)
+		a.tb.Fatalf("%snil values cannot be compared: %v and %v", buildDetails(msg), x, y)
 	}
 	xv := reflect.ValueOf(x)
 	yv := reflect.ValueOf(y)
 	if xv.Kind() != yv.Kind() {
-		a.tb.Fatalf("%sexpected same type kind, got %T and %T", details(msg), x, y)
+		a.tb.Fatalf("%sexpected same type kind, got %T and %T", buildDetails(msg), x, y)
 	}
 	if !compare(xv, yv) {
-		a.tb.Fatalf("%sexpected %v (%T) > %v (%T)", details(msg), x, x, y, y)
+		a.tb.Fatalf("%sexpected %v (%T) > %v (%T)", buildDetails(msg), x, x, y, y)
 	}
 }
 
-func details(msg []any) string {
+func buildDetails(msg []any) string {
 	if len(msg) == 0 {
 		return ""
 	}

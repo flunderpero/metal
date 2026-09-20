@@ -6,10 +6,15 @@ hiding a double-free).
 
 ## Arena Cleanup
 
-Arena destroy calls must be emitted exactly once per arena, regardless
-of how control exits a scope (fallthrough, return, break, continue).
+An arena is destroyed exactly once, however control leaves the scope that
+declared it: falling off the end, `return`, `break` or `continue`. Destroying
+one twice, or not at all, is what these cases shield against.
 
-**return destroys arenas from enclosing scopes**
+**`return` from a nested scope destroys that arena and every enclosing one**
+
+`return x.*` leaves the `if` block and `foo` in one step, so both `@b` and `@a`
+are destroyed on the way out. `x` points into `@b` and is read before that
+happens, so the value returned is 42.
 
 ```metall
 fun foo() Int {
@@ -32,7 +37,11 @@ fun main() void {
 42
 ```
 
-**break and continue destroy loop-local arenas**
+**`break` and `continue` destroy the arena the loop body declared**
+
+Every iteration declares its own `@a`, and the iterations that `continue` at 5
+or `break` at 8 leave the body without reaching its end. `sum` is
+0+1+2+3+4+6+7, or 23, and each iteration's arena is destroyed once.
 
 ```metall
 fun main() void {
@@ -56,16 +65,14 @@ fun main() void {
 23
 ```
 
-**break does not double-free enclosing arena**
+**`break` does not destroy the enclosing arena twice**
 
-The arena is allocated in the function scope, outside the loop.
-`break` must only destroy arenas from the loop body scope, not
-from the enclosing function scope (which is cleaned up when the
-function block exits).
+`@a` is declared in `test`'s scope, outside the loop. `break` destroys the
+arenas of the loop body only, and `@a` is destroyed once, when `test` returns.
 
-The 1MB allocation forces the arena to overflow its inline stack
-buffer and malloc a heap page, which makes ASAN detect the
-double-free.
+The 1MB allocation makes the arena outgrow its inline stack buffer and take a
+heap page, which is what turns a second destroy into a double free the address
+sanitizer can see.
 
 ```metall
 fun test() void {
@@ -90,7 +97,10 @@ fun main() void {
 ok
 ```
 
-**continue does not double-free enclosing arena**
+**`continue` does not destroy the enclosing arena twice**
+
+The same rule for `continue`, which leaves the loop body on each of the three
+iterations.
 
 ```metall
 fun test() void {
@@ -113,7 +123,12 @@ fun main() void {
 ok
 ```
 
-**defer and arena cleanup with try early return**
+**a `defer` is not run by a `try` that returns before it**
+
+`test(false)` prints `ok` and then its `defer` prints 42 as the function ends.
+`test(true)` leaves at `try fallible(true)`, above the `defer` statement, so
+neither the `defer` nor `ok` runs and only `done` follows. `@a` is destroyed
+once on either path.
 
 ```metall
 enum UnicodeErr Err = malformed_utf8
@@ -153,7 +168,10 @@ goes untested. Running with only `verify` keeps the real call. The wasm build
 links `-nostdlib`, so the harness supplies `abs`. The narrow-int C-ABI tests
 are `!wasm` because that sign/zero extension is a native ABI concern.
 
-**call extern C function**
+**an `extern fun` calls the C symbol of that name, and the call is `unsafe`**
+
+`extern fun abs(n I32) I32` declares C's `abs` with Metall types. Every call to
+it needs `unsafe`, because nothing in Metall can check what the C side does.
 
 ```metall
 extern fun abs(n I32) I32
@@ -218,7 +236,11 @@ fun main() void {
 201
 ```
 
-**ffi strlen via slice_ptr**
+**`ffi.slice_ptr` hands a slice's bytes to C as a pointer**
+
+`strlen` counts bytes up to a zero, and the array here ends in one the author
+wrote, so it returns 3. A Metall slice carries its length and is not terminated
+by itself, so a C function that expects a terminator needs that byte in the data.
 
 ```metall !wasm
 use std.ffi
@@ -237,7 +259,11 @@ fun main() void {
 3
 ```
 
-**call extern function from imported module and main module**
+**the same C function may be declared `extern` in two modules at once**
+
+`e2e_ffi` declares `abs` and this file declares it again. Each declaration is
+reached through the module that writes it, `e2e_ffi.abs` and plain `abs`, and
+both calls land on the one C function.
 
 ```metall
 use local.e2e_ffi
@@ -257,7 +283,11 @@ fun main() void {
 42
 ```
 
-**extern functions don't pollute the root ns**
+**an `extern` in another module does not claim that name here**
+
+`e2e_ffi` declares C's `abs`, and this file declares its own `abs` taking an
+`Int`. The unqualified call reaches the Metall one, so importing a module that
+declares an extern does not put that name in scope.
 
 ```metall
 use local.e2e_ffi
@@ -279,7 +309,11 @@ fun main() void {
 42
 ```
 
-**ffi is_null with C function returning null**
+**a pointer returned from C may be null, and `is_null` reports it**
+
+`strchr` returns null when the byte is absent from the string, so `is_null()` is
+true for `'z'` and false for `'h'`. An `ffi.Ptr` carries no promise that it
+points at anything, and checking it is the caller's job.
 
 ```metall !wasm
 use std.ffi
@@ -300,7 +334,11 @@ true
 false
 ```
 
-**extern function alias**
+**`extern("abs")` binds the C symbol under a different Metall name**
+
+The C symbol is `abs` and the Metall name is `my_abs`, which leaves `abs` free
+for a Metall function that wraps it. Both end up in C, but `abs(-137)` needs no
+`unsafe` at the call site, because the wrapper holds it.
 
 ```metall
 extern("abs") fun my_abs(n I32) I32

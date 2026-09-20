@@ -142,3 +142,54 @@ use std.posix
       path: (import_path
         (identifier)
         (identifier)))))
+
+================================================================================
+Compile-if condition grouped by parentheses
+================================================================================
+
+#if not (os.darwin and arch.x86_64)
+fun f() void {}
+#end
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (compile_if_declaration
+    condition: (compile_condition_not
+      operand: (compile_condition_group
+        (compile_condition_and
+          left: (compile_condition_flag
+            category: (identifier)
+            key: (identifier))
+          right: (compile_condition_flag
+            category: (identifier)
+            key: (identifier)))))
+    (function_declaration
+      name: (function_name (identifier))
+      return_type: (simple_type)
+      body: (block))))
+
+================================================================================
+Compile-if condition where not binds tighter than and
+================================================================================
+
+#if not os.darwin and arch.x86_64
+fun f() void {}
+#end
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (compile_if_declaration
+    condition: (compile_condition_and
+      left: (compile_condition_not
+        operand: (compile_condition_flag
+          category: (identifier)
+          key: (identifier)))
+      right: (compile_condition_flag
+        category: (identifier)
+        key: (identifier)))
+    (function_declaration
+      name: (function_name (identifier))
+      return_type: (simple_type)
+      body: (block))))

@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/flunderpero/metall/metallc/internal/ast"
 	"github.com/flunderpero/metall/metallc/internal/base"
 	"github.com/flunderpero/metall/metallc/internal/comptime"
+	"github.com/flunderpero/metall/metallc/internal/parsetree"
 	"github.com/flunderpero/metall/metallc/internal/token"
 )
 
@@ -16,28 +16,31 @@ type ReadFileFn func(path string) ([]byte, error)
 const wholeModuleSymbol = "*"
 
 type ModuleResolution struct {
-	AST     *ast.AST
+	Tree    *parsetree.Tree
 	Imports map[string]Import
+	// Uses holds each module's resolved imports in declaration order: the
+	// dependency edges a caller needs to process modules dependents-last.
+	Uses map[parsetree.NodeID][]Import
 }
 
 type Import struct {
-	Module     ast.NodeID
+	Module     parsetree.NodeID
 	Symbol     string
 	Pub        bool
-	ImportNode ast.NodeID
+	ImportNode parsetree.NodeID
 }
 
 func (i Import) IsModule() bool {
 	return i.Symbol == wholeModuleSymbol
 }
 
-func importKey(modNode ast.NodeID, name string) string {
+func buildImportKey(modNode parsetree.NodeID, name string) string {
 	return fmt.Sprintf("%d.%s", modNode, name)
 }
 
 // ImportFor returns the import bound as `name` in module `modNode`.
-func (r *ModuleResolution) ImportFor(modNode ast.NodeID, name string) (Import, bool) {
-	imp, ok := r.Imports[importKey(modNode, name)]
+func (r *ModuleResolution) ImportFor(modNode parsetree.NodeID, name string) (Import, bool) {
+	imp, ok := r.Imports[buildImportKey(modNode, name)]
 	return imp, ok
 }
 
@@ -46,17 +49,17 @@ type moduleResolver struct {
 	readFile         ReadFileFn
 	projectRoot      string
 	includePaths     []string
-	ast              *ast.AST
+	tree             *parsetree.Tree
 	compTimeEnv      comptime.Env
 	resolution       ModuleResolution
-	modulesByPath    map[string]ast.NodeID // canonical file path -> module node (identity)
-	resolving        map[string]bool       // canonical file path -> being resolved (cycle detection)
-	namesByCanonical map[string]string     // canonical module name -> file path that claimed it
-	resolvedModules  map[ast.NodeID]bool   // modules whose imports are already resolved
+	modulesByPath    map[string]parsetree.NodeID // canonical file path -> module node (identity)
+	resolving        map[string]bool             // canonical file path -> being resolved (cycle detection)
+	namesByCanonical map[string]string           // canonical module name -> file path that claimed it
+	resolvedModules  map[parsetree.NodeID]bool   // modules whose imports are already resolved
 }
 
 func ResolveModules(
-	a *ast.AST, projectRoot string, includePaths []string,
+	a *parsetree.Tree, projectRoot string, includePaths []string,
 	compTimeEnv comptime.Env, readFile ReadFileFn,
 ) (*ModuleResolution, base.Diagnostics) {
 	m := moduleResolver{
@@ -64,23 +67,24 @@ func ResolveModules(
 		readFile:     readFile,
 		projectRoot:  projectRoot,
 		includePaths: includePaths,
-		ast:          a,
+		tree:         a,
 		compTimeEnv:  compTimeEnv,
 		resolution: ModuleResolution{
-			AST:     a,
+			Tree:    a,
 			Imports: make(map[string]Import),
+			Uses:    make(map[parsetree.NodeID][]Import),
 		},
-		modulesByPath:    make(map[string]ast.NodeID),
+		modulesByPath:    make(map[string]parsetree.NodeID),
 		resolving:        make(map[string]bool),
 		namesByCanonical: make(map[string]string),
-		resolvedModules:  make(map[ast.NodeID]bool),
+		resolvedModules:  make(map[parsetree.NodeID]bool),
 	}
 	// Seed the identity maps with the already-parsed roots (the entry, parsed
 	// by the caller before resolution). Without this, an import that resolves
 	// back to one of these files would re-parse it as a separate module.
 	for _, root := range a.Roots {
-		mod := base.Cast[ast.Module](a.Node(root).Kind)
-		m.modulesByPath[canonicalPath(mod.FileName)] = root
+		mod := base.Cast[parsetree.Module](a.Node(root).Kind)
+		m.modulesByPath[canonicalizePath(mod.FileName)] = root
 		m.namesByCanonical[mod.Name] = mod.FileName
 	}
 	for _, root := range a.Roots {
@@ -92,7 +96,7 @@ func ResolveModules(
 	return &m.resolution, nil
 }
 
-func (m *moduleResolver) resolveImports(moduleID ast.NodeID) {
+func (m *moduleResolver) resolveImports(moduleID parsetree.NodeID) {
 	if m.resolvedModules[moduleID] {
 		return
 	}
@@ -101,36 +105,36 @@ func (m *moduleResolver) resolveImports(moduleID ast.NodeID) {
 	// unresolved CompIf is invisible to this loop and would leave nested
 	// modules (and their own CompIfs) unloaded/unresolved, which later
 	// trips the type checker.
-	if diags := comptime.ResolveModule(m.ast, moduleID, m.compTimeEnv); len(diags) > 0 {
+	if diags := comptime.ResolveModule(m.tree, moduleID, m.compTimeEnv); len(diags) > 0 {
 		m.diagnostics = append(m.diagnostics, diags...)
 		return
 	}
-	mod := base.Cast[ast.Module](m.ast.Node(moduleID).Kind)
-	selfPath := canonicalPath(mod.FileName)
+	mod := base.Cast[parsetree.Module](m.tree.Node(moduleID).Kind)
+	selfPath := canonicalizePath(mod.FileName)
 	m.resolving[selfPath] = true
 	defer delete(m.resolving, selfPath)
 	seen := make(map[string]bool)
 	for _, importNodeID := range mod.Decls {
-		importNode := m.ast.Node(importNodeID)
-		imp, ok := importNode.Kind.(ast.Import)
+		importNode := m.tree.Node(importNodeID)
+		imp, ok := importNode.Kind.(parsetree.Import)
 		if !ok {
 			continue
 		}
 		fqn := strings.Join(imp.Segments, "::")
 		if seen[fqn] {
-			m.diag(importNode.Span, "duplicate import: %s", fqn)
+			m.report(importNode.Span, "duplicate import: %s", fqn)
 			continue
 		}
 		seen[fqn] = true
-		name := m.importName(imp)
+		name := m.buildImportName(imp)
 		if _, exists := m.resolution.ImportFor(moduleID, name); exists {
-			m.diag(importNode.Span, "import name `%s` already used", name)
+			m.report(importNode.Span, "import name `%s` already used", name)
 			continue
 		}
 		// The path is a whole module if it resolves to a module file. Otherwise
 		// the trailing segment is a symbol of the prefix module. (`pub use module`
 		// is rejected later, in the type engine, as a normal diagnostic.)
-		var moduleNodeID ast.NodeID
+		var moduleNodeID parsetree.NodeID
 		symbol := wholeModuleSymbol
 		if _, isModule := m.locateModuleFile(fqn); isModule {
 			moduleNodeID, ok = m.resolveModule(fqn, importNode.Span)
@@ -147,12 +151,14 @@ func (m *moduleResolver) resolveImports(moduleID ast.NodeID) {
 		if !ok {
 			continue
 		}
-		m.resolution.Imports[importKey(moduleID, name)] = Import{
+		resolved := Import{
 			Module:     moduleNodeID,
 			Symbol:     symbol,
 			Pub:        imp.Pub,
 			ImportNode: importNodeID,
 		}
+		m.resolution.Imports[buildImportKey(moduleID, name)] = resolved
+		m.resolution.Uses[moduleID] = append(m.resolution.Uses[moduleID], resolved)
 		m.resolveImports(moduleNodeID)
 	}
 }
@@ -162,16 +168,16 @@ func (m *moduleResolver) isModulePath(fqn string) bool {
 	return ok
 }
 
-func (m *moduleResolver) resolveModule(fqn string, span base.Span) (ast.NodeID, bool) {
+func (m *moduleResolver) resolveModule(fqn string, span base.Span) (parsetree.NodeID, bool) {
 	path, ok := m.findModuleFile(fqn, span)
 	if !ok {
 		return 0, false
 	}
 	// Identity is the canonical file path, so the same file reached via
 	// different import spellings (e.g. `local.a` and `pkg.b.a`) is one module.
-	cp := canonicalPath(path)
+	cp := canonicalizePath(path)
 	if m.resolving[cp] {
-		m.diag(span, "circular import: %s", fqn)
+		m.report(span, "circular import: %s", fqn)
 		return 0, false
 	}
 	if id, ok := m.modulesByPath[cp]; ok {
@@ -179,20 +185,20 @@ func (m *moduleResolver) resolveModule(fqn string, span base.Span) (ast.NodeID, 
 	}
 	content, err := m.readFile(path)
 	if err != nil {
-		m.diag(span, "failed to read module %s: %s", fqn, err)
+		m.report(span, "failed to read module %s: %s", fqn, err)
 		return 0, false
 	}
-	name := CanonicalModuleName(path, m.projectRoot, m.includePaths)
+	name := CanonicalizeModuleName(path, m.projectRoot, m.includePaths)
 	// Two different files that produce the same canonical name (same relative
 	// path under different roots) would share symbol-table keys and mangled
 	// symbols, silently clobbering each other. Reject it.
-	if prev, ok := m.namesByCanonical[name]; ok && canonicalPath(prev) != cp {
-		m.diag(span, "ambiguous module name %q: %s and %s resolve to it from different roots", name, prev, path)
+	if prev, ok := m.namesByCanonical[name]; ok && canonicalizePath(prev) != cp {
+		m.report(span, "ambiguous module name %q: %s and %s resolve to it from different roots", name, prev, path)
 		return 0, false
 	}
 	source := base.NewSource(path, name, false, []rune(string(content)))
 	tokens := token.Lex(source)
-	parser := ast.NewParser(tokens, m.ast)
+	parser := parsetree.NewParser(tokens, m.tree)
 	moduleID, _ := parser.ParseModule()
 	if len(parser.Diagnostics) > 0 {
 		m.diagnostics = append(m.diagnostics, parser.Diagnostics...)
@@ -203,17 +209,17 @@ func (m *moduleResolver) resolveModule(fqn string, span base.Span) (ast.NodeID, 
 	return moduleID, true
 }
 
-// canonicalPath normalizes a path for identity comparison. It does not resolve
+// canonicalizePath normalizes a path for identity comparison. It does not resolve
 // symlinks (so it works with injected/virtual file systems in tests), which is
 // enough to fold `lib/x`, `./lib/x`, and `a/../lib/x` onto one identity.
-func canonicalPath(p string) string {
+func canonicalizePath(p string) string {
 	if abs, err := filepath.Abs(p); err == nil {
 		return filepath.Clean(abs)
 	}
 	return filepath.Clean(p)
 }
 
-// CanonicalModuleName derives a module's stable logical name from its file
+// CanonicalizeModuleName derives a module's stable logical name from its file
 // path: the path relative to the root that contains it, "::"-joined. It is
 // independent of the import spelling, so a file has one name however it is
 // reached.
@@ -225,20 +231,20 @@ func canonicalPath(p string) string {
 // covers. This priority matters when the project root is itself nested below an
 // include path (e.g. running `lib/std/ffi_test.met` directly with `-I lib`):
 // `std::ffi` must keep its `std::` prefix, not collapse to `ffi`.
-func CanonicalModuleName(path, projectRoot string, includePaths []string) string {
-	cp := canonicalPath(path)
+func CanonicalizeModuleName(path, projectRoot string, includePaths []string) string {
+	cp := canonicalizePath(path)
 	best := ""
 	for _, inc := range includePaths {
 		if inc == "" {
 			continue
 		}
-		rc := canonicalPath(inc)
+		rc := canonicalizePath(inc)
 		if strings.HasPrefix(cp, rc+string(filepath.Separator)) && len(rc) > len(best) {
 			best = rc
 		}
 	}
 	if best == "" && projectRoot != "" {
-		rc := canonicalPath(projectRoot)
+		rc := canonicalizePath(projectRoot)
 		if strings.HasPrefix(cp, rc+string(filepath.Separator)) {
 			best = rc
 		}
@@ -258,9 +264,9 @@ func (m *moduleResolver) findModuleFile(fqn string, span base.Span) (string, boo
 		return path, true
 	}
 	if strings.HasPrefix(fqn, "local::") {
-		m.diag(span, "module not found: %s (project root: %s)", fqn, m.projectRoot)
+		m.report(span, "module not found: %s (project root: %s)", fqn, m.projectRoot)
 	} else {
-		m.diag(span, "module not found: %s (include paths: %s)", fqn, strings.Join(m.includePaths, ", "))
+		m.report(span, "module not found: %s (include paths: %s)", fqn, strings.Join(m.includePaths, ", "))
 	}
 	return "", false
 }
@@ -287,13 +293,13 @@ func (m *moduleResolver) locateModuleFile(fqn string) (string, bool) {
 	return "", false
 }
 
-func (m *moduleResolver) importName(imp ast.Import) string {
+func (m *moduleResolver) buildImportName(imp parsetree.Import) string {
 	if imp.Alias != nil {
 		return imp.Alias.Name
 	}
 	return imp.Segments[len(imp.Segments)-1]
 }
 
-func (m *moduleResolver) diag(span base.Span, msg string, args ...any) {
+func (m *moduleResolver) report(span base.Span, msg string, args ...any) {
 	m.diagnostics = append(m.diagnostics, *base.NewDiagnostic(span, msg, args...))
 }

@@ -23,8 +23,11 @@ func (d Diagnostics) Error() string {
 }
 
 type Diagnostic struct {
-	Message  string
-	Span     Span
+	Message string
+	Span    Span
+	// Notes are secondary lines rendered after the source excerpt, each
+	// indented on its own line (e.g. the steps of an escape trace).
+	Notes    []string
 	err      error
 	location string
 }
@@ -36,7 +39,7 @@ func NewDiagnostic(span Span, msg string, msgArgs ...any) *Diagnostic {
 func NewDiagnosticErr(span Span, err error, msg string, msgArgs ...any) *Diagnostic {
 	message := fmt.Sprintf(msg, msgArgs...)
 	location := Location(4)
-	return &Diagnostic{message, span, err, location}
+	return &Diagnostic{Message: message, Span: span, Notes: nil, err: err, location: location}
 }
 
 func (d Diagnostic) Error() string {
@@ -62,5 +65,13 @@ func (d Diagnostic) Display() string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "%s: %s\n", d.Span.String(), d.Message)
 	sb.WriteString("    " + strings.ReplaceAll(d.Span.StringWithSource(1), "\n", "\n    "))
-	return strings.TrimRight(sb.String(), " ")
+	out := strings.TrimRight(sb.String(), " ")
+	if len(d.Notes) == 0 {
+		return out
+	}
+	out = strings.TrimRight(out, "\n")
+	for _, n := range d.Notes {
+		out += "\n    " + n
+	}
+	return out + "\n"
 }

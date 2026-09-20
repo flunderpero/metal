@@ -124,16 +124,19 @@ module.exports = grammar({
     _compile_condition: ($) =>
       choice(
         $.compile_condition_flag,
+        $.compile_condition_group,
         $.compile_condition_not,
         $.compile_condition_and,
         $.compile_condition_or,
       ),
 
+    compile_condition_group: ($) => seq("(", $._compile_condition, ")"),
+
     compile_condition_flag: ($) =>
       seq(field("category", $.identifier), ".", field("key", $.identifier)),
 
     compile_condition_not: ($) =>
-      seq("not", field("operand", $._compile_condition)),
+      prec(PREC.UNARY, seq("not", field("operand", $._compile_condition))),
 
     compile_condition_and: ($) =>
       prec.left(

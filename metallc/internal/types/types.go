@@ -1,26 +1,33 @@
+// Package types is the semantic type model: what expressions and
+// declarations mean, as opposed to the syntactic TypeExprs in package hir.
+// The checker (package check) turns TypeExprs into *Type values interned in a
+// Registry, so two mentions of the same type are pointer-equal.
+//
+// Types are passed as *Type everywhere. The numeric ID exists only for dumps
+// and debug output. Mutability is structural (RefType.Mut, SliceType.Mut),
+// never encoded in IDs.
 package types
 
 import (
 	"fmt"
 	"math/big"
+	"strings"
 
-	"github.com/flunderpero/metall/metallc/internal/ast"
 	"github.com/flunderpero/metall/metallc/internal/base"
 )
 
-const InvalidTypeID = TypeID(0)
-
-type TypeID uint64
-
-func (id TypeID) String() string {
-	return fmt.Sprintf("t%d", id)
+type Type struct {
+	ID uint64
+	// Origin is the declaration this type came from (the struct decl, the
+	// fun literal, ...), or the node that forced the type into existence for
+	// structural types like refs and slices. Built-in types have no source
+	// and carry the zero Origin.
+	Origin base.Origin
+	Kind   TypeKind
 }
 
-type Type struct {
-	ID     TypeID
-	NodeID ast.NodeID
-	Span   base.Span
-	Kind   TypeKind
+func (t *Type) String() string {
+	return Display(t)
 }
 
 type TypeKind interface {
@@ -56,17 +63,32 @@ type NeverType struct{}
 
 func (NeverType) isTypeKind() {}
 
+// ErrorType is what the checker hands back for a type it could not read and
+// has reported. Name is what was written there, so a diagnostic about the
+// shape around it says `&Nope` instead of inventing something the author never
+// wrote, and two different spellings stay two different types. It is empty
+// where nothing was written to carry, which is every expression the checker
+// rejected: `f()` has a type it could not work out, not a type spelling.
+//
+// It is not a Metall type and cannot be written; the bottom type a program can
+// name is `never`. It exists only where a diagnostic was emitted, and
+// compilation stops while diagnostics exist, so nothing downstream sees it.
+type ErrorType struct {
+	Name string
+}
+
+func (ErrorType) isTypeKind() {}
+
 type RefType struct {
-	Type TypeID
+	Elem *Type
 	Mut  bool
 }
 
 func (RefType) isTypeKind() {}
 
 type FunType struct {
-	Params         []TypeID
-	Return         TypeID
-	Macro          bool
+	Params         []*Type
+	Return         *Type
 	Sync           bool
 	Unsafe         bool
 	NoescapeParams []bool // nil if no params are noescape
@@ -79,44 +101,32 @@ func (f FunType) IsNoescape(paramIdx int) bool {
 
 func (FunType) isTypeKind() {}
 
-// ImplicitTypeArgs returns the type arguments that parameterize a type.
-// For structs/unions these are explicit TypeArgs; for slices/arrays it's the element type.
-func ImplicitTypeArgs(kind TypeKind) ([]TypeID, bool) {
-	switch k := kind.(type) {
-	case StructType:
-		return k.TypeArgs, true
-	case UnionType:
-		return k.TypeArgs, true
-	case SliceType:
-		return []TypeID{k.Elem}, true
-	default:
-		return nil, false
-	}
-}
-
 type StructField struct {
 	Name string
-	Type TypeID
+	Type *Type
 	Pub  bool
 }
 
+// StructType is a nominal struct. Fields are filled in after the type is
+// created (two-phase declaration), so recursive references through refs and
+// slices work.
 type StructType struct {
 	Name     string
 	Fields   []StructField
-	TypeArgs []TypeID
+	TypeArgs []*Type
 }
 
 func (StructType) isTypeKind() {}
 
 type ArrayType struct {
-	Elem TypeID
+	Elem *Type
 	Len  int64
 }
 
 func (ArrayType) isTypeKind() {}
 
 type SliceType struct {
-	Elem TypeID
+	Elem *Type
 	Mut  bool
 }
 
@@ -124,29 +134,36 @@ func (SliceType) isTypeKind() {}
 
 type UnionType struct {
 	Name     string
-	Variants []TypeID
-	TypeArgs []TypeID
+	Variants []*Type
+	TypeArgs []*Type
 }
 
 func (UnionType) isTypeKind() {}
 
+// EnumVariantInfo describes one variant. The variant's associated-data value
+// expressions stay in the checker's side tables: types never reference
+// syntax, so this package stays free of hir.
 type EnumVariantInfo struct {
 	Name      string
-	Tag       *big.Int     // assigned by the tag pass, nil before then
-	AssocArgs []ast.NodeID // one expr per param (0 = none), nil if no params
-	DebugName string       // bare name for closed enums, dotted FQN for open
+	Tag       *big.Int // assigned by the tag pass, nil before then
+	DebugName string   // bare name for closed enums, dotted FQN for open
 }
 
 type EnumType struct {
-	Name     string
-	Backing  TypeID // an IntType (inherited from the root for a subset)
+	Name string
+	// Module is the module the enum is declared in, empty for the prelude.
+	// With Name it is the enum's unique name, `std::io.IOErr`, which a bare
+	// Name is not: two modules may each declare `enum Sub Err`.
+	Module   string
+	Backing  *Type // an IntType (inherited from the root for a subset)
 	Params   []StructField
 	Variants []EnumVariantInfo // empty for an open root
-	Root     TypeID            // InvalidTypeID unless this is a subset of an open root
+	Root     *Type             // nil unless this is a subset of an open root
 	IsOpen   bool
-	// AssociatedDataStruct is a synthesized struct type holding a variant's generated members:
-	// { debug_name, <params...> }. For a subset it is the root's AssociatedDataStruct.
-	AssociatedDataStruct TypeID
+	// Assoc is the synthesized associated-data struct every value's generated
+	// members read through: {debug_name Str, tag Backing, params...}. Subsets
+	// share their root's struct.
+	Assoc *Type
 }
 
 // VariantIndex returns the index of the named variant, or -1.
@@ -162,48 +179,162 @@ func (e EnumType) VariantIndex(name string) int {
 func (EnumType) isTypeKind() {}
 
 type TypeParamType struct {
-	Shape   *TypeID // nil = unconstrained
-	Default *TypeID // nil = no default
+	Name    string
+	Shape   *Type // nil = unconstrained
+	Default *Type // nil = no default
+	// Sync is the `sync` modifier on the declared param (`struct Mutex<sync
+	// T>`): only a type safe to share across threads may bind it. Nothing
+	// else is known about the param, so a body that needs sync-ness has to
+	// read it off the declaration.
+	Sync bool
 }
 
 func (TypeParamType) isTypeKind() {}
 
+// AssocType is a shape's associated type reached through a constrained type
+// param, `S.Item` for `<S Source>`. It exists only while Param is still a
+// type parameter: the concrete type that satisfies the shape is what fixes
+// the value, and shape satisfaction records it into the substitution map
+// that later resolves this projection (check/shapes.go).
+type AssocType struct {
+	Param *Type // a TypeParamType carrying the shape constraint
+	Assoc *Type // the shape declaration's own type param, e.g. Source's Item
+}
+
+func (AssocType) isTypeKind() {}
+
 type ShapeType struct {
 	Name     string // namespaced name (e.g. "test.HasFields")
-	DeclName string // declared local name (e.g. "HasFields"), used by typeName
-	Fields   []StructField
-	TypeArgs []TypeID
+	DeclName string // declared local name (e.g. "HasFields")
+	Funs     []StructField
+	TypeArgs []*Type
 }
 
 func (ShapeType) isTypeKind() {}
 
 type ModuleType struct {
-	Name  string
-	Macro bool
+	Name string
 }
 
 func (ModuleType) isTypeKind() {}
 
-type AllocatorImpl int
-
-const (
-	AllocatorArena AllocatorImpl = iota + 1
-)
-
-func (a AllocatorImpl) String() string {
-	switch a {
-	case AllocatorArena:
-		return "Arena"
-	default:
-		panic(base.Errorf("unknown allocator impl: %d", a))
-	}
-}
-
-type AllocatorType struct {
-	Impl AllocatorImpl
-}
+type AllocatorType struct{}
 
 func (AllocatorType) isTypeKind() {}
+
+// PtrType is a raw FFI pointer (std.ffi's Ptr<T> / PtrMut<T>): a bare address
+// with no lifetime and, unlike RefType, no place semantics of its own. It is
+// a scalar `ptr` in IR. Elem is nil only in the two placeholder types the name
+// bindings "Ptr"/"PtrMut" carry before type arguments are applied.
+type PtrType struct {
+	Elem *Type
+	Mut  bool
+}
+
+func (PtrType) isTypeKind() {}
+
+// Display renders a type the way error messages spell it.
+func Display(t *Type) string {
+	return DisplayWith(t, nil)
+}
+
+// DisplayWith renders like Display but prepends prefix's result to nominal
+// type names (structs, unions, enums, shapes), which is how satisfaction
+// diagnostics qualify a type with its declaring module (`test.Silent`). A nil
+// prefix, or one returning "", leaves the name bare.
+func DisplayWith(t *Type, prefix func(*Type) string) string { //nolint:gocyclo,funlen // one case per kind
+	if t == nil {
+		return "<nil>"
+	}
+	pre := ""
+	if prefix != nil {
+		pre = prefix(t)
+	}
+	switch k := t.Kind.(type) {
+	case IntType:
+		return k.Name
+	case FloatType:
+		return k.Name
+	case BoolType:
+		return "Bool"
+	case VoidType:
+		return "void"
+	case NeverType:
+		return "never"
+	case ErrorType:
+		if k.Name == "" {
+			// A type identifier is always capitalized, so `_` is a spelling no
+			// type has and none can be confused with. `?` would read as the
+			// optional it forms.
+			return "_"
+		}
+		return k.Name
+	case RefType:
+		if k.Mut {
+			return "&mut " + DisplayWith(k.Elem, prefix)
+		}
+		return "&" + DisplayWith(k.Elem, prefix)
+	case SliceType:
+		if k.Mut {
+			return "[]mut " + DisplayWith(k.Elem, prefix)
+		}
+		return "[]" + DisplayWith(k.Elem, prefix)
+	case ArrayType:
+		return fmt.Sprintf("[%d]%s", k.Len, DisplayWith(k.Elem, prefix))
+	case FunType:
+		// `noescape`, `sync` and `unsafe` are part of the type, not
+		// decoration: each decides where a fun value may be assigned, so a
+		// diagnostic that omits one would print two different types
+		// identically.
+		params := make([]string, 0, len(k.Params))
+		for i, p := range k.Params {
+			if k.IsNoescape(i) {
+				params = append(params, "noescape "+DisplayWith(p, prefix))
+				continue
+			}
+			params = append(params, DisplayWith(p, prefix))
+		}
+		ret := DisplayWith(k.Return, prefix)
+		if k.NoescapeReturn {
+			ret = "noescape " + ret
+		}
+		head := ""
+		if k.Unsafe {
+			head += "unsafe "
+		}
+		if k.Sync {
+			head += "sync "
+		}
+		return head + "fun(" + strings.Join(params, ", ") + ") " + ret
+	case StructType:
+		return pre + displayNamed(k.Name, k.TypeArgs, prefix)
+	case UnionType:
+		return pre + displayNamed(k.Name, k.TypeArgs, prefix)
+	case EnumType:
+		return pre + k.Name
+	case ShapeType:
+		return pre + displayNamed(k.DeclName, k.TypeArgs, prefix)
+	case TypeParamType:
+		return k.Name
+	case AssocType:
+		return DisplayWith(k.Param, prefix) + "." + base.Cast[TypeParamType](k.Assoc.Kind).Name
+	case ModuleType:
+		return "module " + k.Name
+	case AllocatorType:
+		return "Allocator"
+	case PtrType:
+		name := "Ptr"
+		if k.Mut {
+			name = "PtrMut"
+		}
+		if k.Elem == nil {
+			return name
+		}
+		return name + "<" + DisplayWith(k.Elem, prefix) + ">"
+	default:
+		panic(fmt.Sprintf("types.Display: unhandled kind %T", k))
+	}
+}
 
 //nolint:gochecknoglobals
 var intTypes = []IntType{
@@ -222,4 +353,15 @@ var intTypes = []IntType{
 var floatTypes = []FloatType{
 	{"Float", 64},
 	{"F32", 32},
+}
+
+func displayNamed(name string, args []*Type, prefix func(*Type) string) string {
+	if len(args) == 0 {
+		return name
+	}
+	parts := make([]string, 0, len(args))
+	for _, a := range args {
+		parts = append(parts, DisplayWith(a, prefix))
+	}
+	return name + "<" + strings.Join(parts, ", ") + ">"
 }

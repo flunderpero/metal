@@ -23,6 +23,7 @@ linters:
     - err113
     - errname
     - forbidigo
+    - funcorder
     - gocognit
     - goconst
     - gocyclo
@@ -61,13 +62,6 @@ linters:
           - gci
           - gofumpt
           - goimports
-      - path: metallc/internal/types/generics\.go
-        linters:
-          # generics.go is undergoing a structural rewrite (the Resolve
-          # single-entry-point work). Its function order will shake out
-          # once that lands; until then funcorder noise here isn't
-          # actionable.
-          - funcorder
   settings:
     depguard:
       rules:

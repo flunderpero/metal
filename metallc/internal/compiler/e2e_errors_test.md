@@ -5,11 +5,11 @@ the automatic error return trace, including its limitations.
 
 ## Basics
 
-**error propagates through a try chain to main**
+**a `try` chain records one frame per function the error leaves**
 
-A fresh error is returned three frames deep and propagates via `try` up to
-`main`, which prints `failed: <name>` followed by the recorded trace, deepest
-frame first.
+`deep` returns `AppErr.not_found`, and `middle`, `top` and `main` each pass it
+on with `try`. `main` fails with the error's name followed by one trace line per
+function the error left, deepest first, each at the line it left from.
 
 ```metall
 enum AppErr Err = not_found
@@ -66,11 +66,11 @@ fun main() !void {
 
 ## Nested error carriers
 
-**error from a `?!T` (Option<Result<T>>) return is traced precisely**
+**an error nested inside a `?!Int` is still recorded where it was returned**
 
-A `?!Int` producer returns an error (an explicit `Result` that wraps into the
-`Option`). The recording drills through the `Option` then the `Result` to find
-the `Err` discriminant, so the producer frame appears in the trace.
+`produce` returns a `Result<Int>` holding `AppErr.boom`, which wraps into the
+`Option` of its `?!Int` return type. The trace still names `produce`, so an
+error carried inside another carrier keeps the frame it was returned from.
 
 ```metall
 enum AppErr Err = boom
@@ -104,8 +104,9 @@ error trace:
 
 **errors.dump() prints a caught error's trace without main failing**
 
-A handler that catches a propagating error can print the trace on demand via the
-public `errors.dump()`. Here `main` recovers and exits successfully.
+`caught` handles `deep`'s error in a `try ... else` block and calls
+`errors.dump()`, which prints the trace of the error being handled. `main`
+returns `void` and exits cleanly, so printing a trace does not require failing.
 
 ```metall
 use std.errors
@@ -136,14 +137,15 @@ error trace:
 
 ## Reset between error chains
 
-A freshly originated error resets the buffer (`origin`), so each error owns
-exactly its own frames and an unrelated earlier error cannot leak in. Errors
-propagated by `try` append (`record`).
+A trace belongs to one error. Returning an error starts its trace over, and
+`try` adds a frame to the trace of the error it is passing on, so frames from an
+earlier error never appear in a later one's trace.
 
 **two independent caught errors each show only their own trace**
 
-Two unrelated errors are each caught and dumped in their own helper. The second
-error's `origin` reset clears the first, so each dump shows just its own frame.
+`first` and `second` each return an error, handle it, and dump. `AppErr.b`
+starts its own trace, so the second dump shows `do_second` alone and not the
+frame recorded for `AppErr.a`.
 
 ```metall
 use std.errors
@@ -185,11 +187,11 @@ error trace:
   test.met:17:5 in test.do_second
 ```
 
-**a swallowed error does not leak into a later, unrelated fatal trace**
+**an error that was handled adds nothing to a later error's trace**
 
-`caught` swallows its error (no dump, recovers). A genuinely fatal, unrelated
-error later reaches `main`; its `origin` reset discards the swallowed error, so
-the fatal trace shows only `bad` and `main`.
+`caught` handles `AppErr.a` and returns -1 without dumping it. `main` then fails
+with the unrelated `AppErr.b`, whose trace holds `bad` and `main` only, so
+handling an error leaves no frames behind for the next one.
 
 ```metall
 enum AppErr Err = a | b
@@ -222,11 +224,11 @@ error trace:
   test.met:19:13 in test.main
 ```
 
-**re-raising a different error reports the new origin, not the caught one**
+**returning a different error from a handler starts a new trace**
 
-`middle` catches `deep`'s error and raises a fresh, different error. The
-re-raise is a new `origin`, so the trace shows `middle` (where the new error was
-born) and `main`, not `deep`.
+`middle` handles `deep`'s `AppErr.first` and returns `AppErr.second` instead.
+The trace names `middle` and `main` and not `deep`, because the frames belong to
+the error being returned, not to the one that caused it.
 
 ```metall
 enum AppErr Err = first | second
@@ -256,8 +258,9 @@ error trace:
 
 **errors.dump() is re-printable, not draining**
 
-Calling `errors.dump()` twice prints the same block twice: dump only reads the
-buffer, it never consumes it.
+Calling `errors.dump()` twice prints the same trace twice. Dumping reads the
+current trace and leaves it in place, so a handler can print it as often as it
+likes.
 
 ```metall
 use std.errors
@@ -293,9 +296,10 @@ error trace:
 
 **deep recursion truncates at 32 frames and reports how many were dropped**
 
-A 40-deep recursive chain records 42 frames but only 32 are kept. Truncation
-keeps the earliest frames (the origin), drops the latest — including `main` —
-and notes the elided count (`count` keeps counting past the cap).
+`rec` recurses 40 deep, so the error passes 42 frames on its way out and only
+the first 32 are kept. Truncation keeps the earliest frames, the ones nearest
+the origin, and drops the latest, `main` among them. The last line reports how
+many were dropped.
 
 ```metall
 enum AppErr Err = boom
@@ -352,13 +356,13 @@ error trace:
 
 ## Recorded location
 
-**a tail-yielded error records the function's return, the whole match**
+**an error yielded by a `match` arm is recorded at the `match`, not the arm**
 
-Recording happens where an error leaves the function. When an arm yields a bare
-error as the function's tail expression, the error leaves via the function's
-implicit return of the whole `match`, so that is the recorded location, not the
-arm. (Errors that leave via `return` or `try` are recorded at that statement, so
-those stay per-arm precise.)
+A frame records where the error leaves the function. `case Sel.a` yields
+`AppErr.boom` as the tail expression of `pick`, so the error leaves through the
+function's implicit return of the whole `match`, and that is the line recorded.
+An error leaving through `return` or `try` is recorded at that statement, so
+those stay arm-precise.
 
 ```metall
 enum Sel U8 = a | b
@@ -384,11 +388,12 @@ error trace:
   test.met:12:13 in test.main
 ```
 
-**origin is where an error is returned, not where it is constructed**
+**an error is recorded where it is returned, not where it is built**
 
-An error value is built, a second unused error is built, and the first is
-returned later. Only the return site is recorded; constructed-but-unreturned
-errors leave no trace.
+`produce` builds two `AppErr.boom` values and returns one of them two lines
+later. Only the `return` line appears in the trace. Building an error value
+records nothing, so an error kept in a variable or never returned costs no
+frame.
 
 ```metall
 enum AppErr Err = boom
@@ -412,11 +417,11 @@ error trace:
   test.met:10:13 in test.main
 ```
 
-**a bare tail call forwards the callee's error (propagation, not a new origin)**
+**a bare tail call passes the callee's error on and keeps its frames**
 
-`forward`'s body is a bare call with no `try`, so it forwards `deep`'s error.
-The forward is classified as propagation (a tail call), so `deep`'s origin is
-kept rather than reset.
+`forward`'s body is `deep()` with no `try`, so the value it returns is the error
+`deep` already returned. The trace holds `deep`, `forward` and `main`, because
+passing an error on is not returning a new one and the earlier frames stay.
 
 ```metall
 enum AppErr Err = boom
@@ -447,9 +452,9 @@ error trace:
 
 **a spawned thread's error trace survives the join**
 
-A thread fails; its trace is snapshotted before it exits and restored into the
-joiner, so the propagated error shows the worker's origin, not just the parent
-side of the join.
+`work` fails inside the closure `thread.spawn` runs. `t.join()` hands `main`
+both the error and the frames recorded on the worker, so the trace starts at
+`work` rather than at the join.
 
 ```metall !wasm
 use std.thread
@@ -499,11 +504,11 @@ fun main() !void {
 7
 ```
 
-**spawn used as recovery: the worker's failure replaces the recovered error**
+**a worker's error, joined inside a handler, brings its own trace**
 
-`attempt` recovers from `primary_work`'s failure by spawning a worker, which
-itself fails. The restored worker trace replaces the (already handled) primary
-error, so the final trace shows the worker's origin, not `primary_work`.
+`attempt` handles `AppErr.primary` by spawning a worker, and the worker returns
+`AppErr.worker`. `main` fails with the worker's error, and the trace is the
+worker's, because `AppErr.primary` was handled and never leaves `attempt`.
 
 ```metall !wasm
 use std.thread

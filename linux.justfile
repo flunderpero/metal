@@ -1,0 +1,85 @@
+_host_arch := `uname -m`
+_detected_arch := if _host_arch == "x86_64" { "amd64" } else if _host_arch == "aarch64" { "arm64" } else { _host_arch }
+host_arch := env_var_or_default('METALL_ARCH', _detected_arch)
+
+image := "metall-linux-" + host_arch
+platform := "linux/" + host_arch
+build_dir := ".build/linux-" + host_arch
+
+# .build is a symlink into a sibling checkout when this is a git worktree, so
+# the whole LLVM build is shared rather than built per worktree. A mount of
+# the checkout alone would leave that link dangling; mounting the directory
+# above it keeps it pointing at something.
+_root := parent_directory(justfile_directory())
+_workdir := "/src/" + file_name(justfile_directory())
+
+# Default: list available recipes.
+default:
+    @just --justfile {{justfile()}} --list
+
+_build_image:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo ">>> Building {{image}} image ({{platform}})"
+    podman build --platform "{{platform}}" -t "{{image}}" -f - <<'DOCKERFILE'
+    FROM docker.io/library/debian:bookworm
+    # Debian 12. The binary's glibc floor is the build host's glibc (2.36 here), so
+    # the base is a deliberate pick: recent enough that bookworm's cmake (3.25) and
+    # binutils (2.40) build LLVM 22 with no workarounds, not so new that the floor
+    # needlessly climbs. Only go (too old in Debian) and just (not packaged) are
+    # fetched as upstream binaries.
+    ARG GO_VERSION=1.25.11
+    ARG JUST_VERSION=1.54.0
+    # build-essential (gcc/g++/libc6-dev) builds the static LLVM and the cgo C++
+    # shim, cmake + ninja drive it, python3 is required by LLVM, xz-utils unpacks
+    # the LLVM source tarball, git lets `go build`/`go test` read VCS status.
+    RUN apt-get update \
+        && apt-get install -y --no-install-recommends \
+            curl ca-certificates git xz-utils build-essential cmake ninja-build python3 \
+        && apt-get clean && rm -rf /var/lib/apt/lists/*
+    RUN set -eux; \
+        go_arch="$(dpkg --print-architecture)"; tool_arch="$(uname -m)"; \
+        curl -fsSLo /tmp/go.tgz "https://go.dev/dl/go${GO_VERSION}.linux-${go_arch}.tar.gz"; \
+        tar -C /usr/local -xzf /tmp/go.tgz; \
+        curl -fsSLo /tmp/just.tgz "https://github.com/casey/just/releases/download/${JUST_VERSION}/just-${JUST_VERSION}-${tool_arch}-unknown-linux-musl.tar.gz"; \
+        tar -C /usr/local/bin -xzf /tmp/just.tgz just; \
+        rm -f /tmp/*.tgz
+    ENV PATH=/usr/local/go/bin:$PATH
+    DOCKERFILE
+
+# Run `just <args>` inside the linux podman container. metallc links LLVM in
+# process, so run `just linux-{{host_arch}} build-llvm` once before testing.
+run *args: _build_image
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # Persist Go module + build caches under `{{build_dir}}/` (gitignored) so
+    # repeat runs don't re-download modules or cold-compile everything.
+    mkdir -p {{build_dir}}/go-mod {{build_dir}}/go-build
+    echo ">>> Running just {{args}} ({{platform}})"
+    podman run --rm --platform "{{platform}}" \
+        -v "{{_root}}:/src" \
+        -w "{{_workdir}}" \
+        -e "GOMODCACHE={{_workdir}}/{{build_dir}}/go-mod" \
+        -e "GOCACHE={{_workdir}}/{{build_dir}}/go-build" \
+        "{{image}}" \
+        just {{args}}
+
+enter: _build_image
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p {{build_dir}}/go-mod {{build_dir}}/go-build
+    bash_mounts=()
+    for f in .bashrc .bash_aliases .bash_profile; do
+        if [ -f "$HOME/$f" ]; then
+            bash_mounts+=(-v "$HOME/$f:/root/$f:ro")
+        fi
+    done
+    echo ">>> Entering {{image}} ({{platform}})"
+    podman run --rm -it --platform "{{platform}}" \
+        -v "{{_root}}:/src" \
+        -w "{{_workdir}}" \
+        -e "GOMODCACHE={{_workdir}}/{{build_dir}}/go-mod" \
+        -e "GOCACHE={{_workdir}}/{{build_dir}}/go-build" \
+        "${bash_mounts[@]}" \
+        "{{image}}" \
+        bash

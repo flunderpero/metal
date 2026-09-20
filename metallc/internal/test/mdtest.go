@@ -56,8 +56,8 @@ func (f RunFunc) Run(t *testing.T, assert base.Assert, tc TestCase) map[string]s
 
 // RunFile parses a markdown file and runs all test cases using the given runner.
 // Pass -update to update mismatched expectations in the markdown file.
-// Runners may call t.Parallel() — results are collected safely and the
-// --update rewrite happens after all subtests complete.
+// Runners may call t.Parallel(), so mismatches are collected under a lock and
+// the -update rewrite runs once every subtest has finished.
 func RunFile(t *testing.T, path string, runner Runner) { //nolint:funlen
 	t.Helper()
 	content, err := os.ReadFile(path)
@@ -76,8 +76,6 @@ func RunFile(t *testing.T, path string, runner Runner) { //nolint:funlen
 		}
 	}
 
-	// updateResults collects actual outputs per test case index + lang
-	// so we can rewrite the file after all (possibly parallel) subtests finish.
 	type updateEntry struct {
 		caseIdx int
 		lang    string
@@ -122,7 +120,8 @@ func RunFile(t *testing.T, path string, runner Runner) { //nolint:funlen
 		if len(updates) == 0 {
 			return
 		}
-		// Sort by wantLine so we process from top to bottom with correct offsets.
+		// Every rewrite shifts the lines below it, which lineOffset tracks, so
+		// the entries have to be applied top to bottom.
 		sortKey := func(e updateEntry) int {
 			return cases[e.caseIdx].wantLines[e.lang]
 		}

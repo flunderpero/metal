@@ -198,13 +198,18 @@ pub unsync struct FunPtr {
     pub data_ptr Ptr<void>
 }
 
---- Take the given function and return a callable void pointer to it and its captured data. ---
-pub fun fun_ptr(f fun() void) FunPtr {
-    panic("this is implemented by the runtime")
-}
+--- Return the raw code pointer and data pointer the given function is made of.
 
---- Take the given function and copy its pointer and captured data to the heap and return a pointer to that. ---
-pub fun fun_ptr_alloc(@a Arena, f fun() void) FunPtr {
+    A fun value already is that pair, so nothing is copied and nothing is
+    allocated. `data_ptr` is NULL for a function that captured nothing, and
+    whoever calls the code has to pass it as the first argument either way.
+    `FunPtr.call` does that from Metall.
+
+    A closure's captures live on the frame that built it, so the pair dies with
+    that frame. `Arena.closure()` boxes the captures into an arena at construction
+    instead. Until the pair reaches foreign code the compiler follows it and
+    rejects one that outlives its captures. ---
+pub fun fun_ptr(f fun() void) FunPtr {
     panic("this is implemented by the runtime")
 }
 

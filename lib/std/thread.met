@@ -41,7 +41,7 @@ pub fun spawn<T>(@a Arena, f sync fun() T) !Thread<T> {
     let error_trace_bytes = unsafe @a.slice_uninit<U8>(ffi.sizeof<errors.ETrace>())
     error_trace = ffi.slice_ptr_mut<U8>(error_trace_bytes)
     #end
-    let spawn_fun = fun[f, res_ptr, error_trace]() void {
+    let spawn_fun = @a.closure(fun[f, res_ptr, error_trace]() void {
         let res = f()
         let ptr = ffi.ref_ptr<T>(&res)
         unsafe res_ptr.write(unsafe ptr.read())
@@ -49,8 +49,8 @@ pub fun spawn<T>(@a Arena, f sync fun() T) !Thread<T> {
         -- Carry this thread's error trace out before its thread-local buffer dies.
         snapshot_errtrace(error_trace)
         #end
-    }
-    let fun_ptr = ffi.fun_ptr_alloc(@a, spawn_fun)
+    })
+    let fun_ptr = ffi.fun_ptr(spawn_fun)
     mut thread U64 = 0
     let status = unsafe pthread_create(
         ffi.ref_ptr_mut<U64>(&mut thread), Ptr.null<void>(), fun_ptr.fun_ptr, fun_ptr.data_ptr)

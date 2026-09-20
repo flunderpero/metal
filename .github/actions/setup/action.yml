@@ -11,9 +11,7 @@ runs:
         # A self-hosted runner keeps the Go caches on local disk between runs,
         # so only cache to GitHub on ephemeral hosted runners.
         cache: ${{ runner.environment == 'github-hosted' }}
-        cache-dependency-path: |
-          metallc/go.sum
-          tools/go.sum
+        cache-dependency-path: tools/go.sum
 
     - name: Setup Node.js
       uses: actions/setup-node@v6
@@ -45,6 +43,10 @@ runs:
           Linux-x86_64)
             just_target="x86_64-unknown-linux-musl"
             just_sha="05eb2f068b641b06e5b318796c2e27d4dcca608e65b34329a08c1b9f582611bd"
+            ;;
+          Linux-aarch64)
+            just_target="aarch64-unknown-linux-musl"
+            just_sha="993b78f51004248114af22368f69715541542b3c9941c80e02f8ae10eb404ae0"
             ;;
           Darwin-arm64)
             just_target="aarch64-apple-darwin"

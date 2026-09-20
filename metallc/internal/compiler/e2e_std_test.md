@@ -22,6 +22,10 @@ hello std
 
 **setup macro modules**
 
+These are the modules the macro cases below import. A macro is an ordinary
+function that takes a `comp.Type` and writes Metall source into a `StrWriter`,
+and what it writes is compiled as part of the file that calls it.
+
 ```metall
 ```
 
@@ -130,13 +134,16 @@ pub fun gen_fmt(info comp.Type, sw &mut StrWriter) void {
 }
 ```
 
-**comp type_of**
+**`comp.type_of<T>()` describes built-ins, a struct and a union alike**
 
-The expected output interleaves `io.println` (which goes through `write`,
-unbuffered) with `DebugIntern.print_int` (which goes through libc's
-printf, line/pipe-buffered on native). On wasm there is no stdio
-buffering, so `print_int` lands in source order instead of at flush-time,
-giving a different-but-correct interleaving.
+`type_name` matches the `comp.Type` it is given and writes a function returning
+that type's name, so every line of output comes from reflection rather than from
+a literal in the source. `field_count` writes a function only for a struct, and
+the two structs report 2 fields each.
+
+The case is `!wasm` because of the printing, not the reflection: `io.println`
+writes straight out while `DebugIntern.print_int` goes through libc's buffered
+printf, and wasm has no such buffering, so the two interleave differently there.
 
 ```metall !wasm
 use std.comp
@@ -214,7 +221,11 @@ struct Vec2
 union Shape
 ```
 
-**fmtstr macro**
+**a macro can write a method that the rest of the file calls**
+
+`gen_fmt` reads `Point`'s fields and writes `Point.fmt`, which `main` then calls
+as `p.fmt(sw)` like any hand-written method. Nothing in the file declares `fmt`
+itself.
 
 ```metall
 use std.comp
@@ -238,7 +249,10 @@ fun main() void {
 Point{x=10, y=20}
 ```
 
-**macro inside function body**
+**a macro called inside a function body declares at file scope**
+
+`gen_fmt` runs from inside `main`, and what it writes is `Pair.fmt`, a method on
+`Pair` rather than something local to `main`. The call two lines below finds it.
 
 ```metall
 use std.comp
@@ -261,10 +275,11 @@ fun main() void {
 Pair{a=hello, b=42}
 ```
 
-**fmtstr macro over float fields**
+**reflection reaches `Float` and `F32` fields like any other field**
 
-A derive-style `fmt` over a struct with `Float`/`F32` fields reflects, so a struct's
-float fields can be walked by a reflection macro.
+`Vec2` holds a `Float` and an `F32`, and `gen_fmt` writes `sw.write(v.x)` and
+`sw.write(v.y)` for them without knowing their types. Both print through the
+same `StrWriter`.
 
 ```metall
 use std.comp
@@ -287,7 +302,11 @@ fun main() void {
 Vec2{x=1.5, y=2.5}
 ```
 
-**enum reflection macro**
+**an enum reflects its variants, and an enum with none reflects an empty list**
+
+`Suit` has four variants and `variant_names` writes them out in the order they
+are declared. `Event` declares a backing type and no variants at all, which
+reflects as an empty list rather than as an absent one.
 
 ```metall
 use std.comp
@@ -336,7 +355,11 @@ Suit:hearts,spades,clubs,diamonds
 Event:
 ```
 
-**shape impl for non-top-level struct**
+**a struct declared inside a function can satisfy a shape**
+
+`Point` and `Point.eq` are declared in `main`'s body, and `assert_eq<T Eq>`
+accepts `Point` because `Point.eq` matches the member `Eq` names. Where a type
+is declared does not change which shapes it satisfies.
 
 ```metall
 use std.io
@@ -363,7 +386,10 @@ equal
 not equal
 ```
 
-**debug location**
+**`debug.location()` is the place it is written, not the place it is defined**
+
+The call sits at line 5, column 16 of the program, and that is what prints,
+rather than a line inside `std.debug`.
 
 ```metall
 use std.debug
@@ -378,7 +404,11 @@ fun main() void {
 test.met:5:16
 ```
 
-**default parameters**
+**a default argument may be a struct or a union value**
+
+`move_to` defaults `target` to `Point(0, 0)` and `dx` to 1, and `sum` defaults
+`s` to `Shape(0)`. Arguments are filled left to right, so passing only a
+`Point` still takes `dx` from the default and moves it by 1.
 
 ```metall
 use std.io
@@ -442,7 +472,11 @@ true
 
 ## References To Temporaries
 
-**mut ref to call result, chained method call**
+**`&mut` on a call result borrows the temporary for the whole statement**
+
+`"xyz".iter()` produces a value with no name. `&mut` on it yields a reference
+that `next()` can advance, and the temporary is still alive when it does. The
+first rune of "xyz" is `x`, code point 120.
 
 ```metall
 use std.io
@@ -462,6 +496,9 @@ fun main() void {
 
 ## Conditional Compilation
 
+A `tag:` on the fence supplies a compile-time tag, the way `-tag` does on the
+command line. `#if tag.name` keeps its lines only when that tag is present.
+
 **conditional import with matching tag**
 
 ```metall tag:use_io
@@ -480,6 +517,9 @@ imported
 
 **conditional import with non-matching tag skips import**
 
+No `nope` tag is set, so `use std.io` is not part of the program and `io` is not
+in scope. The program still compiles, because nothing here refers to it.
+
 ```metall
 #if tag.nope
 use std.io
@@ -496,7 +536,10 @@ no import
 
 ## Enums
 
-**variants builtin**
+**`enums.variants<T>()` lists an enum's variants in declaration order**
+
+The four `Suit` variants come back as a slice of values carrying a
+`debug_name`, in the order they are written in the enum.
 
 ```metall
 use std.io
@@ -520,6 +563,9 @@ diamonds
 ```
 
 **tag and from_tag convert between an enum and its backing integer**
+
+`Color.green` is the second variant, so its tag is 1. `from_tag` returns an
+`Option`, `blue` for 2 and `None` for 7, which no variant of `Color` carries.
 
 ```metall
 use std.io
@@ -548,7 +594,12 @@ out of range
 
 ## Format Strings
 
-**format string forms**
+**every f-string form: `f`, `f#`, `f##`, `fm`, `fb`, `fbm` and `write_to`**
+
+Each prefix decides what counts as an interpolation. `f` takes `{...}`, `f#`
+takes `#{...}` and leaves bare braces alone, `f##` takes `##{...}`, `fm` dedents
+its lines, and `fb`/`fbm` build bytes instead of a `Str`. `build(@a)` produces a
+value in an arena and `write_to(sw)` appends to a `StrWriter` instead.
 
 ```metall
 fun main() void {
@@ -648,8 +699,8 @@ pos: 7/8/false
 
 Every integer type takes the same `base`/`upper`/`width` spec (the narrow types delegate
 to `Int`/`U64`), so each line below prints that type's max in upper-case hex and the column
-doubles as a range table. `Float`/`F32` take `precision` and a space-padded `width`; `Bool`
-takes the word printed for each case.
+doubles as a range table. `Float`/`F32` take `precision` and a space-padded
+`width`. `Bool` takes the word printed for each case.
 
 ```metall
 fun main() void {
@@ -701,9 +752,9 @@ with the minimal-prelude overflow tests in `e2e_test.md`. It is `!fast` because
 
 **abs of the most negative Int panics**
 
-`Int.abs` negates via a checked subtract, so `abs(MIN)` overflows because MIN has
-no positive counterpart. The trap fires inside the prelude, at the negation, so
-the exact line:col is redacted.
+`Int.abs` negates with a checked subtract, and the most negative `Int` has no
+positive counterpart, so the negation overflows and panics. The panic comes from
+inside the prelude, so the line and column are redacted here.
 
 ```metall !fast
 fun main() void {
@@ -718,10 +769,10 @@ prelude.met:<ignored in test>: integer overflow
 
 ## Symbol Imports
 
-`use a.b.Name` binds an imported symbol directly; it dissolves to the real
-symbol, so construction, an instance method, a static call, a factory, an
-imported function, an enum variant, and a union all run as if the original name
-were used. `Point` is imported under the name `Pt` to exercise a renamed import.
+`use a.b.Name` binds the name to the symbol itself, so construction, an instance
+method, a static call, a factory, a function, an enum variant and a union all
+behave exactly as they do in the module that declares them. `use Pt =
+local.geo.Point` binds the same struct under a different local name.
 
 **setup symbol-import module**
 

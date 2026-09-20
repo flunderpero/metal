@@ -14,7 +14,7 @@ type WrappedError struct {
 }
 
 func (w *WrappedError) Error() string {
-	return w.internalError("Error", "")
+	return w.buildInternalError("Error", "")
 }
 
 func (w *WrappedError) Unwrap() error {
@@ -25,7 +25,7 @@ func (w *WrappedError) Is(target error) bool {
 	return errors.Is(w.Err, target)
 }
 
-func (w *WrappedError) internalError(prefix string, indent string) string {
+func (w *WrappedError) buildInternalError(prefix string, indent string) string {
 	var sb strings.Builder
 	// sb.WriteString(indent)
 	sb.WriteString(prefix)
@@ -35,7 +35,7 @@ func (w *WrappedError) internalError(prefix string, indent string) string {
 	sb.WriteString(w.Msg)
 	if wrapped, ok := w.Err.(*WrappedError); ok { //nolint:errorlint
 		indent += "  "
-		sb.WriteString(wrapped.internalError("\n"+indent+"Cause", indent))
+		sb.WriteString(wrapped.buildInternalError("\n"+indent+"Cause", indent))
 	} else if w.Err != nil {
 		sb.WriteString("\n" + indent + "Cause: ")
 		sb.WriteString(w.Err.Error())
@@ -44,10 +44,10 @@ func (w *WrappedError) internalError(prefix string, indent string) string {
 }
 
 func WrapErrorf(err error, msg string, msgArgs ...any) *WrappedError {
-	return internalWrapErrorf(err, msg, msgArgs...)
+	return wrapInternalErrorf(err, msg, msgArgs...)
 }
 
-func internalWrapErrorf(err error, msg string, msgArgs ...any) *WrappedError {
+func wrapInternalErrorf(err error, msg string, msgArgs ...any) *WrappedError {
 	location := Location(3)
 	return &WrappedError{
 		Msg:      fmt.Sprintf(msg, msgArgs...),
@@ -57,7 +57,7 @@ func internalWrapErrorf(err error, msg string, msgArgs ...any) *WrappedError {
 }
 
 func Errorf(msg string, msgArgs ...any) *WrappedError {
-	return internalWrapErrorf(nil, msg, msgArgs...)
+	return wrapInternalErrorf(nil, msg, msgArgs...)
 }
 
 func Location(skip int) string {

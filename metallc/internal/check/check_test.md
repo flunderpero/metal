@@ -1,0 +1,17915 @@
+# Type Checker Tests
+
+Each case is checked against the minimal prelude. The `types` dump is the
+checked statement's HIR node and its type, `error` holds diagnostics, and an
+empty `error` fence asserts the case checks clean. A `module` tag parses a
+whole module instead of one statement, a `fullprelude` tag checks against the
+standard prelude, and the `module.<name>` fences of "## Modules" are further
+modules any case may import.
+
+## Literals
+
+**Int literal**
+
+```metall
+123
+```
+
+```types
+IntLit: Int
+```
+
+**Str literal**
+
+```metall
+"hello"
+```
+
+```types
+StrLit: Str
+```
+
+**Bytes literal**
+
+```metall
+b"abc"
+```
+
+```types
+StrLit: []U8
+```
+
+**Bool literal**
+
+```metall
+true
+```
+
+```types
+BoolLit: Bool
+```
+
+**A literal takes the type its binding declares**
+
+```metall
+let x U8 = 200
+```
+
+```error
+```
+
+**A literal that does not fit its declared type is an error**
+
+```metall
+let x I8 = 200
+```
+
+```error
+test.met:1:12: literal 200 out of range for I8
+    let x I8 = 200
+               ^^^
+```
+
+**a literal takes its type from the other operand, whichever side it is on**
+
+A bare number literal falls back to `Int` or `Float` only when nothing else
+says otherwise, so an operand carrying a real type fixes the type for both.
+
+```metall module
+fun scale(t F32, n U8) void {
+    let a = 1.0 - t
+    let b = t * 2.0
+    let c = 1 + n
+    let d = n - 1
+    DebugIntern.print_int((a + b).to_int_clamped() + (c + d).to_int())
+}
+
+fun main() void {
+    scale(F32(0.5), U8(3))
+}
+```
+
+```error
+```
+
+**Rune literal**
+
+```metall
+'a'
+```
+
+```error
+```
+
+**Rune literal unicode**
+
+```metall
+'é'
+```
+
+```error
+```
+
+## Void
+
+`void` is the type of a statement that produces no value. It is an
+ordinary type: it binds, it passes as an argument, and it converges.
+
+**Empty block is void**
+
+```metall
+{ }
+```
+
+```error
+```
+
+**Assign is void**
+
+```metall
+{
+    mut x = 321
+    x = 123
+}
+```
+
+```error
+```
+
+**Discard void**
+
+```metall
+_ = void
+```
+
+```error
+```
+
+**A binding may hold void**
+
+```metall
+let x = void
+```
+
+```error
+```
+
+**Pass void as function argument**
+
+```metall
+{
+    fun foo(a void) Int { 42 }
+    foo(void)
+}
+```
+
+```error
+```
+
+**Return void from function**
+
+```metall
+{
+    fun foo() void { void }
+    foo()
+}
+```
+
+```error
+```
+
+**Void in if-else expression**
+
+```metall
+{ let x = if true { void } else { void } }
+```
+
+```error
+```
+
+**Cannot call method on void**
+
+```metall
+{
+    fun foo() void {}
+    foo().bar()
+}
+```
+
+```error
+test.met:3:5: unknown field or member: bar on void
+        fun foo() void {}
+        foo().bar()
+        ^^^^^^^^^
+    }
+```
+
+## Constant folding
+
+An enum's associated data becomes a constant table, so its values may not
+compute at run time. Arithmetic on numbers is therefore folded here, with the
+checked-arithmetic semantics the same expression would have in a function
+body: a result that leaves its type is an error rather than a wrap.
+
+**arithmetic on numbers is a constant**
+
+```metall module
+enum Tower(speed F32, damage Int, mask U8) U8 =
+    | wall(speed = 0.0, damage = 0, mask = 0)
+    | cannon(speed = 1.5 / 240.0, damage = -(3 * 10), mask = 1 << 3 | 1)
+
+fun main() void {
+    DebugIntern.print_int(Tower.cannon.damage)
+}
+```
+
+```error
+```
+
+**a wrapping operator folds by wrapping**
+
+```metall module
+enum Tower(damage I8) U8 = wall(damage = 100 +% 100)
+
+fun main() void {
+    DebugIntern.print_int(1)
+}
+```
+
+```error
+```
+
+**A fold that leaves the type's range is an overflow, not a wrap**
+
+```metall module
+enum Tower(damage I8) U8 = wall(damage = 100 + 100)
+
+fun main() void {
+    DebugIntern.print_int(1)
+}
+```
+
+```error
+test.met:1:42: integer overflow: 200 does not fit I8
+    enum Tower(damage I8) U8 = wall(damage = 100 + 100)
+                                             ^^^^^^^^^
+    
+```
+
+**A fold that divides by zero is an error**
+
+```metall module
+enum Tower(damage Int) U8 = wall(damage = 1 / 0)
+
+fun main() void {
+    DebugIntern.print_int(1)
+}
+```
+
+```error
+test.met:1:43: division by zero
+    enum Tower(damage Int) U8 = wall(damage = 1 / 0)
+                                              ^^^^^
+    
+```
+
+**A fold that shifts past the type's width is an error**
+
+```metall module
+enum Tower(mask U8) U8 = wall(mask = 1 << 8)
+
+fun main() void {
+    DebugIntern.print_int(1)
+}
+```
+
+```error
+test.met:1:38: shift out of range: 8 is not below the 8 bits of U8
+    enum Tower(mask U8) U8 = wall(mask = 1 << 8)
+                                         ^^^^^^
+    
+```
+
+**an operator that yields no number is not folded**
+
+Only arithmetic on numbers folds. `1 < 2` is as constant as any sum, but it
+produces a `Bool`, and folding produces numbers. So `armed` is left with a
+value the table would have to compute at run time, like any other.
+
+```metall module
+enum Tower(armed Bool) U8 = wall(armed = 1 < 2)
+
+fun main() void {
+    DebugIntern.print_int(1)
+}
+```
+
+```error
+test.met:1:42: enum associated value must be a constant expression
+    enum Tower(armed Bool) U8 = wall(armed = 1 < 2)
+                                             ^^^^^
+    
+```
+
+## Bindings
+
+**A let binds and the value's type flows**
+
+```metall
+{
+    let x = 1
+    x + 2
+}
+```
+
+```types
+Block: Int
+```
+
+**A let binding cannot be assigned to**
+
+```metall
+{
+    let x = 1
+    x = 2
+}
+```
+
+```error
+test.met:3:5: cannot assign to immutable x
+        let x = 1
+        x = 2
+        ^
+    }
+```
+
+**A mut binding can be assigned**
+
+```metall
+{
+    mut x = 1
+    x = 2
+}
+```
+
+```types
+Block: void
+```
+
+**A let binding cannot be assigned to when its declared type does not exist**
+
+Whether a name may be written to is settled by the `let` or `mut` it was bound
+with, not by what it holds. `Nope` does not exist, which is one thing to fix,
+and `v` is a `let` whichever type that turns out to be.
+
+```metall
+{
+    let v Nope = 1
+    v = 2
+}
+```
+
+```error
+test.met:2:11: unknown type: Nope
+    {
+        let v Nope = 1
+              ^^^^
+        v = 2
+
+test.met:3:5: cannot assign to immutable v
+        let v Nope = 1
+        v = 2
+        ^
+    }
+```
+
+**A mut binding can be assigned when its declared type does not exist**
+
+`Nope` is the only thing to fix. `v` was bound with `mut`, so writing to it is
+allowed and nothing is reported about the assignment.
+
+```metall
+{
+    mut v Nope = 1
+    v = 2
+}
+```
+
+```error
+test.met:2:11: unknown type: Nope
+    {
+        mut v Nope = 1
+              ^^^^
+        v = 2
+```
+
+**A name nothing binds does not compile**
+
+```metall
+missing
+```
+
+```error
+test.met:1:1: unknown identifier: missing
+    missing
+    ^^^^^^^
+```
+
+**An annotation types the binding even when the value names nothing**
+
+`missing_name` does not exist, but `n` is written as a `Str`, and a binding
+takes its type from the annotation rather than from the value. So `n` is a
+`Str` on the next line, and passing it where an `Int` belongs is reported as
+well. There are two separate things to fix here and both are shown.
+
+```metall
+{
+    let n Str = missing_name
+    DebugIntern.print_int(n)
+}
+```
+
+```error
+test.met:2:17: unknown identifier: missing_name
+    {
+        let n Str = missing_name
+                    ^^^^^^^^^^^^
+        DebugIntern.print_int(n)
+
+test.met:3:27: type mismatch: expected Int, got Str
+        let n Str = missing_name
+        DebugIntern.print_int(n)
+                              ^
+    }
+```
+
+**A name may not be declared twice in one scope**
+
+Shadowing stays legal: an inner block, a function body, or a match arm may
+reuse a name the surrounding scope already binds. Two declarations of one name
+in ONE scope are a redefinition, and nothing would tell the two bindings apart.
+
+```metall
+{
+    let x = 123
+    let x = 321
+}
+```
+
+```error
+test.met:3:9: symbol already defined: x
+        let x = 123
+        let x = 321
+            ^
+    }
+```
+
+**A local may shadow the parameter it is computed from**
+
+```metall module
+fun scale(n Int) Int {
+    let n = n * 2
+    n + 1
+}
+
+fun main() void {
+    DebugIntern.print_int(scale(4))
+}
+```
+
+```error
+```
+
+**A fun literal's body may shadow one of its parameters**
+
+```metall module
+fun apply(f fun(Int) Int, v Int) Int {
+    f(v)
+}
+
+fun main() void {
+    let scale = fun (n Int) Int {
+        let n = n * 2
+        n + 1
+    }
+    DebugIntern.print_int(apply(scale, 4))
+}
+```
+
+```error
+```
+
+**A fun literal's body may shadow one of its captures**
+
+`let x` reads the captured `Int` and binds a `Bool`, so the return type is what
+says which `x` the tail is.
+
+```metall module
+fun main() void {
+    let x = 10
+    let positive = fun [x] () Bool {
+        let x = x > 0
+        x
+    }
+    _ = positive()
+}
+```
+
+```error
+```
+
+**Let binding**
+
+```metall
+let x = 123
+```
+
+```error
+```
+
+**Mut binding**
+
+```metall
+mut x = 123
+```
+
+```error
+```
+
+**A `&mut` may be bound where a `&` is declared**
+
+```metall
+{
+    mut x = 1
+    let y &Int = &mut x
+}
+```
+
+```error
+```
+
+**A local is not in scope above its let**
+
+```metall
+{
+    x
+    let x = 123
+}
+```
+
+```error
+test.met:2:5: unknown identifier: x
+    {
+        x
+        ^
+        let x = 123
+```
+
+**An assignment must give the binding the type it holds**
+
+```metall
+{
+    mut x = 123
+    x = "hello"
+}
+```
+
+```error
+test.met:3:9: type mismatch: expected Int, got Str
+        mut x = 123
+        x = "hello"
+            ^^^^^^^
+    }
+```
+
+**A let's value must have the type the let declares**
+
+```metall
+let x Str = 123
+```
+
+```error
+test.met:1:13: type mismatch: expected Str, got Int
+    let x Str = 123
+                ^^^
+```
+
+**Assignment needs a name, a field or an element on the left**
+
+```metall
+{
+    1 = 2
+}
+```
+
+```error
+test.met:2:5: cannot assign to this expression
+    {
+        1 = 2
+        ^
+    }
+```
+
+## Namespaced members
+
+**A prelude constant resolves through its owner**
+
+```metall
+I8.min_value
+```
+
+```types
+FieldAccess: I8
+```
+
+**A prelude function call with defaulted parameters**
+
+```metall
+DebugIntern.print_int(42)
+```
+
+```types
+Call: void
+```
+
+**A named argument fills a later parameter**
+
+```metall
+DebugIntern.print_int(42, new_line = false)
+```
+
+```types
+Call: void
+```
+
+**An argument must have its parameter's type**
+
+```metall
+DebugIntern.print_str(123)
+```
+
+```error
+test.met:1:23: type mismatch: expected Str, got Int
+    DebugIntern.print_str(123)
+                          ^^^
+```
+
+**A method call passes the receiver as the first argument**
+
+```metall
+{
+    struct Foo { one Int }
+    fun Foo.get(f Foo) Int { f.one }
+
+    let x = Foo(42)
+    x.get()
+}
+```
+
+```error
+```
+
+**A method call's own arguments follow the receiver**
+
+```metall
+{
+    struct Foo { one Int }
+    fun Foo.add(f Foo, n Int) Int { f.one + n }
+
+    let x = Foo(10)
+    x.add(5)
+}
+```
+
+```error
+```
+
+**A method declared on `&Foo` is reached through a `&Foo`**
+
+```metall
+{
+    struct Foo { one Int }
+    fun Foo.get(f &Foo) Int { f.one }
+
+    let x = Foo(42)
+    let y = &x
+    y.get()
+}
+```
+
+```error
+```
+
+**A method may be declared beside the struct it belongs to**
+
+```metall
+{
+    struct Foo { one Int }
+    fun Foo.get(f Foo) Int { f.one }
+}
+```
+
+```error
+```
+
+**A method may be called by naming its owner and passing the receiver**
+
+```metall
+{
+    struct Foo { one Int }
+    fun Foo.get(f Foo) Int { f.one }
+
+    let x = Foo(42)
+    Foo.get(x)
+}
+```
+
+```error
+```
+
+**A qualified call takes the receiver first and the arguments after**
+
+```metall
+{
+    struct Foo { one Int }
+    fun Foo.add(f Foo, n Int) Int { f.one + n }
+
+    let x = Foo(10)
+    Foo.add(x, 5)
+}
+```
+
+```error
+```
+
+**A method may be declared on `Int` and called on an `Int` value**
+
+```metall
+{
+    fun Int.double(self Int) Int { self + self }
+    let x = 21
+    x.double()
+}
+```
+
+```error
+```
+
+**A method on `Int` may be called as `Int.double(21)`**
+
+```metall
+{
+    fun Int.double(self Int) Int { self + self }
+    Int.double(21)
+}
+```
+
+```error
+```
+
+**A struct and its method declared in a function body are reachable there**
+
+```metall
+fun ns() Int {
+    struct Foo { one Int }
+    fun Foo.get(f Foo) Int { f.one }
+
+    let x = Foo(42)
+    x.get()
+}
+```
+
+```error
+```
+
+**A method declared in a function body may be called by naming its owner**
+
+```metall
+fun ns() Int {
+    struct Foo { one Int }
+    fun Foo.get(f Foo) Int { f.one }
+
+    let x = Foo(42)
+    Foo.get(x)
+}
+```
+
+```error
+```
+
+**A method call may not pass more arguments than the method declares**
+
+```metall
+{
+    struct Foo { one Int }
+    fun Foo.get(f Foo) Int { f.one }
+
+    let x = Foo(42)
+    x.get(1, 2)
+}
+```
+
+```error
+test.met:6:5: expected at most 0 arguments, got 2
+        let x = Foo(42)
+        x.get(1, 2)
+        ^^^^^^^^^^^
+    }
+```
+
+**A method call's argument must have its parameter's type**
+
+```metall
+{
+    struct Foo { one Int }
+    fun Foo.add(f Foo, n Int) Int { f.one + n }
+
+    let x = Foo(42)
+    x.add("hello")
+}
+```
+
+```error
+test.met:6:11: type mismatch: expected Int, got Str
+        let x = Foo(42)
+        x.add("hello")
+              ^^^^^^^
+    }
+```
+
+**A method call must name a member the receiver's type has**
+
+```metall
+{
+    struct Foo { one Int }
+    let x = Foo(42)
+    x.nope()
+}
+```
+
+```error
+test.met:4:5: unknown field or member: nope on Foo
+        let x = Foo(42)
+        x.nope()
+        ^^^^^^
+    }
+```
+
+**A qualified call must name a member the type has**
+
+```metall
+{
+    struct Foo { one Int }
+    Foo.nope(Foo(1))
+}
+```
+
+```error
+test.met:3:5: unknown member: Foo.nope
+        struct Foo { one Int }
+        Foo.nope(Foo(1))
+        ^^^^^^^^
+    }
+```
+
+**A method taking its receiver by value cannot be called through a reference**
+
+```metall
+{
+    struct Foo { one Int }
+    fun Foo.get(f Foo) Int { f.one }
+
+    let x = Foo(42)
+    let y = &x
+    y.get()
+}
+```
+
+```error
+test.met:7:5: type mismatch: expected Foo, got &Foo
+        let y = &x
+        y.get()
+        ^
+    }
+```
+
+**A method taking a reference may be called on the value itself**
+
+```metall
+{
+    struct Foo { one Int }
+    fun Foo.bump(f &mut Foo) void { f.one += 1 }
+    fun Foo.read(f &Foo) Int { f.one }
+
+    mut x = Foo(1)
+    x.bump()
+    x.read()
+}
+```
+
+```error
+```
+
+**A method taking `&mut` cannot be called on a `let` binding**
+
+```metall
+{
+    struct Foo { one Int }
+    fun Foo.bump(f &mut Foo) void { f.one += 1 }
+
+    let x = Foo(1)
+    x.bump()
+}
+```
+
+```error
+test.met:6:5: cannot call a method requiring a mutable receiver on an immutable value
+        let x = Foo(1)
+        x.bump()
+        ^
+    }
+```
+
+**A `&mut` receiver is taken for you, but what it points at must match exactly**
+
+`overwrite` writes a whole slice through `dst`, so `dst` has to point at
+storage holding a `[]Int`. `hot` holds a `[]mut Int`. That is usable wherever
+a `[]Int` is read, but it is not what a `&mut []Int` writes into, so the
+reference cannot be taken.
+
+```metall
+{
+    fun Slice.overwrite(dst &mut []Int, src []Int) void { dst.* = src }
+
+    mut a = [1, 2, 3]
+    mut hot = a[..]
+    let frozen = [4, 5, 6][..]
+    hot.overwrite(frozen)
+}
+```
+
+```error
+test.met:7:5: type mismatch: expected &mut []Int, got []mut Int
+        let frozen = [4, 5, 6][..]
+        hot.overwrite(frozen)
+        ^^^
+    }
+```
+
+## Control flow
+
+**An if with agreeing branches is an expression**
+
+```metall
+{
+    let c = true
+    let x = if c {
+        1
+    } else {
+        2
+    }
+    x
+}
+```
+
+```types
+Block: Int
+```
+
+**Both branches of an if expression have one type**
+
+```metall
+{
+    let c = true
+    if c {
+        1
+    } else {
+        "one"
+    }
+}
+```
+
+```error
+test.met:3:5: branch type mismatch: expected Int, got Str
+        let c = true
+        if c {
+        ^
+            1
+        } else {
+            "one"
+        }
+        ^
+    }
+```
+
+**An if without else is held to void**
+
+There is nowhere for a then-branch's value to go when the branch may not run,
+so an else-less `if` is a statement. A program that means to throw the value
+away says so with `_ =`, the same way any other unread result does.
+
+```metall
+{
+    let c = true
+    if c {
+        1
+    }
+}
+```
+
+```error
+test.met:3:5: if branch type mismatch: expected void, got Int
+        let c = true
+        if c {
+        ^
+            1
+        }
+        ^
+    }
+```
+
+**An if without else may discard its branch's value**
+
+```metall
+{
+    let c = true
+    if c {
+        _ = 1
+    }
+}
+```
+
+```error
+```
+
+**An if with no else is void**
+
+```metall
+{
+    if true {
+    }
+}
+```
+
+```types
+Block: void
+```
+
+**A void if satisfies a union return**
+
+```metall module
+fun res(c Bool) !void {
+    if c {
+    }
+}
+```
+
+```error
+```
+
+**An else-less if's branch must be void**
+
+```metall module
+fun step(c Bool) !void {
+    if c {
+        5
+    }
+}
+
+fun main() void {
+    match step(true) {
+        case void: DebugIntern.print_str("stepped")
+        case Err: DebugIntern.print_str("failed")
+    }
+}
+```
+
+```error
+test.met:2:5: if branch type mismatch: expected void, got Int
+    fun step(c Bool) !void {
+        if c {
+        ^
+            5
+        }
+        ^
+    }
+```
+
+**A when behaves like a chain of ifs**
+
+```metall
+{
+    let a = 1
+    when {
+        case a > 0: DebugIntern.print_str("pos")
+        case a < 0: DebugIntern.print_str("neg")
+        else: DebugIntern.print_str("zero")
+    }
+}
+```
+
+```types
+Block: void
+```
+
+**break outside a loop does not compile**
+
+```metall
+{
+    break
+}
+```
+
+```error
+test.met:2:5: break statement outside of loop
+    {
+        break
+        ^^^^^
+    }
+```
+
+**Code after a return is unreachable**
+
+```metall module
+fun foo() Int {
+    return 123
+    456
+}
+
+fun main() void {
+    DebugIntern.print_int(foo())
+}
+```
+
+```error
+test.met:3:5: unreachable code
+        return 123
+        456
+        ^^^
+    }
+```
+
+**Block**
+
+```metall
+{
+    _ = 123
+    "hello"
+}
+```
+
+```error
+```
+
+**Defer block is void**
+
+```metall
+{ defer { } }
+```
+
+```error
+```
+
+**Bool true**
+
+```metall
+{ true }
+```
+
+```error
+```
+
+**Bool false**
+
+```metall
+{ false }
+```
+
+```error
+```
+
+**If then else**
+
+```metall
+{
+    let x = true
+    if x { 42 } else { 123 }
+}
+```
+
+```error
+```
+
+**An if with a []U8 branch and a []mut U8 branch has type []U8**
+
+```metall
+{
+    let @a = Arena()
+    if true { b"ab" } else { @a.slice<U8>(2, 0) }
+}
+```
+
+```error
+```
+
+**The result is []U8 whichever branch is the mutable one**
+
+```metall
+{
+    let @a = Arena()
+    if true { @a.slice<U8>(2, 0) } else { b"ab" }
+}
+```
+
+```error
+```
+
+**A branch that returns does not have to agree with the other**
+
+```metall
+fun foo() Int { _ = if true { return 123 } else { "hello" } 321 }
+```
+
+```error
+```
+
+**A branch that breaks does not have to agree with the other**
+
+```metall
+fun foo() void { for { _ = if true { break } else { "hello" } } }
+```
+
+```error
+```
+
+**A branch that continues does not have to agree with the other**
+
+```metall
+fun foo() void { for { _ = if true { continue } else { "hello" } } }
+```
+
+```error
+```
+
+**An if that returns from both branches returns**
+
+```metall
+fun foo() Int { if true { return 1 } else { return 2 } }
+```
+
+```error
+```
+
+**Nested ifs that return from every branch return from all of them**
+
+```metall
+fun foo() Int { if true { if false { return 1 } else { return 2 } } else { return 3 } }
+```
+
+```error
+```
+
+**A nested if that returns from both its branches leaves, like a bare return**
+
+```metall
+fun foo(a Int) Int { _ = if true { if a == 0 { return 1 } else { return 2 } } else { "hello" } 321 }
+```
+
+```error
+```
+
+**An if bound to a name takes the type of the branch that stays**
+
+```metall
+fun pick(ok Bool) Int {
+    let x = if ok { 42 } else { return 0 }
+    x
+}
+```
+
+```error
+```
+
+**A when with an else may be bound to a name**
+
+```metall
+{
+    let x = false
+    let y = true
+    let z = when {
+        case x: 1
+        case y: 2
+        else: 3
+    }
+    z
+}
+```
+
+```error
+```
+
+**A when without an else is void, and a void case satisfies it**
+
+```metall
+{
+    let x = true
+    when {
+        case x: void
+    }
+}
+```
+
+```error
+```
+
+**A when's cases give []U8 the same way**
+
+```metall
+{
+    let @a = Arena()
+    when {
+        case true: @a.slice<U8>(2, 0)
+        else: b"ab"
+    }
+}
+```
+
+```error
+```
+
+**A for may take a Bool condition**
+
+```metall
+for true { }
+```
+
+```error
+```
+
+**A for may take no condition**
+
+```metall
+for { }
+```
+
+```error
+```
+
+**A for body is a scope of its own and may shadow**
+
+```metall
+{
+    let a = 1
+    for { let a = "hello" }
+}
+```
+
+```error
+```
+
+**For in range**
+
+```metall
+{ for x in 0..10 { } }
+```
+
+```error
+```
+
+**A range may be bound to a name**
+
+```metall
+{
+    let r = 0..4
+    r
+}
+```
+
+```error
+```
+
+**For in range inclusive**
+
+```metall
+{ for x in 0..=9 { } }
+```
+
+```error
+```
+
+**For in range with break**
+
+```metall
+{ for x in 0..10 { if x == 5 { break } } }
+```
+
+```error
+```
+
+**For in range binding is Int**
+
+```metall
+{ for x in 0..10 { let y = x + 1 } }
+```
+
+```error
+```
+
+**A for-in binding may shadow a name from outside the loop**
+
+```metall
+{
+    let i = 0
+    for i in 0..1 { }
+}
+```
+
+```error
+```
+
+**A for-in body may shadow the loop's own binding**
+
+```metall
+{
+    for x in 0..3 {
+        let x = x * 2
+        let y = x
+    }
+}
+```
+
+```error
+```
+
+**For in slice binding is the element type**
+
+```metall
+{ for x in ["a", "b"] { let y = x } }
+```
+
+```error
+```
+
+**For in slice with index binds element and Int**
+
+```metall
+{ for x, i in [10, 20] { let y = x + i } }
+```
+
+```error
+```
+
+**For in over a slice value**
+
+```metall
+{
+    let s = [1, 2, 3][..]
+    for x in s { let y = x + 1 }
+}
+```
+
+```error
+```
+
+**A range walk may bind an index beside the element**
+
+```metall
+{ for x, i in 0..10 { } }
+```
+
+```error
+```
+
+**For in by reference binds an immutable ref**
+
+```metall
+{ for &x in [1, 2, 3] { let y = x } }
+```
+
+```error
+```
+
+**For in by mutable reference over a mutable slice**
+
+```metall
+{
+    mut arr = [1, 2, 3]
+    for &mut x in arr[..] { let y = x }
+}
+```
+
+```error
+```
+
+**For in mutable reference over a mutable array binds an &mut element**
+
+```metall
+{
+    mut arr = [1, 2, 3]
+    for &mut x in arr { let y = x }
+}
+```
+
+```error
+```
+
+**A try may be a function's last expression**
+
+```metall module
+fun foo() Result<void> {
+    try Result<void>(void)
+}
+fun main() void {}
+```
+
+```error
+```
+
+**`try` may only be written inside a function**
+
+```metall module
+let x = try 1
+```
+
+```error
+test.met:1:9: try outside of a function
+    let x = try 1
+            ^^^^^
+```
+
+**panic has type never**
+
+```metall
+panic("boom")
+```
+
+```error
+```
+
+**An expression that is not the block's result must be discarded**
+
+```metall
+{
+    let x = false
+    when {
+        case x: 1
+        else: 2
+    }
+    42
+}
+```
+
+```error
+test.met:3:5: expression result of type Int is unused, assign to _ to discard
+        let x = false
+        when {
+        ^
+            case x: 1
+            else: 2
+        }
+        ^
+        42
+```
+
+**A defer block may not yield a value**
+
+```metall
+{ defer { 1 } }
+```
+
+```error
+test.met:1:3: defer block must not yield a value, got Int
+    { defer { 1 } }
+      ^^^^^^^^^^^
+```
+
+**A defer block may not return**
+
+```metall module
+fun main() void {
+    defer { return void }
+}
+```
+
+```error
+test.met:2:5: defer block cannot transfer control: no return, break, continue, or try
+    fun main() void {
+        defer { return void }
+        ^^^^^^^^^^^^^^^^^^^^^
+    }
+```
+
+**A defer block may not use try**
+
+The body of a defer is written like any other block and is read like any
+other, so both mistakes in this one are reported: `try` leaves the block, and
+what it would leave with is an `Err` that `main` does not return.
+
+```metall module
+fun fallible() !Int {
+    5
+}
+
+fun main() void {
+    defer { _ = try fallible() }
+}
+```
+
+```error
+test.met:6:5: defer block cannot transfer control: no return, break, continue, or try
+    fun main() void {
+        defer { _ = try fallible() }
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    }
+
+test.met:6:17: type mismatch: expected void, got Err
+    fun main() void {
+        defer { _ = try fallible() }
+                    ^^^^^^^^^^^^^^
+    }
+```
+
+**A defer block may not break the loop around it**
+
+```metall module
+fun main() void {
+    for {
+        defer { break }
+    }
+}
+```
+
+```error
+test.met:3:9: defer block cannot transfer control: no return, break, continue, or try
+        for {
+            defer { break }
+            ^^^^^^^^^^^^^^^
+        }
+```
+
+**A break inside a loop written in a defer block stays inside that loop**
+
+```metall module
+fun main() void {
+    defer { for { break } }
+}
+```
+
+```error
+```
+
+**A break in what a for-in iterates leaves the loop around the defer**
+
+`try xs() else { break }` is evaluated before the loop starts, so the break
+leaves the `for` around the defer block, not the loop it stands in front of.
+
+```metall module
+fun xs() ?[]Int {
+    None()
+}
+
+fun main() void {
+    for {
+        defer { for x in try xs() else { break } { } }
+    }
+}
+```
+
+```error
+test.met:7:9: defer block cannot transfer control: no return, break, continue, or try
+        for {
+            defer { for x in try xs() else { break } { } }
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        }
+```
+
+**A return nested in an if still leaves the defer block**
+
+```metall module
+fun pick(ok Bool) void {
+    defer {
+        if ok { return void }
+        DebugIntern.print_int(1)
+    }
+}
+```
+
+```error
+test.met:2:5: defer block cannot transfer control: no return, break, continue, or try
+    fun pick(ok Bool) void {
+        defer {
+        ^
+            if ok { return void }
+            DebugIntern.print_int(1)
+        }
+        ^
+    }
+```
+
+**A return inside a closure written in a defer block returns from the closure**
+
+```metall module
+fun main() void {
+    defer {
+        let g = fun() void { return void }
+        g()
+    }
+}
+```
+
+```error
+```
+
+**A when without else is held to void, like an if**
+
+```metall
+{
+    let x = true
+    when {
+        case x: 42
+    }
+}
+```
+
+```error
+test.met:3:5: if branch type mismatch: expected void, got Int
+        let x = true
+        when {
+        ^
+            case x: 42
+        }
+        ^
+    }
+```
+
+**A when with no else is void**
+
+```metall module
+union Blank = void | Int
+
+fun res(c Bool) !void {
+    when {
+        case c:
+            DebugIntern.print_str("stepped")
+    }
+}
+
+fun blank(c Bool) Blank {
+    when {
+        case c:
+    }
+}
+
+fun main() void {
+    match res(true) {
+        case void: DebugIntern.print_str("res void")
+        case Err: DebugIntern.print_str("res err")
+    }
+    match blank(false) {
+        case void: DebugIntern.print_str("blank void")
+        case Int: DebugIntern.print_str("blank int")
+    }
+}
+```
+
+```error
+```
+
+**Every case of a when yields one type**
+
+The first case fixes the type the rest are held to. `case y` yields a `Str`
+where `case x` yielded an `Int`, and once two cases disagree the `when` has no
+type left for `else: 3` to be measured against, so only that one is reported.
+
+```metall
+{
+    let x = false
+    let y = true
+    when {
+        case x: 1
+        case y: "hello"
+        else: 3
+    }
+}
+```
+
+```error
+test.met:4:5: branch type mismatch: expected Str, got Int
+        let y = true
+        when {
+        ^
+            case x: 1
+            case y: "hello"
+            else: 3
+        }
+        ^
+    }
+```
+
+**for-in needs a next on whatever it walks**
+
+```metall
+{ for x in 0 { } }
+```
+
+```error
+test.met:1:12: unknown field: Int.next
+    { for x in 0 { } }
+               ^
+```
+
+**An unknown iterand does not hide the errors inside the loop body**
+
+`zzz_missing` does not exist, so there is nothing for the loop to walk.
+`zzz_other` does not exist either, and that is a separate mistake written
+inside the body, so both are reported, exactly as they are in the two branches
+of an `if`.
+
+```metall
+{
+    for x in zzz_missing {
+        let q = zzz_other
+    }
+}
+```
+
+```error
+test.met:2:14: unknown identifier: zzz_missing
+    {
+        for x in zzz_missing {
+                 ^^^^^^^^^^^
+            let q = zzz_other
+
+test.met:3:17: unknown identifier: zzz_other
+        for x in zzz_missing {
+            let q = zzz_other
+                    ^^^^^^^^^
+        }
+```
+
+**for-in over an expression that transfers control has nothing to walk**
+
+Whatever is written after `in` has to hand the loop something to walk.
+`panic("boom")` has type `never` and control leaves before the loop starts, so
+there is no element for `x` to name.
+
+```metall
+{ for x in panic("boom") { } }
+```
+
+```error
+test.met:1:12: cannot iterate over never: control leaves before there is anything to iterate
+    { for x in panic("boom") { } }
+               ^^^^^^^^^^^^^
+```
+
+**A namespaced constant named next does not make a type iterable**
+
+A loop needs a `next` fun. `C.next` is a constant that happens to have the
+name, so `C` is no more iterable than a type with no `next` at all.
+
+```metall
+{
+    struct C { n Int }
+    let C.next = 1
+    for x in C(0) { }
+}
+```
+
+```error
+test.met:4:14: unknown field: C.next
+        let C.next = 1
+        for x in C(0) { }
+                 ^^^^
+    }
+```
+
+**A reference to an iterator is not itself iterable**
+
+A loop advances its own copy of what it walks. Copying `p` would advance the
+range `r` behind it, so a reference is not iterable. Iterate `r` itself.
+
+```metall
+{
+    mut r = 0..3
+    let p = &mut r
+    for x in p { }
+}
+```
+
+```error
+test.met:4:14: unknown field: &mut Range.next
+        let p = &mut r
+        for x in p { }
+                 ^
+    }
+```
+
+**For in over an iterator binds the element type**
+
+```metall
+{
+    struct Counter { n Int }
+    fun Counter.next(c &mut Counter) ?Int { None() }
+    for x in Counter(0) { let y Str = x }
+}
+```
+
+```error
+test.met:4:39: type mismatch: expected Str, got Int
+        fun Counter.next(c &mut Counter) ?Int { None() }
+        for x in Counter(0) { let y Str = x }
+                                          ^
+    }
+```
+
+**For in over a generic iterator binds the element type of that instance**
+
+`Bin.next` is written once, and what it yields follows from the `Bin` being
+iterated. A `Bin<Int>` yields `Int`, so binding `n` to a `Str` is a
+mismatch.
+
+```metall
+{
+    struct Bin<T> { item T }
+    fun Bin.next(b &mut Bin) ?T { b.item }
+    for n in Bin<Int>(1) { let y Str = n }
+}
+```
+
+```error
+test.met:4:40: type mismatch: expected Str, got Int
+        fun Bin.next(b &mut Bin) ?T { b.item }
+        for n in Bin<Int>(1) { let y Str = n }
+                                           ^
+    }
+```
+
+**Two instances of one generic iterator iterate in one program**
+
+Both loops run the same `next`, one over `Int` and one over `Str`, and each
+binds the type its own `Bin` holds.
+
+```metall
+{
+    struct Bin<T> { item T }
+    fun Bin.next(b &mut Bin) ?T { b.item }
+
+    for n in Bin<Int>(1) { let x Int = n }
+    for s in Bin<Str>("a") { let y Str = s }
+}
+```
+
+```error
+```
+
+**An iterator's next() returns an optional, never a plain value**
+
+```metall
+{
+    struct C { n Int }
+    fun C.next(c &mut C) Int { 1 }
+    for x in C(0) { }
+}
+```
+
+```error
+test.met:4:14: cannot iterate over C: its next() must return an optional ?T
+        fun C.next(c &mut C) Int { 1 }
+        for x in C(0) { }
+                 ^^^^
+    }
+```
+
+**An unknown parameter type does not change how many parameters next() has**
+
+`Nope` does not exist, which is one thing to fix. How many parameters `C.next`
+takes is written in its parameter list all the same, and a loop calls `next`
+with the iterator and nothing else, so `step` is a second thing to fix. Both
+are reported.
+
+```metall
+{
+    struct C { n Int }
+    fun C.next(c &mut C, step Nope) ?Int { None() }
+    for x in C(0) { }
+}
+```
+
+```error
+test.met:3:31: unknown type: Nope
+        struct C { n Int }
+        fun C.next(c &mut C, step Nope) ?Int { None() }
+                                  ^^^^
+        for x in C(0) { }
+
+test.met:4:14: cannot iterate over C: its next() must take exactly one parameter, the iterator
+        fun C.next(c &mut C, step Nope) ?Int { None() }
+        for x in C(0) { }
+                 ^^^^
+    }
+```
+
+**A union shaped like an optional is not an optional**
+
+Only `?T` says which variant carries the element. `My` has an `Int` variant
+and a `None` variant just as an optional does, but nothing marks the `Int`
+as the payload, so the loop has no element to bind.
+
+```metall
+{
+    union My = Int | None
+    struct C { n Int }
+    fun C.next(c &mut C) My { None() }
+
+    for x in C(0) { }
+}
+```
+
+```error
+test.met:6:14: cannot iterate over C: its next() must return an optional ?T
+    
+        for x in C(0) { }
+                 ^^^^
+    }
+```
+
+**For in accepts a next() that takes its iterator by value**
+
+`next` may take the iterator by value rather than by reference. Each call then
+gets its own copy, so such a loop never advances and runs forever. That is the
+program's business, not a type error.
+
+```metall
+{
+    struct Always {
+        n Int
+    }
+
+    fun Always.next(a Always) ?Int { a.n }
+
+    for x in Always(1) { }
+}
+```
+
+```error
+```
+
+**next() takes the iterator and nothing else, default or not**
+
+The loop calls `next()` with the iterator alone, so a second parameter puts
+`C` out of reach even when that parameter has a default an ordinary call would
+have filled in.
+
+```metall
+{
+    struct C { n Int }
+    fun C.next(c &mut C, step Int = 1) ?Int { None() }
+    for x in C(0) { }
+}
+```
+
+```error
+test.met:4:14: cannot iterate over C: its next() must take exactly one parameter, the iterator
+        fun C.next(c &mut C, step Int = 1) ?Int { None() }
+        for x in C(0) { }
+                 ^^^^
+    }
+```
+
+**For in over an iterator cannot bind a reference**
+
+```metall
+{
+    struct Counter { n Int }
+    fun Counter.next(c &mut Counter) ?Int { None() }
+    for &x in Counter(0) { }
+}
+```
+
+```error
+test.met:4:5: for-in over an iterator cannot bind a reference; have next() yield one
+        fun Counter.next(c &mut Counter) ?Int { None() }
+        for &x in Counter(0) { }
+        ^^^^^^^^^^^^^^^^^^^^^^^^
+    }
+```
+
+**A nocopy iterator cannot be walked**
+
+```metall
+{
+    nocopy struct Counter { n Int }
+    fun Counter.next(c &mut Counter) ?Int { None() }
+    for x in Counter(0) { }
+}
+```
+
+```error
+test.met:4:14: cannot iterate over nocopy iterator Counter
+        fun Counter.next(c &mut Counter) ?Int { None() }
+        for x in Counter(0) { }
+                 ^^^^^^^^^^
+    }
+```
+
+**`for &mut` needs a mutable slice**
+
+```metall
+{ for &mut x in [1, 2, 3][..] { } }
+```
+
+```error
+test.met:1:3: `for &mut` requires a mutable slice ([]mut T) or a mutable array, got []Int
+    { for &mut x in [1, 2, 3][..] { } }
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**`for &mut` over a let-bound array is an error**
+
+```metall
+{
+    let arr = [1, 2, 3]
+    for &mut x in arr { }
+}
+```
+
+```error
+test.met:3:5: `for &mut` requires a mutable slice ([]mut T) or a mutable array, got [3]Int
+        let arr = [1, 2, 3]
+        for &mut x in arr { }
+        ^^^^^^^^^^^^^^^^^^^^^
+    }
+```
+
+**A range's binding cannot be taken by reference**
+
+```metall
+{ for &x in 0..3 { } }
+```
+
+```error
+test.met:1:3: for-in over an iterator cannot bind a reference; have next() yield one
+    { for &x in 0..3 { } }
+      ^^^^^^^^^^^^^^^^^^
+```
+
+**code after panic is unreachable**
+
+```metall
+{
+    mut x = 12
+    panic("boom")
+    x = x + 1
+}
+```
+
+```error
+test.met:4:5: unreachable code
+        panic("boom")
+        x = x + 1
+        ^^^^^^^^^
+    }
+```
+
+**An if condition must be a Bool**
+
+```metall
+{ if 123 { } }
+```
+
+```error
+test.met:1:6: type mismatch: expected Bool, got Int
+    { if 123 { } }
+         ^^^
+```
+
+**A for loop's condition must be a Bool**
+
+```metall
+for 123 {}
+```
+
+```error
+test.met:1:5: type mismatch: expected Bool, got Int
+    for 123 {}
+        ^^^
+```
+
+**A loop over a range needs both bounds**
+
+An open range leaves its end to whoever consumes it, which only a subslice
+does. A loop has no end to stop at.
+
+```metall
+{
+    for i in 0.. { }
+}
+```
+
+```error
+test.met:2:14: for-in range requires both lower and upper bound
+    {
+        for i in 0.. { }
+                 ^^^
+    }
+```
+
+**A range bound must be an Int**
+
+```metall
+{ for x in "a".."z" {} }
+```
+
+```error
+test.met:1:12: range bound must be Int, got Str
+    { for x in "a".."z" {} }
+               ^^^
+test.met:1:17: range bound must be Int, got Str
+    { for x in "a".."z" {} }
+                    ^^^
+```
+
+**A for-in binding cannot be assigned to**
+
+```metall
+{ for x in 0..10 { x = 5 } }
+```
+
+```error
+test.met:1:20: cannot assign to immutable x
+    { for x in 0..10 { x = 5 } }
+                       ^
+```
+
+**continue outside a loop does not compile**
+
+```metall
+{ continue }
+```
+
+```error
+test.met:1:3: continue statement outside of loop
+    { continue }
+      ^^^^^^^^
+```
+
+## Operators
+
+An operator has a domain, and an operand outside it is an error. The left
+operand comes first and the right one is checked against it, so a left operand
+the operator has no meaning for explains the whole expression.
+
+**`==` takes an integer, a float, or a Bool, and a Str is none of them**
+
+```metall
+"hello" == "world"
+```
+
+```error
+test.met:1:1: type mismatch: binary operation '==' expects an integer, float, or Bool, got Str
+    "hello" == "world"
+    ^^^^^^^
+```
+
+**Equality also accepts an enum, ordering does not**
+
+```metall module
+enum Color U8 = red | green
+
+fun main() void {
+    DebugIntern.print_bool(Color.red == Color.green)
+}
+```
+
+```error
+```
+
+**Modulo and the bitwise operators need integers**
+
+```metall
+1.5 % 2.0
+```
+
+```error
+test.met:1:1: type mismatch: binary operation '%' expects an integer, got Float
+    1.5 % 2.0
+    ^^^
+```
+
+**Unary minus needs a signed integer or a float**
+
+```metall
+-U8(5)
+```
+
+```error
+test.met:1:2: type mismatch: unary minus expects a signed integer or float, got U8
+    -U8(5)
+     ^^^^^
+```
+
+**Bitwise not needs an integer**
+
+```metall
+~true
+```
+
+```error
+test.met:1:2: type mismatch: bitwise NOT expects an integer, got Bool
+    ~true
+     ^^^^
+```
+
+**Int +**
+
+```metall
+1 + 2
+```
+
+```error
+```
+
+**Int -**
+
+```metall
+1 - 2
+```
+
+```error
+```
+
+**Int star**
+
+```metall
+1 * 2
+```
+
+```error
+```
+
+**Int /**
+
+```metall
+1 / 2
+```
+
+```error
+```
+
+**Int %**
+
+```metall
+1 % 2
+```
+
+```error
+```
+
+**< on int**
+
+```metall
+1 < 2
+```
+
+```error
+```
+
+**<= on int**
+
+```metall
+1 <= 2
+```
+
+```error
+```
+
+**> on int**
+
+```metall
+1 > 2
+```
+
+```error
+```
+
+**>= on int**
+
+```metall
+1 >= 2
+```
+
+```error
+```
+
+**== on int**
+
+```metall
+1 == 2
+```
+
+```error
+```
+
+**!= on int**
+
+```metall
+1 != 2
+```
+
+```error
+```
+
+**== on bool**
+
+```metall
+true == true
+```
+
+```error
+```
+
+**!= on bool**
+
+```metall
+true != true
+```
+
+```error
+```
+
+**And, not, or**
+
+```metall
+true and false or not true
+```
+
+```error
+```
+
+**Float literal defaults to Float**
+
+```metall
+3.14
+```
+
+```error
+```
+
+**Float +**
+
+```metall
+1.5 + 2.5
+```
+
+```error
+```
+
+**Float /**
+
+```metall
+3.0 / 2.0
+```
+
+```error
+```
+
+**Float < yields Bool**
+
+```metall
+1.5 < 2.5
+```
+
+```error
+```
+
+**A minus in front of a float literal is part of the literal**
+
+```metall
+-1.5
+```
+
+```error
+```
+
+**Float == yields Bool**
+
+```metall
+1.5 == 1.5
+```
+
+```error
+```
+
+**F32 via constructor narrows the literal**
+
+```metall
+F32(1.5)
+```
+
+```error
+```
+
+**A float literal takes F32 from the other operand**
+
+```metall
+F32(1.5) + 2.5
+```
+
+```error
+```
+
+**Arithmetic on float literals takes the F32 the binding declares**
+
+```metall
+{
+    let x F32 = 1.0 + 2.0
+}
+```
+
+```error
+```
+
+**A negative float literal takes the F32 the binding declares**
+
+```metall
+{
+    let x F32 = -1.5
+}
+```
+
+```error
+```
+
+**Negating an F32 gives an F32**
+
+```metall
+{
+    let x F32 = 1.5
+    let y F32 = -x
+}
+```
+
+```error
+```
+
+**Nested arithmetic on float literals takes the F32 the binding declares**
+
+```metall
+{
+    let x F32 = 1.0 + (2.0 + 3.0)
+}
+```
+
+```error
+```
+
+**Arithmetic on integer literals takes the U8 the binding declares**
+
+```metall
+{
+    let x U8 = 1 + 2
+}
+```
+
+```error
+```
+
+**a rune literal takes the other operand's integer type**
+
+```metall
+{
+    let byte = U8(32)
+    ' ' == byte
+}
+```
+
+```error
+```
+
+**Integer literals stay integers whatever float the binding declares**
+
+```metall
+{
+    let x F32 = 5 + 3
+}
+```
+
+```error
+test.met:2:17: type mismatch: expected F32, got Int
+    {
+        let x F32 = 5 + 3
+                    ^^^^^
+    }
+```
+
+**`+=` needs an integer or a float**
+
+```metall
+{
+    mut s = "hi"
+    s += "x"
+}
+```
+
+```error
+test.met:3:5: type mismatch: binary operation '+' expects an integer or float, got Str
+        mut s = "hi"
+        s += "x"
+        ^
+    }
+```
+
+**`+=` holds the right operand to the binding's type**
+
+```metall
+{
+    mut x = 1
+    x += "no"
+}
+```
+
+```error
+test.met:3:10: type mismatch: expected Int, got Str
+        mut x = 1
+        x += "no"
+             ^^^^
+    }
+```
+
+**`+=` cannot be used on a let binding**
+
+```metall
+{
+    let x = 1
+    x += 2
+}
+```
+
+```error
+test.met:3:5: cannot assign to immutable x
+        let x = 1
+        x += 2
+        ^
+    }
+```
+
+**The right operand of `+` is held to the left one's type**
+
+```metall
+1 + "hello"
+```
+
+```error
+test.met:1:1: type mismatch: expected Int, got Str
+    1 + "hello"
+    ^^^^^^^^^^^
+```
+
+**`and` takes Bool operands**
+
+```metall
+true and 123
+```
+
+```error
+test.met:1:10: type mismatch: expected Bool, got Int
+    true and 123
+             ^^^
+```
+
+**`not` takes a Bool**
+
+```metall
+not 123
+```
+
+```error
+test.met:1:5: type mismatch: expected Bool, got Int
+    not 123
+        ^^^
+```
+
+**A U8 and an Int do not mix, even when the Int came from a literal**
+
+```metall
+{
+    let x = 123
+    U8(1) + x
+}
+```
+
+```error
+test.met:3:5: type mismatch: expected U8, got Int
+        let x = 123
+        U8(1) + x
+        ^^^^^^^^^
+    }
+```
+
+**A Float has no bitwise and**
+
+```metall
+1.5 & 2.0
+```
+
+```error
+test.met:1:1: type mismatch: binary operation '&' expects an integer, got Float
+    1.5 & 2.0
+    ^^^
+```
+
+**Float and F32 do not mix**
+
+```metall
+{
+    let x F32 = 1.5
+    let y = 2.5
+    x + y
+}
+```
+
+```error
+test.met:4:5: type mismatch: expected F32, got Float
+        let y = 2.5
+        x + y
+        ^^^^^
+    }
+```
+
+## Functions
+
+**A module with main checks end to end**
+
+```metall module
+fun main() void {
+    let greeting = "hello"
+    DebugIntern.print_str(greeting)
+}
+```
+
+```error
+```
+
+**A body's result is held to the declared return type**
+
+```metall module
+fun answer() Int {
+    "forty-two"
+}
+```
+
+```error
+test.met:2:5: type mismatch: expected Int, got Str
+    fun answer() Int {
+        "forty-two"
+        ^^^^^^^^^^^
+    }
+```
+
+**Methods resolve and chain on the receiver**
+
+```metall
+1.to_u8_wrapping().to_u16()
+```
+
+```types
+Call: U16
+```
+
+**A program may call its own functions and the prelude's**
+
+```metall module
+fun twice(x Int) Int {
+    x + x
+}
+
+fun main() void {
+    DebugIntern.print_int(twice(21))
+}
+```
+
+```error
+```
+
+**`main` cannot be generic**
+
+```metall module
+fun main<T>() void {
+}
+```
+
+```error
+test.met:1:10: main function cannot be generic
+    fun main<T>() void {
+             ^
+    }
+```
+
+**The entry point takes no arguments and returns void or !void**
+
+The startup code passes nothing and turns the result into an exit status.
+
+```metall module
+fun main(a Int, b Str) Int { 0 }
+```
+
+```error
+test.met:1:10: main function cannot take arguments
+    fun main(a Int, b Str) Int { 0 }
+             ^^^^^^^^^^^^
+test.met:1:24: main function must return void or !void
+    fun main(a Int, b Str) Int { 0 }
+                           ^^^
+```
+
+**main takes no arguments and returns void or !void even when its return type
+does not exist**
+
+`Nope` does not exist. The parameters are written beside the return type rather
+than inside it, so `a` and `b` are reported all the same. `void` and `!void`
+are the only return types `main` may have, and neither of the two is written as
+a name, so `Nope` is not one of them whatever it was meant to be.
+
+```metall module
+fun main(a Int, b Str) Nope {
+    0
+}
+```
+
+```error
+test.met:1:24: unknown type: Nope
+    fun main(a Int, b Str) Nope {
+                           ^^^^
+        0
+
+test.met:1:10: main function cannot take arguments
+    fun main(a Int, b Str) Nope {
+             ^^^^^^^^^^^^
+        0
+
+test.met:1:24: main function must return void or !void
+    fun main(a Int, b Str) Nope {
+                           ^^^^
+        0
+```
+
+**main may not return a reference, whatever it refers to**
+
+`&Nope` is a reference whatever `Nope` turns out to be, and a reference is
+neither `void` nor `!void`. `Nope` not existing therefore changes nothing about
+the return types `main` is held to. `1` is not a reference either, so all three
+messages are reported, and each names the type the way it was written.
+
+```metall module
+fun main() &Nope {
+    1
+}
+```
+
+```error
+test.met:1:13: unknown type: Nope
+    fun main() &Nope {
+                ^^^^
+        1
+
+test.met:1:12: main function must return void or !void
+    fun main() &Nope {
+               ^^^^^
+        1
+
+test.met:2:5: type mismatch: expected &Nope, got Int
+    fun main() &Nope {
+        1
+        ^
+    }
+```
+
+**A method may not be named like a field of its owner**
+
+A member and a field are both reached as `f.value`, so one name cannot mean
+both. Every enum has a `debug_name`, which makes that name a field too.
+
+```metall module
+struct Foo { value Int }
+
+fun Foo.value(f Foo) Int { f.value }
+
+fun main() void {}
+```
+
+```error
+test.met:3:5: method name conflicts with field: test.Foo.value
+    
+    fun Foo.value(f Foo) Int { f.value }
+        ^^^^^^^^^
+```
+
+**A method needs a receiver type that exists**
+
+```metall
+{
+    fun Foo.bar() void {}
+}
+```
+
+```error
+test.met:2:9: method receiver type not found: Foo
+    {
+        fun Foo.bar() void {}
+            ^^^^^^^
+    }
+```
+
+**A parameter whose type does not exist does not silence the body**
+
+`Nope` does not exist, so `items` has no type. The statements in the body are
+written independently of the header, so the unknown name and the `Str` binding
+holding an `Int` are each reported. `items[0]` is the only line not reported:
+with no type behind the name there is nothing to say about indexing it.
+
+```metall module
+fun tally(items Nope) void {
+    let n = missing_total
+    let label Str = 1
+    let first = items[0]
+}
+```
+
+```error
+test.met:1:17: unknown type: Nope
+    fun tally(items Nope) void {
+                    ^^^^
+        let n = missing_total
+
+test.met:2:13: unknown identifier: missing_total
+    fun tally(items Nope) void {
+        let n = missing_total
+                ^^^^^^^^^^^^^
+        let label Str = 1
+
+test.met:3:21: type mismatch: expected Str, got Int
+        let n = missing_total
+        let label Str = 1
+                        ^
+        let first = items[0]
+```
+
+**An unknown parameter type does not excuse the parameters beside it**
+
+`Nope` does not exist, so `tag` has no type and no mismatch is reported for
+the argument that fills it. The rest of `store` is written independently of
+that typo: `h` is a `Handle` taken by value, `Handle` is `nocopy`, and passing
+it is a copy. `missing_tag` is an expression of its own and is reported for
+the name it does not have.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun store(h Handle, tag Nope) void {}
+
+fun main() void {
+    let h = Handle(1)
+    store(h, missing_tag)
+}
+```
+
+```error
+test.met:3:25: unknown type: Nope
+    
+    fun store(h Handle, tag Nope) void {}
+                            ^^^^
+    
+
+test.met:7:11: cannot copy value of nocopy type test.Handle
+        let h = Handle(1)
+        store(h, missing_tag)
+              ^
+    }
+
+test.met:7:14: unknown identifier: missing_tag
+        let h = Handle(1)
+        store(h, missing_tag)
+                 ^^^^^^^^^^^
+    }
+```
+
+**An unknown parameter type does not change how many parameters a function takes**
+
+How many parameters `tag` takes is written in its parameter list, and a typo
+in one of their types leaves the names and the count where they were. Three
+arguments for two parameters is reported now, not once the typo is fixed.
+
+```metall module
+fun tag(a Nope, b Int) Int { 1 }
+
+fun main() void {
+    _ = tag(1, 2, 3)
+}
+```
+
+```error
+test.met:1:11: unknown type: Nope
+    fun tag(a Nope, b Int) Int { 1 }
+              ^^^^
+    
+
+test.met:4:9: expected at most 2 arguments, got 3
+    fun main() void {
+        _ = tag(1, 2, 3)
+            ^^^^^^^^^^^^
+    }
+```
+
+**Every way of reaching a function reads the same signature**
+
+A declaration means one thing however it is reached. Calling `poke` by name
+and calling it through the binding `f` both read the signature it was written
+with, so both report that an unsafe function needs the `unsafe` keyword.
+`Nope` does not exist, and that is the one part of the signature neither call
+can read.
+
+```metall module
+unsafe fun poke(n Nope) Int { 1 }
+
+fun main() void {
+    _ = poke(1)
+    let f = poke
+    _ = f(1)
+}
+```
+
+```error
+test.met:1:19: unknown type: Nope
+    unsafe fun poke(n Nope) Int { 1 }
+                      ^^^^
+    
+
+test.met:4:9: calling unsafe function requires the unsafe keyword
+    fun main() void {
+        _ = poke(1)
+            ^^^^^^^
+        let f = poke
+
+test.met:6:9: calling unsafe function requires the unsafe keyword
+        let f = poke
+        _ = f(1)
+            ^^^^
+    }
+```
+
+**A parameter default must be a constant expression**
+
+The default is filled in at every call site that omits the argument, so it
+has to mean the same thing at all of them.
+
+```metall
+{
+    fun mk() Int { 3 }
+    fun foo(a Int = mk()) Int { 0 }
+}
+```
+
+```error
+test.met:3:21: default value must be a constant expression
+        fun mk() Int { 3 }
+        fun foo(a Int = mk()) Int { 0 }
+                        ^^^^
+    }
+```
+
+**A parameter default must be constant whatever the parameter's type**
+
+`Nope` does not exist, and fixing that spelling would not make `mk()` any more
+constant. A default is an expression written beside the parameter rather than
+part of its type, so it is checked on its own and both are reported.
+
+```metall
+{
+    fun mk() Int { 3 }
+    fun foo(a Nope = mk()) Int { 0 }
+}
+```
+
+```error
+test.met:3:15: unknown type: Nope
+        fun mk() Int { 3 }
+        fun foo(a Nope = mk()) Int { 0 }
+                  ^^^^
+    }
+
+test.met:3:22: default value must be a constant expression
+        fun mk() Int { 3 }
+        fun foo(a Nope = mk()) Int { 0 }
+                         ^^^^
+    }
+```
+
+**A generic function's type parameter need not appear in its parameters**
+
+```metall
+{
+    fun bar(x Int) void {}
+    fun foo<T>(x Int) void {}
+    foo<Str>(1)
+}
+```
+
+```error
+```
+
+**Fun declaration**
+
+```metall
+fun foo(a Int, b Str) Int { 123 }
+```
+
+```error
+```
+
+**A parameter is in scope in the body**
+
+```metall
+fun foo(a Int) Int { a }
+```
+
+```error
+```
+
+**Fun params are scoped to the fun**
+
+```metall
+{
+    fun foo(a Int) void {}
+    fun bar(a Int) void {}
+}
+```
+
+```error
+```
+
+**Fun call**
+
+```metall
+{
+    fun foo(a Int) Int { 123 }
+    foo(321)
+}
+```
+
+```error
+```
+
+**Call void fun**
+
+```metall
+{
+    fun foo() void { }
+    foo()
+}
+```
+
+```error
+```
+
+**DebugIntern.print_str takes a Str**
+
+```metall
+DebugIntern.print_str("hello")
+```
+
+```error
+```
+
+**DebugIntern.print_int takes an Int**
+
+```metall
+DebugIntern.print_int(123)
+```
+
+```error
+```
+
+**DebugIntern.print_bool takes a Bool**
+
+```metall
+DebugIntern.print_bool(true)
+```
+
+```error
+```
+
+**An inner block may bind a name the outer block already binds**
+
+```metall
+{
+    let x = {
+        let x = "hello"
+        123
+    }
+}
+```
+
+```error
+```
+
+**A return hands back a value of the declared type**
+
+```metall
+fun foo() Int { return 1 }
+```
+
+```error
+```
+
+**A void function returns with `return void`**
+
+```metall
+fun foo() void { return void }
+```
+
+```error
+```
+
+**A return is a statement, so a body may be nothing but one**
+
+```metall
+fun foo() Int { return 123 }
+```
+
+```error
+```
+
+**A parameter may have a fun type**
+
+```metall
+fun foo(bar fun(Int) Str) void {}
+```
+
+```error
+```
+
+**Two funs with the same parameters and result have one type**
+
+```metall
+{
+    fun foo(a Int) Str { "x" }
+    fun bar(a Int) Str { "y" }
+    fun apply(f fun(Int) Str, g fun(Int) Str, h fun(fun(Int) Str) Bool) void {}
+}
+```
+
+```error
+```
+
+**A declared function may be passed where a fun type is expected**
+
+```metall
+{
+    fun foo(a Int) Int { a }
+    fun bar(f fun(Int) Int) Int { f(0) }
+    bar(foo)
+}
+```
+
+```error
+```
+
+**Both branches of an if may yield different functions of one fun type**
+
+```metall
+{
+    fun double(a Int) Int { a + a }
+    fun triple(a Int) Int { a + a + a }
+    if true { double } else { triple }
+}
+```
+
+```error
+```
+
+**Nested function can reference outer function and struct**
+
+```metall
+{
+    fun double(x Int) Int { x + x }
+    struct Foo { x Int }
+    _ = fun(a Int) Int { double(a) }
+    fun bar(a Int) Int { Foo(double(a)).x }
+}
+```
+
+```error
+```
+
+**A function may be called above its declaration**
+
+```metall
+{
+    foo()
+    fun foo() void { }
+}
+```
+
+```error
+```
+
+**A function may call itself**
+
+```metall
+{
+    fun foo(a Int) Int { foo(a) }
+    foo(1)
+}
+```
+
+```error
+```
+
+**Two functions may call each other**
+
+```metall
+{
+    fun foo(a Int) Int { bar(a) }
+    fun bar(a Int) Int { foo(a) }
+    foo(10)
+}
+```
+
+```error
+```
+
+**A block may yield a local fun that calls itself**
+
+The block's value is the declared function, read by its name like any other
+binding, and inside the body that name still means the function, so the
+recursive call resolves.
+
+```metall
+{
+    let g = {
+        fun f(n Int) Int {
+            if n <= 1 { 1 } else { n * f(n - 1) }
+        }
+        f
+    }
+    _ = g(4)
+}
+```
+
+```error
+```
+
+**A parameter with a default may be left out**
+
+```metall
+{
+    fun foo(a Int, b Int = 3) Int { a + b }
+    foo(1)
+}
+```
+
+```error
+```
+
+**A parameter with a default may be given anyway**
+
+```metall
+{
+    fun foo(a Int, b Int = 3) Int { a + b }
+    foo(1, 5)
+}
+```
+
+```error
+```
+
+**A call fills defaults in from the first parameter it leaves out**
+
+```metall
+{
+    fun foo(a Int, b Int = 2, c Int = 3) Int { a + b + c }
+    foo(1, 10)
+}
+```
+
+```error
+```
+
+**A call may leave out every parameter that has a default**
+
+```metall
+{
+    fun foo(a Int = 1, b Int = 2) Int { a + b }
+    foo()
+}
+```
+
+```error
+```
+
+**A method's parameter may have a default**
+
+```metall
+{
+    struct Foo { x Int }
+    fun Foo.add(f Foo, n Int = 1) Int { f.x + n }
+    Foo(10).add()
+}
+```
+
+```error
+```
+
+**A call that spells its type argument may still leave a default out**
+
+```metall
+{
+    shape Fmt {
+        fun Fmt.fmt(f Fmt) Str
+    }
+    struct Foo { x Int }
+    fun Foo.fmt(f Foo) Str { "foo" }
+    fun show<T Fmt>(t T, prefix Str = "") Str { t.fmt() }
+
+    show<Foo>(Foo(1))
+}
+```
+
+```error
+```
+
+**An extern function is called with the unsafe keyword**
+
+```metall module
+extern fun foo() Int
+fun main() void { _ = unsafe foo() }
+```
+
+```error
+```
+
+**a void function's body may not produce a value**
+
+```metall module
+fun get() Int { 42 }
+
+fun main() void {
+    get()
+}
+```
+
+```error
+test.met:4:5: type mismatch: expected void, got Int
+    fun main() void {
+        get()
+        ^^^^^
+    }
+```
+
+**a default parameter may not be a reference**
+
+```metall
+{ fun foo(a &mut Int = 3) void {} }
+```
+
+```error
+test.met:1:24: default parameters cannot be references
+    { fun foo(a &mut Int = 3) void {} }
+                           ^
+```
+
+**Nested function cannot reference outer variable**
+
+```metall
+{
+    let x = 1
+    _ = fun(a Int) Int { x + a }
+    fun bar(a Int) Int { x + a }
+}
+```
+
+```error
+test.met:4:26: unknown identifier: x
+        _ = fun(a Int) Int { x + a }
+        fun bar(a Int) Int { x + a }
+                             ^
+    }
+
+test.met:3:26: cannot reference "x" from outer scope
+        let x = 1
+        _ = fun(a Int) Int { x + a }
+                             ^
+        fun bar(a Int) Int { x + a }
+```
+
+**Nested function cannot reference outer function parameter**
+
+```metall
+fun foo(a Int) fun(Int) Int {
+    _ = fun(b Int) Int { a + b }
+    fun bar(b Int) Int { a + b }
+}
+```
+
+```error
+test.met:3:26: cannot reference "a" from outer scope
+        _ = fun(b Int) Int { a + b }
+        fun bar(b Int) Int { a + b }
+                             ^
+    }
+
+test.met:2:26: cannot reference "a" from outer scope
+    fun foo(a Int) fun(Int) Int {
+        _ = fun(b Int) Int { a + b }
+                             ^
+        fun bar(b Int) Int { a + b }
+
+test.met:3:5: type mismatch: expected fun(Int) Int, got void
+        _ = fun(b Int) Int { a + b }
+        fun bar(b Int) Int { a + b }
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    }
+```
+
+**Nested function cannot reference outer allocator**
+
+```metall
+{
+    let @a = Arena()
+    _ = fun() void { @a }
+    fun bar() void { @a }
+}
+```
+
+```error
+test.met:4:22: unknown identifier: @a
+        _ = fun() void { @a }
+        fun bar() void { @a }
+                         ^^
+    }
+
+test.met:3:22: cannot reference "@a" from outer scope
+        let @a = Arena()
+        _ = fun() void { @a }
+                         ^^
+        fun bar() void { @a }
+```
+
+**A function literal takes its parameter type from the parameter it fills**
+
+```metall
+{
+    fun apply(f fun(Int) Int) Int { f(1) }
+    _ = apply(fun(a) { a })
+}
+```
+
+```error
+```
+
+**A function literal takes its return type from the parameter it fills**
+
+```metall
+{
+    fun apply(f fun(Int) Int) Int { f(1) }
+    _ = apply(fun(a Int) { a })
+}
+```
+
+```error
+```
+
+**A function literal takes its types from the let's annotation**
+
+```metall
+{
+    let f fun(Int) Int = fun(a) { a }
+    _ = f
+}
+```
+
+```error
+```
+
+**A function literal may leave every parameter type unwritten**
+
+```metall
+{
+    fun apply(f fun(Int, Str) Bool) Bool { f(1, "hi") }
+    _ = apply(fun(a, b) { true })
+}
+```
+
+```error
+```
+
+**A function literal may write some parameter types and leave others**
+
+```metall
+{
+    fun apply(f fun(Int, Str) Bool) Bool { f(1, "hi") }
+    _ = apply(fun(a, b Str) { true })
+}
+```
+
+```error
+```
+
+**A function literal with nothing to take its parameter type from does not compile**
+
+Nothing here says what `a` is and nothing says what the literal gives back.
+Both have to be written, so both are reported, and the case below shows that
+the second message stands on its own.
+
+```metall
+{
+    _ = fun(a) { a }
+}
+```
+
+```error
+test.met:2:13: cannot infer type of parameter 'a'
+    {
+        _ = fun(a) { a }
+                ^
+    }
+
+test.met:2:9: cannot infer return type of function literal
+    {
+        _ = fun(a) { a }
+            ^^^^^^^^^^^^
+    }
+```
+
+**A function literal with nothing to take its return type from does not compile**
+
+```metall
+{
+    _ = fun(a Int) { a }
+}
+```
+
+```error
+test.met:2:9: cannot infer return type of function literal
+    {
+        _ = fun(a Int) { a }
+            ^^^^^^^^^^^^^^^^
+    }
+```
+
+**A function literal needs no parameter type where the expected one does not exist**
+
+A function literal takes the types it leaves out from the fun type it is
+passed to. `fun(Nope) Int` never became a type, so neither literal is reported
+for leaving `a` unwritten: there is no parameter type to write. Each body is
+written independently of the typo, so `missing_one` and `missing_two` are both
+reported.
+
+```metall
+{
+    fun apply(f fun(Nope) Int) Int { f(1) }
+    _ = apply(fun(a) { missing_one })
+    _ = apply(fun(a Int) Int { missing_two })
+}
+```
+
+```error
+test.met:2:21: unknown type: Nope
+    {
+        fun apply(f fun(Nope) Int) Int { f(1) }
+                        ^^^^
+        _ = apply(fun(a) { missing_one })
+
+test.met:3:24: unknown identifier: missing_one
+        fun apply(f fun(Nope) Int) Int { f(1) }
+        _ = apply(fun(a) { missing_one })
+                           ^^^^^^^^^^^
+        _ = apply(fun(a Int) Int { missing_two })
+
+test.met:4:32: unknown identifier: missing_two
+        _ = apply(fun(a) { missing_one })
+        _ = apply(fun(a Int) Int { missing_two })
+                                   ^^^^^^^^^^^
+    }
+```
+
+**A function literal reports its own body when the argument beside it names nothing**
+
+`apply` takes `T` from its arguments, and `missing_one` does not exist, so
+nothing fills in the literal's parameter type and `x` is not reported for
+being unwritten. The literal is an argument of its own, and its body still
+reports the name it cannot find.
+
+```metall
+{
+    fun apply<T>(v T, f fun(T) T) T { f(v) }
+    _ = apply(missing_one, fun(x) {
+        let a = missing_two
+        x
+    })
+}
+```
+
+```error
+test.met:3:15: unknown identifier: missing_one
+        fun apply<T>(v T, f fun(T) T) T { f(v) }
+        _ = apply(missing_one, fun(x) {
+                  ^^^^^^^^^^^
+            let a = missing_two
+
+test.met:4:17: unknown identifier: missing_two
+        _ = apply(missing_one, fun(x) {
+            let a = missing_two
+                    ^^^^^^^^^^^
+            x
+```
+
+**A let annotation naming an unknown type fills a literal in with nothing**
+
+A `let` annotation supplies a literal's unwritten types exactly as a parameter
+does. `fun(Nope) Int` never became a type, so `b` stays unwritten and only the
+typo is reported.
+
+```metall
+{
+    let g fun(Nope) Int = fun(b) { b }
+    _ = g
+}
+```
+
+```error
+test.met:2:15: unknown type: Nope
+    {
+        let g fun(Nope) Int = fun(b) { b }
+                  ^^^^
+        _ = g
+```
+
+**A closure literal takes its parameter types the same way**
+
+```metall
+{
+    fun apply(f fun(Int) Int) Int { f(1) }
+    let n = 10
+    _ = apply(fun[n](a) { n + a })
+}
+```
+
+```error
+```
+
+**A type argument fixed by one argument fills in a function literal beside it**
+
+```metall
+{
+    fun filter<T>(items []T, predicate fun(T) Bool) Bool { predicate(items[0]) }
+    _ = filter(['a', 'b'][..], fun(a) { a == 'a' })
+}
+```
+
+```error
+```
+
+**A function literal's own result fixes the type argument it returns**
+
+```metall
+{
+    fun transform<A, B>(x A, f fun(A) B) B { f(x) }
+    _ = transform(42, fun(a) { a + 1 })
+}
+```
+
+```error
+```
+
+**Two type arguments may be fixed by two different arguments**
+
+```metall
+{
+    fun fold<T, R>(items []T, init R, f fun(R, T) R) R { f(init, items[0]) }
+    _ = fold(['a', 'b'][..], U32(0), fun(acc, elem) { acc + elem.to_u32() })
+}
+```
+
+```error
+```
+
+**A function literal takes its types from the field it is written for**
+
+```metall
+struct Wrapper {
+    f fun(Int) Int
+}
+fun foo() void {
+    let w = Wrapper { f: fun(a) { a } }
+    _ = w
+}
+```
+
+```error
+```
+
+**A default must have its parameter's type**
+
+```metall
+{ fun foo(a Int = "hello") Int { 0 } }
+```
+
+```error
+test.met:1:19: type mismatch: expected Int, got Str
+    { fun foo(a Int = "hello") Int { 0 } }
+                      ^^^^^^^
+```
+
+**Later defaults do not excuse the parameters before them**
+
+```metall
+{
+    fun foo(a Int, b Int, c Int = 3) Int { 0 }
+    foo()
+}
+```
+
+```error
+test.met:3:5: missing argument: a
+        fun foo(a Int, b Int, c Int = 3) Int { 0 }
+        foo()
+        ^^^^^
+    }
+```
+
+**Two funs of one name in one scope do not compile**
+
+```metall
+{
+    fun foo() void {}
+    fun foo() void {}
+}
+```
+
+```error
+test.met:3:9: symbol already defined: foo
+        fun foo() void {}
+        fun foo() void {}
+            ^^^
+    }
+```
+
+**Two methods of one name on one generic struct do not compile**
+
+```metall module
+struct Foo<T> { one T }
+fun Foo.bar(f &Foo) T { f.one }
+fun Foo.bar(f &Foo) T { f.one }
+fun main() void { let f = Foo<Int>(42) let r = &f _ = r.bar() }
+```
+
+```error
+test.met:3:5: symbol already defined: test.Foo.bar
+    fun Foo.bar(f &Foo) T { f.one }
+    fun Foo.bar(f &Foo) T { f.one }
+        ^^^^^^^
+    fun main() void { let f = Foo<Int>(42) let r = &f _ = r.bar() }
+```
+
+**A return's value must have the declared return type**
+
+```metall
+fun foo() Str { return 123 }
+```
+
+```error
+test.met:1:24: type mismatch: expected Str, got Int
+    fun foo() Str { return 123 }
+                           ^^^
+```
+
+**A call may not pass more arguments than the function declares**
+
+```metall
+{
+    fun foo(a Int) Int { 123 }
+    foo(1, 2, "hello")
+}
+```
+
+```error
+test.met:3:5: expected at most 1 arguments, got 3
+        fun foo(a Int) Int { 123 }
+        foo(1, 2, "hello")
+        ^^^^^^^^^^^^^^^^^^
+    }
+```
+
+**Only a function may be called**
+
+```metall
+{ 123() }
+```
+
+```error
+test.met:1:3: cannot call Int
+    { 123() }
+      ^^^
+```
+
+**Main cannot return !Int**
+
+```metall module
+fun main() !Int { 123 }
+```
+
+```error
+test.met:1:12: main function must return void or !void
+    fun main() !Int { 123 }
+               ^^^^
+```
+
+**An error inside a body leaves the function's signature intact**
+
+`s.nope` is a mistake inside `foo`. The signature is written beside the body
+rather than derived from it, so `foo("hello")` is checked against
+`fun(Str) Int` and reports nothing.
+
+```metall
+{
+    fun foo(s Str) Int { s.nope }
+    foo("hello")
+}
+```
+
+```error
+test.met:2:26: unknown field or member: nope on Str
+    {
+        fun foo(s Str) Int { s.nope }
+                             ^^^^^^
+        foo("hello")
+```
+
+## Closures
+
+A closure literal names what it captures. Nothing else from the enclosing
+function is in scope in its body, so the capture list is the whole interface
+between the two.
+
+**Closure captures variable by value**
+
+```metall
+{
+    let x = 1
+    _ = fun[x]() Int { x }
+}
+```
+
+```error
+```
+
+**Closure captures variable by reference**
+
+```metall
+{
+    let x = 1
+    _ = fun[&x]() &Int { x }
+}
+```
+
+```error
+```
+
+**Closure captures variable by mutable reference**
+
+```metall
+{
+    mut x = 1
+    _ = fun[&mut x]() &mut Int { x }
+}
+```
+
+```error
+```
+
+**Closure without captures is still allowed**
+
+```metall
+{ _ = fun[](x Int) Int { x } }
+```
+
+```error
+```
+
+**A captured name is usable in the body like any other**
+
+```metall
+{
+    let n = 1
+    _ = fun[n](x Int) Int { n + x }
+}
+```
+
+```error
+```
+
+**Closure cannot capture mutable ref to immutable binding**
+
+```metall
+{
+    let x = 1
+    _ = fun[&mut x]() void { }
+}
+```
+
+```error
+test.met:3:13: cannot take mutable reference to immutable value
+        let x = 1
+        _ = fun[&mut x]() void { }
+                ^^^^^^
+    }
+```
+
+**A capture must name something in scope**
+
+The capture list is where the name has to exist, so that is where the missing
+name is reported. Inside the body `y` means the capture, and reading it adds
+nothing the capture list did not already report.
+
+```metall
+{ _ = fun[y]() Int { y } }
+```
+
+```error
+test.met:1:10: capture: symbol not defined: y
+    { _ = fun[y]() Int { y } }
+             ^^
+```
+
+**Closure captures allocator by value**
+
+```metall
+fun foo() void {
+    let @a = Arena()
+    _ = fun[@a]() []Int { @a.slice<Int>(1, 0) }
+}
+```
+
+```error
+```
+
+**Closure cannot capture allocator by reference**
+
+```metall
+fun foo() void {
+    let @a = Arena()
+    _ = fun[&@a]() void { }
+}
+```
+
+```error
+test.met:3:13: allocator captures must be by value, not by reference
+        let @a = Arena()
+        _ = fun[&@a]() void { }
+                ^^^
+    }
+```
+
+**@a.closure takes a closure literal, not a function value**
+
+```metall
+fun make(@a Arena) fun() Int {
+    let n = 42
+    let f = fun[n]() Int { n }
+    @a.closure(f)
+}
+```
+
+```error
+test.met:4:5: Arena.closure() requires a closure literal, e.g. fun[c]() Int { c.* }
+        let f = fun[n]() Int { n }
+        @a.closure(f)
+        ^^^^^^^^^^^^^
+    }
+```
+
+**A function literal naming an unknown parameter type still takes one parameter**
+
+The literal writes its own signature, so how many parameters it takes is
+settled whatever `Nope` turned out to be. `f(1, 2)` is counted against that
+one parameter exactly as it would be against a declaration's.
+
+```metall
+{
+    let f = fun(x Nope) Int { 1 }
+    _ = f(1, 2)
+}
+```
+
+```error
+test.met:2:19: unknown type: Nope
+    {
+        let f = fun(x Nope) Int { 1 }
+                      ^^^^
+        _ = f(1, 2)
+
+test.met:3:9: expected 1 arguments, got 2
+        let f = fun(x Nope) Int { 1 }
+        _ = f(1, 2)
+            ^^^^^^^
+    }
+```
+
+**A fun type naming an unknown type still takes the parameters it lists**
+
+`Nope` does not exist, so nothing says what `g` returns. `g` is still written
+as a function of one parameter, so `g(n, n)` passes one argument too many and
+that is reported. A function literal that writes its own signature is read the
+same way.
+
+```metall
+{
+    fun apply(g fun(Int) Nope, n Int) Int { g(n, n) }
+}
+```
+
+```error
+test.met:2:26: unknown type: Nope
+    {
+        fun apply(g fun(Int) Nope, n Int) Int { g(n, n) }
+                             ^^^^
+    }
+
+test.met:2:45: expected 1 arguments, got 2
+    {
+        fun apply(g fun(Int) Nope, n Int) Int { g(n, n) }
+                                                ^^^^^^^
+    }
+```
+
+## Generic declarations
+
+**Two type parameters of one declaration may not share a name**
+
+```metall
+{
+    fun foo<T, T>(x T) T { x }
+}
+```
+
+```error
+test.met:2:16: duplicate type parameter: T
+    {
+        fun foo<T, T>(x T) T { x }
+                   ^
+    }
+```
+
+**A method type parameter may not shadow one of its owner's**
+
+The owner's parameter is what ties the receiver to the instance, so a method
+that shadows it can never see the receiver's own argument.
+
+```metall module
+shape ToStr { fun ToStr.to_str(x ToStr) Str }
+
+struct Value<T ToStr> { value T }
+
+fun Value.to_str<T>(v Value<T>) Str { "x" }
+
+fun main() void {}
+```
+
+```error
+test.met:5:18: type parameter T shadows owner type parameter
+    
+    fun Value.to_str<T>(v Value<T>) Str { "x" }
+                     ^
+    
+
+test.met:5:23: type parameter T without a constraint does not satisfy shape test.ToStr
+    
+    fun Value.to_str<T>(v Value<T>) Str { "x" }
+                          ^^^^^^^^
+```
+
+**A generic struct is constructed with a type argument**
+
+```metall
+{
+    struct Foo<T> { value T }
+    let x = Foo<Int>(42)
+    x.value
+}
+```
+
+```error
+```
+
+**A type argument may itself be a generic type**
+
+```metall
+{
+    struct Pair<A, B> { first A second B }
+    struct Box<T> { value T }
+
+    let x = Pair<Box<Int>, Str>(Box<Int>(42), "hello")
+    x.first.value
+}
+```
+
+```error
+```
+
+**Foo<Int> and Foo<Str> are different types**
+
+```metall
+{
+    struct Foo<T> { value T }
+
+    let a = Foo<Int>(1)
+    let b = Foo<Int>(2)
+    let c = Foo<Str>("x")
+}
+```
+
+```error
+```
+
+**A generic struct may hold a reference to itself**
+
+```metall
+{
+    struct Node<T> { value T next &Node<T> }
+    fun foo(n &Node<Int>) Int { n.next.value }
+}
+```
+
+```error
+```
+
+**An inner block may declare a generic struct of the same name**
+
+```metall
+{
+    struct Foo<T> { one T }
+
+    let a = Foo<Int>(1)
+    _ = {
+        struct Foo<T> { one T two T }
+        let b = Foo<Int>(2, 3)
+        b.two
+    }
+    a.one
+}
+```
+
+```error
+```
+
+**A generic struct's field may be another generic struct at the same argument**
+
+```metall
+{
+    struct Foo<T> { value T }
+    struct Bar<T> { inner Foo<T> }
+
+    let x = Bar<Int>(Foo<Int>(42))
+    x.inner.value
+}
+```
+
+```error
+```
+
+**A generic function is called with a type argument**
+
+```metall
+{
+    struct Box<T> { value T }
+    fun id<T>(x T) T { x }
+
+    _ = id<Int>(42)
+    _ = id<Str>("hello")
+    let b = id<Box<Int>>(Box<Int>(99))
+    b.value
+}
+```
+
+```error
+```
+
+**A generic function may declare two type parameters**
+
+```metall
+{
+    fun first<A, B>(a A, b B) A { a }
+    first<Int, Str>(1, "x")
+}
+```
+
+```error
+```
+
+**One generic function may be called twice at the same type**
+
+```metall
+{
+    fun id<T>(x T) T { x }
+    _ = id<Int>(1)
+    id<Int>(2)
+}
+```
+
+```error
+```
+
+**A method on a generic struct may use the struct's type parameter**
+
+```metall
+{
+    struct Foo<T> { one T }
+    fun Foo.bar(f Foo, a T, b Bool) T { if b { return f.one } a }
+
+    let x = Foo<Int>(42)
+    x.bar(123, true)
+}
+```
+
+```error
+```
+
+**A method may declare a type parameter its struct does not**
+
+```metall
+{
+    struct Foo { value Int }
+    fun Foo.get<T>(f Foo, x T) T { x }
+
+    let f = Foo(42)
+    f.get<Str>("hello")
+}
+```
+
+```error
+```
+
+**A method on a generic struct may declare a type parameter of its own**
+
+```metall
+{
+    struct Foo<T> { one T }
+    fun Foo.bar<U>(f Foo, a U) U { a }
+
+    let x = Foo<Int>(42)
+    x.bar<Str>("hello")
+}
+```
+
+```error
+```
+
+**A generic function may pass its type parameter on**
+
+```metall
+{
+    fun id<T>(x T) T { x }
+    fun wrap<T>(x T) T { id<T>(x) }
+    wrap<Int>(42)
+}
+```
+
+```error
+```
+
+**An inner block may declare a generic function of the same name**
+
+```metall
+{
+    fun foo<T>(x T) T { x }
+
+    let a = foo<Int>(1)
+    {
+        fun foo<T>(x T) Int { 99 }
+        let b = foo<Str>("hi")
+        b
+    }
+}
+```
+
+```error
+```
+
+**A generic function may construct a struct at its type parameter**
+
+```metall
+{
+    struct Box<T> { value T }
+    fun box<T>(x T) Box<T> { Box<T>(x) }
+
+    let b = box<Int>(42)
+    b.value
+}
+```
+
+```error
+```
+
+**A type parameter may be taken by reference**
+
+```metall
+{
+    fun deref<T>(x &T) T { x.* }
+    let x = 42
+    deref<Int>(&x)
+}
+```
+
+```error
+```
+
+**A generic function at a type argument may be bound to a name**
+
+```metall
+{
+    fun id<T>(x T) T { x }
+    let f = id<Int>
+    f(42)
+}
+```
+
+```error
+```
+
+**A generic method at a type argument may be bound to a name**
+
+```metall
+{
+    struct Foo { value Int }
+    fun Foo.get<T>(f Foo, x T) T { x }
+
+    let g = Foo.get<Str>
+    _ = g(Foo(1), "hello")
+    let h = Foo.get<Int>
+    h(Foo(1), 42)
+}
+```
+
+```error
+```
+
+**A type parameter may be taken by `&mut` and written through**
+
+```metall
+{
+    fun set<T>(x &mut T, v T) void { x.* = v }
+    mut x = 1
+    set<Int>(&mut x, 42)
+}
+```
+
+```error
+```
+
+**A method on a generic struct may be called through a reference**
+
+```metall
+{
+    struct Box<V> { value V }
+    fun Box.get(b &Box) V { b.value }
+    fun wrap<V>(b &Box<V>) V { b.get() }
+
+    let b = Box<Int>(42)
+    wrap<Int>(&b)
+}
+```
+
+```error
+```
+
+**A generic struct may hold a slice of its type parameter**
+
+```metall
+{
+    struct Bag<V> { items []V }
+    fun Bag.len(b &Bag) Int { b.items.len }
+    fun count<V>(b &Bag<V>) Int { b.len() }
+
+    let @a = Arena()
+    let items = @a.slice<Str>(2, "")
+    let b = Bag<Str>(items)
+    count<Str>(&b)
+}
+```
+
+```error
+```
+
+**A type parameter may appear inside a fun-typed parameter**
+
+```metall
+{
+    fun apply<T>(x T, f fun(T) Int) Int { f(x) }
+    fun to_len(s Str) Int { s.data.len }
+    apply<Str>("hi", to_len)
+}
+```
+
+```error
+```
+
+**A type parameter with a default may be left out at a construction**
+
+```metall
+{
+    struct Box<T = Int> { value T }
+
+    let x = Box(42)
+    let y = Box<Str>("hello")
+    x.value
+}
+```
+
+```error
+```
+
+**A construction takes its type arguments from the field values**
+
+```metall
+{
+    struct Pair<A, B> { a A b B }
+    let x = Pair("hello", 42)
+    x.a
+}
+```
+
+```error
+```
+
+**A call takes its type argument from the argument**
+
+```metall
+{
+    fun id<T>(x T) T { x }
+    id(42)
+}
+```
+
+```error
+```
+
+**A literal takes its parameter's type even when another argument fixes T**
+
+```metall
+{
+    fun foo<T>(x T, n U8) T { x }
+    foo("hi", 42)
+}
+```
+
+```error
+```
+
+**A type argument may be read out of an argument's own type arguments**
+
+```metall
+{
+    struct Box<T> { value T }
+    fun unbox<T>(b Box<T>) T { b.value }
+    unbox(Box(42))
+}
+```
+
+```error
+```
+
+**A method call takes its type argument from the argument**
+
+```metall
+{
+    struct Foo { name Str }
+    fun Foo.greet<T>(f Foo, x T) T { x }
+
+    let f = Foo("hi")
+    f.greet(42)
+}
+```
+
+```error
+```
+
+**An assignment's target fixes the construction's type argument**
+
+```metall
+{
+    union Foo<T> = Str | T
+    mut x = Foo(true)
+    x = Foo("test")
+}
+```
+
+```error
+```
+
+**The declared return type fixes the construction's type argument**
+
+```metall
+{
+    union MyResult<T> = T | Str
+    fun foo() MyResult<Int> { MyResult(42) }
+    foo()
+}
+```
+
+```error
+```
+
+**The return type reaches constructions in both branches of an if**
+
+```metall
+{
+    union MyResult<T> = T | Str
+    fun foo(x Bool) MyResult<Int> {
+        if x { MyResult(42) }
+        else { MyResult("err") }
+    }
+
+    foo(true)
+}
+```
+
+```error
+```
+
+**The return type reaches constructions in every match arm**
+
+```metall
+{
+    union MyResult<T> = T | Str
+    fun foo(x MyResult<Int>) MyResult<Int> {
+        match x {
+            case Int i: MyResult(i)
+            case Str s: MyResult(s)
+        }
+    }
+
+    foo(MyResult<Int>(1))
+}
+```
+
+```error
+```
+
+**A generic that nests itself at a bigger type argument has no end**
+
+```metall module
+struct Box<T> { v T }
+
+struct Nest<T> {
+    depth Int
+    child ?&Nest<Box<T>>
+}
+
+fun main() void {
+    let n = Nest<Int>(0, None())
+}
+```
+
+```error
+test.met:3:1: generic type test.Nest nests deeper than 64 levels; likely unbounded recursion
+    
+    struct Nest<T> {
+    ^
+        depth Int
+        child ?&Nest<Box<T>>
+    }
+    ^
+    
+```
+
+**A bare `Box` in a method means whichever `Box` the receiver is**
+
+```metall
+{
+    struct Box<T> { value T }
+    fun Box.get(b Box) T { b.value }
+    fun Box.keep(b Box) Box { b }
+
+    let x Int = Box<Int>(42).get()
+    let y Str = Box<Str>("hi").get()
+    let z Int = Box<Int>(7).keep().value
+}
+```
+
+```error
+```
+
+**A bare owner param stands beside a written-out one of the same type**
+
+In `pick_int` the bare `Box` is whichever `Box` the receiver is, while
+`Box<Int>` is a `Box` of `Int` regardless. The call has a `Box<Str>`
+receiver, so the two stay apart.
+
+```metall
+{
+    struct Box<T> { value T }
+    fun Box.pick_int(b Box, other Box<Int>) Int { other.value }
+    let x Int = Box<Str>("ignored").pick_int(Box<Int>(7))
+}
+```
+
+```error
+```
+
+**A method may not use a type parameter nothing declares**
+
+```metall
+{
+    struct Box<T> { value T }
+    fun Box.replace(b Box, value U) Box { Box(value) }
+}
+```
+
+```error
+test.met:3:34: unknown type: U
+        struct Box<T> { value T }
+        fun Box.replace(b Box, value U) Box { Box(value) }
+                                     ^
+    }
+```
+
+**A method may return its owner at a different type argument**
+
+```metall
+{
+    struct Box<T> { value T }
+    fun Box.replace<U>(b Box, value U) Box<U> { Box(value) }
+    let x Str = Box<Int>(42).replace("hi").value
+}
+```
+
+```error
+```
+
+**A method's own type parameter comes after the owner's**
+
+```metall
+{
+    struct Pair<A, B> { first A second B }
+    fun Pair.with_first<C>(p Pair, value C) Pair<C, B> { Pair(value, p.second) }
+    let x Str = Pair<Int, Str>(1, "tail").with_first("head").first
+}
+```
+
+```error
+```
+
+**A method with no receiver may still use the owner's type parameter**
+
+```metall
+{
+    struct Box<T> { value T }
+    fun Box.echo(value T) T { value }
+    let x Int = Box.echo(42)
+}
+```
+
+```error
+```
+
+**A type argument on a receiver-less method fills the owner's type parameter**
+
+`echo` declares no type parameter of its own, so the argument on the call
+binds the one `Box` declares. Written without the brackets, `Box.echo(42)`
+would take `T` from the value instead.
+
+```metall
+{
+    struct Box<T> { value T }
+    fun Box.echo(value T) T { value }
+
+    let x Int = Box.echo<Int>(42)
+    let y Str = Box.echo<Str>("echo")
+}
+```
+
+```error
+```
+
+**A local may shadow a parameter whose type is a type parameter**
+
+```metall
+{ 
+    fun foo<T>(it T) T {
+        mut it = it
+        it 
+    }
+
+    foo(42)
+}
+```
+
+```error
+```
+
+**A type parameter no field mentions cannot be inferred from a construction**
+
+```metall module
+struct Box<T> {
+    value Int
+}
+
+fun main() void {
+    let _ = Box(42)
+}
+```
+
+```error
+test.met:6:13: cannot infer type argument T for Box
+    fun main() void {
+        let _ = Box(42)
+                ^^^
+    }
+```
+
+**An unknown field type leaves no type argument to infer**
+
+An argument reaches `T` through the field that names it. `value` has no type
+here, so `Box(42)` is not reported for leaving `T` unspelled. `Nope` is the
+one thing to fix.
+
+```metall module
+struct Box<T> {
+    value Nope
+}
+
+fun main() void {
+    let _ = Box(42)
+}
+```
+
+```error
+test.met:2:11: unknown type: Nope
+    struct Box<T> {
+        value Nope
+              ^^^^
+    }
+```
+
+**A call and a construction are still read when a type argument does not exist**
+
+`Nope` does not exist, so neither `id` nor `Box` gets the type argument written
+for it. Each argument is still an expression of its own, so `missing_name` and
+`other_missing` are reported for the names they do not have. How many fields a
+struct has, and what they are called, is settled where the struct is declared
+and not by what stands between its brackets, so `Box<Nope>(1, 2)` is one
+argument too many and `Pair<Nope>(1)` is still short of `w`.
+
+```metall module
+fun id<T>(x T) T {
+    x
+}
+
+struct Box<T> {
+    v T
+}
+
+struct Pair<T> {
+    v T
+    w Int
+}
+
+fun main() void {
+    let a = id<Nope>(missing_name)
+    let b = Box<Nope>(other_missing)
+    let c = Box<Nope>(1, 2)
+    let d = Pair<Nope>(1)
+}
+```
+
+```error
+test.met:15:16: unknown type: Nope
+    fun main() void {
+        let a = id<Nope>(missing_name)
+                   ^^^^
+        let b = Box<Nope>(other_missing)
+
+test.met:15:22: unknown identifier: missing_name
+    fun main() void {
+        let a = id<Nope>(missing_name)
+                         ^^^^^^^^^^^^
+        let b = Box<Nope>(other_missing)
+
+test.met:16:17: unknown type: Nope
+        let a = id<Nope>(missing_name)
+        let b = Box<Nope>(other_missing)
+                    ^^^^
+        let c = Box<Nope>(1, 2)
+
+test.met:16:23: unknown identifier: other_missing
+        let a = id<Nope>(missing_name)
+        let b = Box<Nope>(other_missing)
+                          ^^^^^^^^^^^^^
+        let c = Box<Nope>(1, 2)
+
+test.met:17:17: unknown type: Nope
+        let b = Box<Nope>(other_missing)
+        let c = Box<Nope>(1, 2)
+                    ^^^^
+        let d = Pair<Nope>(1)
+
+test.met:17:13: expected 1 arguments, got 2
+        let b = Box<Nope>(other_missing)
+        let c = Box<Nope>(1, 2)
+                ^^^^^^^^^^^^^^^
+        let d = Pair<Nope>(1)
+
+test.met:18:18: unknown type: Nope
+        let c = Box<Nope>(1, 2)
+        let d = Pair<Nope>(1)
+                     ^^^^
+    }
+
+test.met:18:13: missing argument for field: w
+        let c = Box<Nope>(1, 2)
+        let d = Pair<Nope>(1)
+                ^^^^^^^^^^^^^
+    }
+```
+
+**A call is still short an argument when a parameter's type does not exist**
+
+`broken` takes two parameters whatever `Nope` turned out to be, so a call
+passing one argument is short of `y` and is reported by that name. `Nope` in
+the brackets and `missing_name` after them are both written at the call, and
+both are reported too.
+
+```metall module
+fun broken<T>(x T, y Nope) T {
+    x
+}
+
+fun main() void {
+    let c = broken<Nope>(missing_name)
+}
+```
+
+```error
+test.met:1:22: unknown type: Nope
+    fun broken<T>(x T, y Nope) T {
+                         ^^^^
+        x
+
+test.met:6:13: missing argument: y
+    fun main() void {
+        let c = broken<Nope>(missing_name)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    }
+
+test.met:6:20: unknown type: Nope
+    fun main() void {
+        let c = broken<Nope>(missing_name)
+                       ^^^^
+    }
+
+test.met:6:26: unknown identifier: missing_name
+    fun main() void {
+        let c = broken<Nope>(missing_name)
+                             ^^^^^^^^^^^^
+    }
+```
+
+**A default does not let a type take more arguments than it declares**
+
+```metall
+{
+    struct Box<T = Int> { value T }
+    fun bar(f Box<Int, Str>) void {}
+}
+```
+
+```error
+test.met:3:15: type argument count mismatch: expected 1, got 2
+        struct Box<T = Int> { value T }
+        fun bar(f Box<Int, Str>) void {}
+                  ^^^^^^^^^^^^^
+    }
+```
+
+**A construction is still short a field when a default does not exist**
+
+A default stands where a written type argument would, so leaving `B` out is
+the same as writing it. `Nope` does not exist, and `S` still has the two
+fields it was declared with, so a construction passing one value is short of
+`y`.
+
+```metall
+{
+    struct S<A, B = Nope> {
+        x A
+        y Int
+    }
+    let v = S<Int>(1)
+}
+```
+
+```error
+test.met:2:21: unknown type: Nope
+    {
+        struct S<A, B = Nope> {
+                        ^^^^
+            x A
+
+test.met:6:13: missing argument for field: y
+        }
+        let v = S<Int>(1)
+                ^^^^^^^^^
+    }
+```
+
+**A field's value is still checked when a default does not exist**
+
+No field mentions `P`, so nothing at the construction could ever say what it
+is and the default is all there is. `Nope` does not exist, which says nothing
+about `a` and `b`: both are `Int`, and `"x"` is not one.
+
+```metall
+{
+    struct S<P = Nope> {
+        a Int
+        b Int
+    }
+    let v = S(1, "x")
+}
+```
+
+```error
+test.met:2:18: unknown type: Nope
+    {
+        struct S<P = Nope> {
+                     ^^^^
+            a Int
+
+test.met:6:18: type mismatch: expected Int, got Str
+        }
+        let v = S(1, "x")
+                     ^^^
+    }
+```
+
+**A type parameter without a default must still be given an argument**
+
+```metall
+{
+    struct Pair<A, B = Int> {
+        a A
+        b B
+    }
+    fun bar(f Pair) void {}
+}
+```
+
+```error
+test.met:6:15: type argument count mismatch: expected 2, got 0
+        }
+        fun bar(f Pair) void {}
+                  ^^^^
+    }
+```
+
+**A construction needs an argument for every type parameter**
+
+```metall
+{
+    struct Foo<T, U> {
+        one T
+        two U
+    }
+
+    let x = Foo<Int>(42, 42)
+}
+```
+
+```error
+test.met:7:13: type argument count mismatch: expected 2, got 1
+    
+        let x = Foo<Int>(42, 42)
+                ^^^^^^^^
+    }
+```
+
+**A type that declares no type parameters takes no type arguments**
+
+```metall
+{ fun foo(x Int<Str>) void {} }
+```
+
+```error
+test.met:1:13: Int does not take type arguments
+    { fun foo(x Int<Str>) void {} }
+                ^^^^^^^^
+```
+
+**A type that takes no type arguments is reported even when the argument names nothing**
+
+Whether `Int` takes type arguments is settled by `Int` alone, so a typo
+between the brackets does not hold it up. Both are reported: there is a
+spelling to fix and brackets to delete.
+
+```metall
+{ fun foo(x Int<Nope>) void {} }
+```
+
+```error
+test.met:1:17: unknown type: Nope
+    { fun foo(x Int<Nope>) void {} }
+                    ^^^^
+test.met:1:13: Int does not take type arguments
+    { fun foo(x Int<Nope>) void {} }
+                ^^^^^^^^^
+```
+
+**A reference to a type written with the wrong number of arguments still names what was written**
+
+`Pair` takes one argument and `x` gives two, so `Pair<Int, Int>` names no type
+at all. `x` is still a reference to something, and `1` is not a reference, so
+both messages are reported. The second one spells the element out as
+`Pair<Int, Int>`, which is what stands in the signature, rather than leaving
+the author to work out which type it means.
+
+```metall module
+struct Pair<A> {
+    a A
+    b A
+}
+
+fun f(x &Pair<Int, Int>) void {
+}
+
+fun main() void {
+    f(1)
+}
+```
+
+```error
+test.met:6:10: type argument count mismatch: expected 1, got 2
+    
+    fun f(x &Pair<Int, Int>) void {
+             ^^^^^^^^^^^^^^
+    }
+
+test.met:10:7: type mismatch: expected &Pair<Int, Int>, got Int
+    fun main() void {
+        f(1)
+          ^
+    }
+```
+
+**A generic struct named in a signature must be given its type arguments**
+
+```metall
+{
+    struct Foo<T> { value T }
+    fun bar(f Foo) void {}
+}
+```
+
+```error
+test.met:3:15: type argument count mismatch: expected 1, got 0
+        struct Foo<T> { value T }
+        fun bar(f Foo) void {}
+                  ^^^
+    }
+```
+
+**A call needs an argument for every type parameter the function declares**
+
+```metall
+{
+    fun foo<A, B>(a A, b B) A { a }
+    foo<Int>(1, 2)
+}
+```
+
+```error
+test.met:3:5: type argument count mismatch: expected 2, got 1
+        fun foo<A, B>(a A, b B) A { a }
+        foo<Int>(1, 2)
+        ^^^^^^^^
+    }
+```
+
+**A method that declares no type parameters takes no type arguments**
+
+```metall
+{
+    struct Foo<T> { one T }
+    fun Foo.bar(f Foo) T { f.one }
+
+    let x = Foo<Int>(1)
+    x.bar<Int, Str>()
+}
+```
+
+```error
+test.met:6:5: type argument count mismatch: expected 0, got 2
+        let x = Foo<Int>(1)
+        x.bar<Int, Str>()
+        ^^^^^^^^^^^^^^^
+    }
+```
+
+## Module constants
+
+A module-level constant is initialized before anything runs, so its value must
+be one the program does not have to run to produce.
+
+**A constant may be built from literals, other constants, and addresses of them**
+
+```metall module
+struct Foo { x Int }
+
+let base = 10
+
+let doubled = base * 2
+
+let at_base = &base
+
+let point = Foo(1)
+
+let x = point.x
+
+fun main() void {
+    DebugIntern.print_int(doubled + at_base.* + x)
+}
+```
+
+```error
+```
+
+**A module-level constant may not call a function**
+
+```metall module
+let x = 'a'.to_u32()
+
+fun main() void {}
+```
+
+```error
+test.met:1:9: module-level constant must be a constant expression
+    let x = 'a'.to_u32()
+            ^^^^^^^^^^^^
+```
+
+**A namespaced constant must be declared where its owner is**
+
+Declaring one anywhere else would give the type a member that exists for only
+part of the program.
+
+```metall module
+struct Foo { x Int }
+
+fun f() Int {
+    let Foo.max = 5
+    0
+}
+
+fun main() void {}
+```
+
+```error
+test.met:4:9: a namespaced constant must be declared in the same scope as `Foo`
+    fun f() Int {
+        let Foo.max = 5
+            ^^^^^^^
+        0
+```
+
+**A namespaced constant may not have the name of a field**
+
+```metall module
+struct Foo { max Int }
+
+let Foo.max = 5
+
+fun main() void {}
+```
+
+```error
+test.met:3:5: constant name conflicts with field: test.Foo.max
+    
+    let Foo.max = 5
+        ^^^^^^^
+```
+
+**A module-level constant may hold any primitive value**
+
+```metall module
+let a = 42
+let b = "hello"
+let c = true
+let d = 'x'
+fun main() void {}
+```
+
+```error
+```
+
+**A module-level constant may hold a struct or an array, and bodies may read it**
+
+```metall module
+struct Point { x Int y Int }
+let origin = Point(0, 0)
+let primes = [2, 3, 5]
+fun get_x() Int { origin.x }
+fun first() Int { primes[0] }
+fun main() void {}
+```
+
+```error
+```
+
+**A constant may read one written above it**
+
+```metall module
+let x = 42
+let y = x
+fun main() void {}
+```
+
+```error
+```
+
+**A constant may hold the address of one written above it**
+
+```metall module
+let x = 42
+let y = &x
+fun main() void {}
+```
+
+```error
+```
+
+**A module-level constant may narrow a literal to a sized integer**
+
+```metall module
+let x = U8(32)
+fun main() void {}
+```
+
+```error
+```
+
+**A namespaced constant is readable from another constant and from a body**
+
+```metall module
+struct Foo { x Int }
+let Foo.max = 123
+let near_max = Foo.max - 1
+fun read_max() Int { Foo.max }
+```
+
+```error
+```
+
+**A namespaced constant may not have the name of a method**
+
+```metall module
+struct Foo { x Int }
+fun Foo.max() Int { 1 }
+let Foo.max = 5
+```
+
+```error
+test.met:3:5: symbol already defined: test.Foo.max
+    fun Foo.max() Int { 1 }
+    let Foo.max = 5
+        ^^^^^^^
+```
+
+**One type cannot have two namespaced constants of one name**
+
+```metall module
+struct Foo { x Int }
+let Foo.max = 5
+let Foo.max = 6
+```
+
+```error
+test.met:3:5: symbol already defined: test.Foo.max
+    let Foo.max = 5
+    let Foo.max = 6
+        ^^^^^^^
+```
+
+**A struct declared in a function may have a namespaced constant there**
+
+```metall module
+fun f() Int {
+    struct Foo { x Int }
+    let Foo.max = 5
+    Foo.max
+}
+```
+
+```error
+```
+
+**A union may have namespaced constants, and one may read another**
+
+```metall module
+union Num = Int | Bool
+let Num.zero = 0
+let Num.one = Num.zero + 1
+fun read() Int { Num.zero }
+```
+
+```error
+```
+
+**A constant cannot read one written below it**
+
+Constants are set up in the order they are written, so `y` can only read a
+name bound above it, and `x` is not there yet. Whether a value is constant
+follows from the names it uses, and `x` is bound to nothing here, so `y` is
+not reported as non-constant on top of that.
+
+```metall module
+let y = x
+let x = 42
+fun main() void {}
+```
+
+```error
+test.met:1:9: unknown identifier: x
+    let y = x
+            ^
+    let x = 42
+```
+
+**An unknown name in a module-level constant is the only thing reported**
+
+`1` is a constant, but a sum is constant only if both sides are, and
+`zzz_missing` does not exist. The name is the one thing to fix.
+
+```metall module
+let g = 1 + zzz_missing
+fun main() void {}
+```
+
+```error
+test.met:1:13: unknown identifier: zzz_missing
+    let g = 1 + zzz_missing
+                ^^^^^^^^^^^
+    fun main() void {}
+```
+
+**A call in a module-level constant is reported beside an unknown name**
+
+`mk()` has to run to produce its value, so `g` is not a constant however
+`zzz_missing` turns out. Both are reported.
+
+```metall module
+fun mk() Int { 3 }
+let g = mk() + zzz_missing
+fun main() void {}
+```
+
+```error
+test.met:2:16: unknown identifier: zzz_missing
+    fun mk() Int { 3 }
+    let g = mk() + zzz_missing
+                   ^^^^^^^^^^^
+    fun main() void {}
+
+test.met:2:9: module-level constant must be a constant expression
+    fun mk() Int { 3 }
+    let g = mk() + zzz_missing
+            ^^^^^^^^^^^^^^^^^^
+    fun main() void {}
+```
+
+**A module-level constant whose declared type is unknown still reads its value**
+
+`Nope` does not exist, so nothing types `top`. The value is written on its own
+and is still checked: the `Str` among the `Int`s and the name that does not
+exist are both reported. Whether the whole thing is constant follows from the
+names it uses, and `zzz_missing` is bound to nothing, so `top` is not reported
+as non-constant on top of that.
+
+```metall module
+let top Nope = [1, "two", zzz_missing]
+fun main() void {}
+```
+
+```error
+test.met:1:9: unknown type: Nope
+    let top Nope = [1, "two", zzz_missing]
+            ^^^^
+    fun main() void {}
+
+test.met:1:20: array literal element type mismatch: expected Int, got Str
+    let top Nope = [1, "two", zzz_missing]
+                       ^^^^^
+    fun main() void {}
+
+test.met:1:27: unknown identifier: zzz_missing
+    let top Nope = [1, "two", zzz_missing]
+                              ^^^^^^^^^^^
+    fun main() void {}
+```
+
+**An allocator is still an allocator when the declared type is unknown**
+
+An arena has to be created inside the function that uses it, or nothing shows
+where an allocation came from. That follows from the value `Arena()`, whatever
+the name beside `g` turned out to be.
+
+```metall module
+let g Nope = Arena()
+fun main() void {}
+```
+
+```error
+test.met:1:7: unknown type: Nope
+    let g Nope = Arena()
+          ^^^^
+    fun main() void {}
+
+test.met:1:1: an allocator cannot be a module-level constant: create it inside a function
+    let g Nope = Arena()
+    ^^^^^^^^^^^^^^^^^^^^
+    fun main() void {}
+```
+
+**A module-level constant whose value builds a type that does not exist keeps its name**
+
+`Nope` does not exist, so nothing types `y`. `y` is the name of a module-level
+constant all the same, so reading it in `main` reports nothing further. A value
+built out of a name that does not exist is neither constant nor non-constant,
+so `y` is not reported for that either: the name is the whole mistake.
+
+```metall module
+let y = Nope(1)
+fun main() void {
+    let z = y.one
+}
+```
+
+```error
+test.met:1:9: unknown type: Nope
+    let y = Nope(1)
+            ^^^^
+    fun main() void {
+```
+
+**Every value in a module-level array is checked on its own**
+
+`Nope` and `Other` name nothing and stand in two different elements, so each is
+reported where it is written. Neither says anything about whether `ys` can be
+worked out before the program runs, so nothing about const-ness is reported on
+top of them.
+
+```metall module
+let ys = [Nope(1), Other(2)]
+fun main() void {}
+```
+
+```error
+test.met:1:11: unknown type: Nope
+    let ys = [Nope(1), Other(2)]
+              ^^^^
+    fun main() void {}
+
+test.met:1:20: unknown type: Other
+    let ys = [Nope(1), Other(2)]
+                       ^^^^^
+    fun main() void {}
+```
+
+**A struct that stores itself may be written into an array**
+
+`Node` stores a `Node`, so it has no size, and that is reported where the field
+is written. The array below is still checked, and `0` is not a `Node`.
+
+```metall module
+struct Node {
+    next Node
+}
+
+let xs = [Node(0)]
+
+fun main() void {}
+```
+
+```error
+test.met:2:5: recursive type Node has infinite size; break the cycle with a reference (`&` or `?&`)
+    struct Node {
+        next Node
+        ^^^^^^^^^
+    }
+
+test.met:5:16: type mismatch: expected Node, got Int
+    
+    let xs = [Node(0)]
+                   ^
+    
+```
+
+**Two module-level constants of one name do not compile**
+
+```metall module
+let x = 1
+let x = 2
+fun main() void {}
+```
+
+```error
+test.met:2:5: symbol already defined: x
+    let x = 1
+    let x = 2
+        ^
+    fun main() void {}
+```
+
+**A constant may be built from arithmetic, indexing, subslicing, and enum data**
+
+```metall module
+enum Level(weight Int) U8 = low(1) | high(10)
+struct Point { x Int y Int }
+let base = 42
+let neg = -base
+let sum = base + 8
+let pt = Point(1, 2)
+let arr = [10, 20, 30]
+let idx = arr[1]
+let sl = [1, 2, 3][1..]
+let lvl = Level.high
+let w = Level.low.weight + Level.high.weight
+fun main() void {}
+```
+
+```error
+```
+
+## Nocopy
+
+A nocopy value has exactly one owner, so every use that would duplicate it is
+an error. Movement is not duplication: a value nothing else still owns may be
+handed on freely. A FRESH value (a construction, a call result) has no other
+owner yet. A PLACE (a name, a field read) is owned by whatever it was read
+out of, and reading it out again would leave two owners of one resource.
+
+**A fresh nocopy value may be bound, passed, and stored**
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Wrapper { h Handle }
+
+fun make() Handle { Handle(1) }
+
+fun use_ref(h &Handle) Int { h.id }
+
+fun main() void {
+    let a = Handle(1)
+    let b = make()
+    let w = Wrapper(Handle(2))
+    let arr = [Handle(3), Handle(4)]
+    DebugIntern.print_int(use_ref(&a) + use_ref(&b) + w.h.id + arr[0].id)
+}
+```
+
+```error
+```
+
+**Binding a nocopy name to a second name is a copy**
+
+`h` is a place, owned by the binding it was read out of, so `let h2 = h` would
+leave two owners of one `Handle`. That copy is the whole story: `h2` is still
+a name the rest of the function may use, so reading it below is not reported.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun main() void {
+    let h = Handle(1)
+    let h2 = h
+    DebugIntern.print_int(h2.id)
+}
+```
+
+```error
+test.met:5:14: cannot copy value of nocopy type test.Handle
+        let h = Handle(1)
+        let h2 = h
+                 ^
+        DebugIntern.print_int(h2.id)
+```
+
+**Passing, constructing, and capturing a nocopy place are all copies**
+
+Each line names `h` where a second owner would be made, so each line is
+reported on its own, and `[h, h]` twice. The capture list still binds `h`
+inside the closure, so reading it in the body is not reported again.
+
+A receiver is an argument too: `get` takes its `self` by value and copies,
+`peek` borrows and does not. `id_of` copies whatever it is given, whichever
+type that turns out to be.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Wrapper { h Handle }
+
+fun take(h Handle) Int { h.id }
+
+fun Handle.get(h Handle) Int { h.id }
+
+fun Handle.peek(h &Handle) Int { h.id }
+
+fun id_of<T>(x T) Int { 1 }
+
+fun main() void {
+    let h = Handle(1)
+    DebugIntern.print_int(take(h))
+    let w = Wrapper(h)
+    let arr = [h, h]
+    let f = fun[h]() Int { h.id }
+    DebugIntern.print_int(h.get())
+    DebugIntern.print_int(h.peek())
+    DebugIntern.print_int(id_of(h))
+}
+```
+
+```error
+test.met:15:32: cannot copy value of nocopy type test.Handle
+        let h = Handle(1)
+        DebugIntern.print_int(take(h))
+                                   ^
+        let w = Wrapper(h)
+
+test.met:16:21: cannot copy value of nocopy type test.Handle
+        DebugIntern.print_int(take(h))
+        let w = Wrapper(h)
+                        ^
+        let arr = [h, h]
+
+test.met:17:16: cannot copy value of nocopy type test.Handle
+        let w = Wrapper(h)
+        let arr = [h, h]
+                   ^
+        let f = fun[h]() Int { h.id }
+
+test.met:17:19: cannot copy value of nocopy type test.Handle
+        let w = Wrapper(h)
+        let arr = [h, h]
+                      ^
+        let f = fun[h]() Int { h.id }
+
+test.met:18:16: cannot copy value of nocopy type test.Handle
+        let arr = [h, h]
+        let f = fun[h]() Int { h.id }
+                   ^^
+        DebugIntern.print_int(h.get())
+
+test.met:19:27: cannot copy value of nocopy type test.Handle
+        let f = fun[h]() Int { h.id }
+        DebugIntern.print_int(h.get())
+                              ^
+        DebugIntern.print_int(h.peek())
+
+test.met:21:33: cannot copy value of nocopy type test.Handle
+        DebugIntern.print_int(h.peek())
+        DebugIntern.print_int(id_of(h))
+                                    ^
+    }
+```
+
+**An unknown field or parameter type does not excuse copying a nocopy value**
+
+`Handle` is `nocopy`, so it can never be copied. `Pair(h, h)` copies `h`
+twice and `take(h, h)` copies it twice more, and all four are reported.
+`Nope` does not exist, which is an error about `Pair` and `take` and is
+reported at each mention, but it says nothing about `h`. What a value lands
+in cannot make handing it over stop being a copy.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Pair {
+    a Nope
+    b Nope
+}
+
+fun take(a Nope, b Nope) void {}
+
+fun main() void {
+    let h = Handle(1)
+    let p = Pair(h, h)
+    take(h, h)
+}
+```
+
+```error
+test.met:4:7: unknown type: Nope
+    struct Pair {
+        a Nope
+          ^^^^
+        b Nope
+
+test.met:5:7: unknown type: Nope
+        a Nope
+        b Nope
+          ^^^^
+    }
+
+test.met:8:12: unknown type: Nope
+    
+    fun take(a Nope, b Nope) void {}
+               ^^^^
+    
+
+test.met:8:20: unknown type: Nope
+    
+    fun take(a Nope, b Nope) void {}
+                       ^^^^
+    
+
+test.met:12:18: cannot copy value of nocopy type test.Handle
+        let h = Handle(1)
+        let p = Pair(h, h)
+                     ^
+        take(h, h)
+
+test.met:12:21: cannot copy value of nocopy type test.Handle
+        let h = Handle(1)
+        let p = Pair(h, h)
+                        ^
+        take(h, h)
+
+test.met:13:10: cannot copy value of nocopy type test.Handle
+        let p = Pair(h, h)
+        take(h, h)
+             ^
+    }
+
+test.met:13:13: cannot copy value of nocopy type test.Handle
+        let p = Pair(h, h)
+        take(h, h)
+                ^
+    }
+```
+
+**A struct or union that holds a nocopy value is nocopy too**
+
+`Wrapper` has a `Handle` field and `Resource` has a `Handle` variant, so both
+are nocopy without saying so. `let w2 = w` and `let r2 = r` are two separate
+copies and each is reported. `w2` is still a usable name, so reading it on the
+last line adds nothing.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Wrapper { h Handle }
+
+union Resource = Handle | Int
+
+fun main() void {
+    let w = Wrapper(Handle(1))
+    let w2 = w
+    let r = Resource(1)
+    let r2 = r
+    DebugIntern.print_int(w2.h.id)
+}
+```
+
+```error
+test.met:9:14: cannot copy value of nocopy type test.Wrapper
+        let w = Wrapper(Handle(1))
+        let w2 = w
+                 ^
+        let r = Resource(1)
+
+test.met:11:14: cannot copy value of nocopy type test.Resource
+        let r = Resource(1)
+        let r2 = r
+                 ^
+        DebugIntern.print_int(w2.h.id)
+```
+
+**Returning a nocopy read through a reference is a copy, returning a local is not**
+
+The frame is going away, so handing out a whole local transfers the only
+ownership there was. Reading one out through a reference does not, because
+whatever the reference points at stays alive and keeps owning the value.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun give() Handle { let h = Handle(1) h }
+
+fun dup(r &Handle) Handle { r.* }
+
+fun main() void {
+    DebugIntern.print_int(give().id)
+}
+```
+
+```error
+test.met:5:29: cannot copy value of nocopy type test.Handle
+    
+    fun dup(r &Handle) Handle { r.* }
+                                ^^^
+```
+
+**An array fill would copy its value into every element**
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun main() void {
+    let a = [3 of Handle(1)]
+}
+```
+
+```error
+test.met:4:13: cannot fill an array with nocopy type test.Handle; use unsafe [N uninit T] and set each element
+    fun main() void {
+        let a = [3 of Handle(1)]
+                ^^^^^^^^^^^^^^^^
+    }
+```
+
+**Iterating nocopy elements by value copies them, by reference does not**
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun sum(xs []Handle) Int {
+    mut total = 0
+    for v in xs {
+        total = total + v.id
+    }
+    total
+}
+
+fun main() void {}
+```
+
+```error
+test.met:5:9: cannot copy value of nocopy type test.Handle; iterate by reference with `for &`
+        mut total = 0
+        for v in xs {
+            ^
+            total = total + v.id
+```
+
+**A nocopy binding may be assigned a fresh value**
+
+```metall module
+nocopy struct Handle { id Int }
+fun foo() void {
+    mut h = Handle(1)
+    h = Handle(2)
+    _ = h
+}
+```
+
+```error
+```
+
+**A nocopy binding may not be assigned from another name**
+
+```metall module
+nocopy struct Handle { id Int }
+fun foo() void {
+    let a = Handle(1)
+    mut h = Handle(2)
+    h = a
+    _ = h
+}
+```
+
+```error
+test.met:5:9: cannot copy value of nocopy type test.Handle
+        mut h = Handle(2)
+        h = a
+            ^
+        _ = h
+```
+
+**Wrapping a nocopy name into a union is a copy**
+
+```metall module
+nocopy struct Handle { id Int }
+union Resource = Handle | Int
+fun foo() void {
+    let h = Handle(1)
+    let r = Resource(h)
+    _ = r
+}
+```
+
+```error
+test.met:5:22: cannot copy value of nocopy type test.Handle
+        let h = Handle(1)
+        let r = Resource(h)
+                         ^
+        _ = r
+```
+
+**A nocopy value may be captured by reference**
+
+```metall module
+nocopy struct Handle { id Int }
+fun foo() void {
+    let h = Handle(1)
+    let f = fun[&h]() Int { h.id }
+}
+```
+
+```error
+```
+
+**A nocopy element may be bound by reference in a for-in**
+
+```metall module
+nocopy struct Handle { id Int }
+fun foo(xs []Handle) void {
+    for &v in xs {
+    }
+}
+```
+
+```error
+```
+
+**An if may hand back a nocopy from either a local or a construction**
+
+```metall module
+nocopy struct Handle { id Int }
+fun pick(b Bool) Handle {
+    let h = Handle(1)
+    if b { h } else { Handle(2) }
+}
+```
+
+```error
+```
+
+**A nocopy field read through a reference cannot be returned**
+
+```metall module
+nocopy struct Handle { id Int }
+struct Box { h Handle }
+fun take(b &Box) Handle { b.h }
+```
+
+```error
+test.met:3:27: cannot copy value of nocopy type test.Handle
+    struct Box { h Handle }
+    fun take(b &Box) Handle { b.h }
+                              ^^^
+```
+
+**A returned nocopy may be handed straight to `@a.new`**
+
+```metall module
+nocopy struct Handle { id Int }
+fun make() Handle { Handle(1) }
+fun store(@a Arena) &Handle { @a.new(make()) }
+```
+
+```error
+```
+
+## Construction
+
+**Str cannot be constructed directly**
+
+A `Str`'s bytes have to be valid UTF-8, which handing it a `[]U8` field cannot
+promise, so the prelude builds one through `Str.from_utf8_lossy` instead.
+
+```metall
+{
+    let @a = Arena()
+    let d = @a.slice<U8>(1, 0)
+    Str(d)
+}
+```
+
+```error
+test.met:4:5: Str cannot be constructed directly; use Str.from_utf8_lossy() instead
+        let d = @a.slice<U8>(1, 0)
+        Str(d)
+        ^^^^^^
+    }
+```
+
+**Named arguments do not apply to union construction**
+
+A union picks its variant from the value's type, not from a name, so there
+is no name to give.
+
+```metall
+{
+    union U = Int | Str
+    U(v = 1)
+}
+```
+
+```error
+test.met:3:5: named arguments are only supported when constructing a struct
+        union U = Int | Str
+        U(v = 1)
+        ^^^^^^^^
+    }
+```
+
+**A sized integer value is written `U8(42)`**
+
+```metall
+U8(42)
+```
+
+```error
+```
+
+**An integer literal beside a U8 is a U8**
+
+```metall
+U8(1) + 2
+```
+
+```error
+```
+
+**A rune literal beside a U8 is a U8**
+
+```metall
+U8(32) == ' '
+```
+
+```error
+```
+
+**An integer literal on the left takes the right operand's type**
+
+```metall
+{
+    let byte = U8(32)
+    10 == byte
+}
+```
+
+```error
+```
+
+**A rune literal takes the parameter's type**
+
+```metall
+{
+    fun foo(a U8) U8 { a }
+    foo('a')
+}
+```
+
+```error
+```
+
+**An integer literal takes the parameter's type**
+
+```metall
+{
+    fun foo(a U8) U8 { a }
+    foo(42)
+}
+```
+
+```error
+```
+
+**An integer literal takes the array's element type**
+
+```metall
+[U8(1), 2, 3]
+```
+
+```error
+```
+
+**An integer literal takes the field's type**
+
+```metall
+{
+    struct Foo {
+        one U8
+        two U8
+    }
+
+    let x = Foo(1, 2)
+}
+```
+
+```error
+```
+
+**Named arguments may be given in any order**
+
+```metall
+{
+    fun foo(a Int, b Int) Int { a - b }
+    foo(b = 3, a = 10)
+}
+```
+
+```error
+```
+
+**Named arguments leave the parameters they skip to their defaults**
+
+```metall
+{
+    fun foo(a Int, b Int = 2, c Int = 3) Int { a + b + c }
+    foo(a = 1, c = 9)
+}
+```
+
+```error
+```
+
+**A struct's fields may be named in any order**
+
+```metall
+{
+    struct Foo {
+        x Int
+        y Int
+    }
+
+    Foo(y = 2, x = 1)
+}
+```
+
+```error
+```
+
+**a type that is neither a struct nor a union may not be constructed**
+
+```metall
+Bool(true)
+```
+
+```error
+test.met:1:1: not a struct or union: Bool
+    Bool(true)
+    ^^^^
+```
+
+**Only `module.Type(..)` builds a type through a dot**
+
+`Value` is a type, but only a module name may stand before it, so
+`inner.Value(1)` reads `Value` as a member of `inner`.
+
+```metall module
+struct Value {
+    n Int
+}
+
+struct Inner {
+    v Int
+}
+
+struct Holder {
+    inner Inner
+}
+
+fun f(holder Holder) Int {
+    holder.inner.Value(1)
+}
+```
+
+```error
+test.met:14:5: unknown field or member: Value on Inner
+    fun f(holder Holder) Int {
+        holder.inner.Value(1)
+        ^^^^^^^^^^^^^^^^^^
+    }
+```
+
+**Defaults do not apply to struct construction**
+
+```metall
+{
+    struct Foo {
+        x Int
+        y Int
+    }
+
+    Foo(1)
+}
+```
+
+```error
+test.met:7:5: missing argument for field: y
+    
+        Foo(1)
+        ^^^^^^
+    }
+```
+
+**Every argument is checked whatever else is wrong with the construction**
+
+`Foo` has two fields and three arguments are written, so the count is reported.
+Each argument is an expression of its own, and `Nope` does not exist, so that
+is reported too. Neither mistake is a reason to stop looking at the other.
+
+```metall
+{
+    struct Foo {
+        x Int
+        y Int
+    }
+
+    Foo(1, 2, Nope(3))
+}
+```
+
+```error
+test.met:7:5: expected 2 arguments, got 3
+    
+        Foo(1, 2, Nope(3))
+        ^^^^^^^^^^^^^^^^^^
+    }
+
+test.met:7:15: unknown type: Nope
+    
+        Foo(1, 2, Nope(3))
+                  ^^^^
+    }
+```
+
+**An argument is checked when another field is left out**
+
+`Foo` fills both fields or none, so leaving `y` out is reported. `Nope` stands
+in the argument that was written, and that is reported where it is written.
+
+```metall
+{
+    struct Foo {
+        x Int
+        y Int
+    }
+
+    Foo(Nope(1))
+}
+```
+
+```error
+test.met:7:5: missing argument for field: y
+    
+        Foo(Nope(1))
+        ^^^^^^^^^^^^
+    }
+
+test.met:7:9: unknown type: Nope
+    
+        Foo(Nope(1))
+            ^^^^
+    }
+```
+
+**Generic struct construction infers its type argument from a field**
+
+```metall
+{
+    struct Box<T> {
+        value T
+    }
+
+    let b = Box(42)
+    b.value
+}
+```
+
+```types
+Block: Int
+```
+
+**A Rune cannot be constructed directly**
+
+```metall
+{
+    let n = U32(65)
+    Rune(n)
+}
+```
+
+```error
+test.met:3:5: Rune cannot be constructed directly; use Rune.from_u32_lossy() instead
+        let n = U32(65)
+        Rune(n)
+        ^^^^^^^
+    }
+```
+
+**Naming an integer type does not convert to it**
+
+```metall
+I8("hello")
+```
+
+```error
+test.met:1:4: cannot use Str as I8; use conversion methods instead
+    I8("hello")
+       ^^^^^^^
+```
+
+**A bad argument to a generic construction is reported once**
+
+The argument both fixes `A` and is checked against the field, and those are
+one check, so the name `nope` does not have is reported once.
+
+```metall
+{
+    struct Pair<A> {
+        a A
+        b Int
+    }
+
+    Pair(nope, 1)
+}
+```
+
+```error
+test.met:7:10: unknown identifier: nope
+    
+        Pair(nope, 1)
+             ^^^^
+    }
+```
+
+**A bad argument to a generic union construction is reported once**
+
+```metall
+{
+    union Holder<T> = T | Bool
+
+    Holder(nope)
+}
+```
+
+```error
+test.met:4:12: unknown identifier: nope
+    
+        Holder(nope)
+               ^^^^
+    }
+```
+
+**A construction short of arguments names the field, not the type parameter**
+
+The missing `b` is also what would have fixed `T`, so the argument is reported
+rather than the parameter.
+
+```metall
+{
+    struct Foo<T> {
+        a Int
+        b T
+    }
+
+    fun bar<T>() !&Foo<T> { Foo(42) }
+}
+```
+
+```error
+test.met:7:29: missing argument for field: b
+    
+        fun bar<T>() !&Foo<T> { Foo(42) }
+                                ^^^^^^^
+    }
+```
+
+**Defaults do not apply to union construction**
+
+```metall
+{
+    union U = Int | Str
+    U()
+}
+```
+
+```error
+test.met:3:5: union constructor takes exactly 1 argument, got 0
+        union U = Int | Str
+        U()
+        ^^^
+    }
+```
+
+**Named arguments still match a signature with an unknown parameter type**
+
+Which names a call may use, and which parameter each one fills, is read off the
+parameter list. `Nope` does not exist, which takes away what `a` holds, not
+what it is called or where it sits, so `z` is reported as no parameter of
+`foo` all the same.
+
+```metall
+{
+    fun foo(a Nope, b Int) Int { b }
+    foo(1, z = 2)
+}
+```
+
+```error
+test.met:2:15: unknown type: Nope
+    {
+        fun foo(a Nope, b Int) Int { b }
+                  ^^^^
+        foo(1, z = 2)
+
+test.met:3:16: unknown parameter: z
+        fun foo(a Nope, b Int) Int { b }
+        foo(1, z = 2)
+                   ^
+    }
+```
+
+**A named argument must name a parameter of the function**
+
+```metall
+{
+    fun foo(a Int, b Int) Int { a }
+    foo(z = 1, a = 2)
+}
+```
+
+```error
+test.met:3:13: unknown parameter: z
+        fun foo(a Int, b Int) Int { a }
+        foo(z = 1, a = 2)
+                ^
+    }
+```
+
+**A parameter may be filled once**
+
+```metall
+{
+    fun foo(a Int, b Int) Int { a }
+    foo(a = 1, a = 2)
+}
+```
+
+```error
+test.met:3:20: parameter a given twice
+        fun foo(a Int, b Int) Int { a }
+        foo(a = 1, a = 2)
+                       ^
+    }
+```
+
+**A parameter cannot be filled positionally and by name**
+
+```metall
+{
+    fun foo(a Int, b Int) Int { a }
+    foo(1, a = 2)
+}
+```
+
+```error
+test.met:3:16: parameter a given twice
+        fun foo(a Int, b Int) Int { a }
+        foo(1, a = 2)
+                   ^
+    }
+```
+
+**A parameter with no default must be given an argument**
+
+```metall
+{
+    fun foo(a Int, b Int) Int { a }
+    foo(b = 2)
+}
+```
+
+```error
+test.met:3:5: missing argument: a
+        fun foo(a Int, b Int) Int { a }
+        foo(b = 2)
+        ^^^^^^^^^^
+    }
+```
+
+**A named construction must fill every field**
+
+```metall
+{
+    struct Foo {
+        x Int
+        y Int
+    }
+
+    Foo(x = 1)
+}
+```
+
+```error
+test.met:7:5: missing argument for field: y
+    
+        Foo(x = 1)
+        ^^^^^^^^^^
+    }
+```
+
+**A call through a value takes positional arguments only**
+
+```metall
+{
+    let f = fun(a Int) Int { a }
+    f(a = 1)
+}
+```
+
+```error
+test.met:3:11: named arguments require a direct function call
+        let f = fun(a Int) Int { a }
+        f(a = 1)
+              ^
+    }
+```
+
+## Structs
+
+A struct declares named fields and the members that reach them.
+
+**A struct declares its fields with a name and a type**
+
+```metall
+struct Foo { one Str two Int }
+```
+
+```error
+```
+
+**Two structs of one name do not compile**
+
+The second declaration is an error and `Point` goes on meaning the first, so
+`Point(1, 2)` is checked against its one field.
+
+```metall module
+struct Point {
+    x Int
+}
+
+struct Point {
+    x Int
+    y Int
+}
+
+fun main() void {
+    let p = Point(1, 2)
+}
+```
+
+```error
+test.met:5:8: symbol already defined: Point
+    
+    struct Point {
+           ^^^^^
+        x Int
+
+test.met:11:13: expected 1 arguments, got 2
+    fun main() void {
+        let p = Point(1, 2)
+                ^^^^^^^^^^^
+    }
+```
+
+**A struct may not declare one field name twice**
+
+```metall
+{
+    struct P {
+        x Int
+        x Str
+    }
+}
+```
+
+```error
+test.met:4:9: duplicate field: x
+            x Int
+            x Str
+            ^^^^^
+        }
+```
+
+**A struct may be named above its declaration**
+
+```metall
+{
+    fun foo(a Foo) void {}
+    struct Foo { one Str }
+}
+```
+
+```error
+```
+
+**A struct is constructed by giving every field in order**
+
+```metall
+{
+    struct Foo {
+        one Str
+        two Int
+    }
+
+    let x = Foo("hello", 123)
+    x
+}
+```
+
+```error
+```
+
+**A struct value may be taken by reference**
+
+```metall
+{
+    struct Foo { one Str }
+    let x = Foo("hello")
+    &x
+}
+```
+
+```error
+```
+
+**A field is read with a dot**
+
+```metall
+{
+    struct Foo { one Str }
+    let x = Foo("hello")
+    x.one
+}
+```
+
+```error
+```
+
+**A field of a mut binding may be written**
+
+```metall
+{
+    struct Foo { one Str }
+    mut x = Foo("hello")
+    x.one = "bye"
+}
+```
+
+```error
+```
+
+**A field may be written through a `&mut` parameter**
+
+```metall
+{
+    struct Foo { one Str }
+    fun foo(a &mut Foo) void { a.one = "X" }
+
+    mut x = Foo("hello")
+    foo(&mut x)
+}
+```
+
+```error
+```
+
+**A field of a field may be written**
+
+```metall
+{
+    struct Foo { one Int }
+    struct Bar { one Foo }
+
+    mut x = Bar(Foo(1))
+    x.one.one = 2
+}
+```
+
+```error
+```
+
+**A `let` holding a `&mut` still writes through it**
+
+```metall
+{
+    struct Foo { one Str }
+
+    mut x = Foo("hello")
+    let y = &mut x
+    y.one = "X"
+}
+```
+
+```error
+```
+
+**a struct that stores itself by value has no finite size**
+
+```metall module
+struct List {
+    head Int
+    tail ?List
+}
+
+fun main() void {}
+```
+
+```error
+test.met:3:5: recursive type List has infinite size; break the cycle with a reference (`&` or `?&`)
+        head Int
+        tail ?List
+        ^^^^^^^^^^
+    }
+```
+
+**A struct that stores itself has no finite size at an unknown type argument either**
+
+`Nope` does not exist, so nothing can be stored in `Node`'s `T`. Which
+declaration `Node<Nope>` names is written out all the same, and that is what
+makes `next` a `Node` inside a `Node`, so the size is as infinite as it would
+be at any other argument.
+
+```metall module
+struct Node<T> {
+    next Node<Nope>
+}
+
+fun main() void {}
+```
+
+```error
+test.met:2:15: unknown type: Nope
+    struct Node<T> {
+        next Node<Nope>
+                  ^^^^
+    }
+
+test.met:2:5: recursive type Node has infinite size; break the cycle with a reference (`&` or `?&`)
+    struct Node<T> {
+        next Node<Nope>
+        ^^^^^^^^^^^^^^^
+    }
+```
+
+**Recursive struct through a reference has finite size**
+
+```metall
+{
+    struct List {
+        head Int
+        tail ?&List
+    }
+}
+```
+
+```error
+```
+
+**A field of a struct whose own field is unknown is reported once**
+
+`DoesNotExist` is the one thing to fix. `A.b` is still a `B`, so nothing is
+reported about `A`.
+
+```metall
+{
+    struct A {
+        b B
+    }
+    struct B {
+        g DoesNotExist
+    }
+}
+```
+
+```error
+test.met:6:11: unknown type: DoesNotExist
+        struct B {
+            g DoesNotExist
+              ^^^^^^^^^^^^
+        }
+```
+
+**An Int has no fields**
+
+```metall
+123.one
+```
+
+```error
+test.met:1:1: unknown field or member: one on Int
+    123.one
+    ^^^^^^^
+```
+
+**A fun value has no fields**
+
+```metall
+{
+    struct Foo { f fun() void }
+    let x = Foo(fun() void {})
+    x.f.something
+}
+```
+
+```error
+test.met:4:5: unknown field or member: something on fun() void
+        let x = Foo(fun() void {})
+        x.f.something
+        ^^^^^^^^^^^^^
+    }
+```
+
+**A field read must name a field the struct has**
+
+```metall
+{
+    struct Foo { one Str }
+    let x = Foo("hello")
+    x.three
+}
+```
+
+```error
+test.met:4:5: unknown field or member: three on Foo
+        let x = Foo("hello")
+        x.three
+        ^^^^^^^
+    }
+```
+
+**A field of a `let` binding cannot be written**
+
+```metall
+{
+    struct Foo { one Str }
+    let x = Foo("hello")
+    x.one = "bye"
+}
+```
+
+```error
+test.met:4:5: cannot assign to field of immutable value
+        let x = Foo("hello")
+        x.one = "bye"
+        ^^^^^
+    }
+```
+
+**A field cannot be written through a `&`**
+
+```metall
+{
+    struct Foo { one Str }
+
+    let x = Foo("hello")
+    let y = &x
+    y.one = "X"
+}
+```
+
+```error
+test.met:6:5: cannot assign to field of immutable value
+        let y = &x
+        y.one = "X"
+        ^^^^^
+    }
+```
+
+**A field of a `let` binding cannot be written whatever its type is**
+
+`let` is what makes `c` unwritable, and it is written beside the name rather
+than inside the field's type. `Nope` does not exist, which is a mistake in
+`Cell`, but `c.v = 2` and `&mut c.v` both write through `c` and both are
+reported.
+
+```metall
+{
+    struct Cell { v Nope }
+    let c = Cell(1)
+    c.v = 2
+    let r = &mut c.v
+}
+```
+
+```error
+test.met:2:21: unknown type: Nope
+    {
+        struct Cell { v Nope }
+                        ^^^^
+        let c = Cell(1)
+
+test.met:4:5: cannot assign to field of immutable value
+        let c = Cell(1)
+        c.v = 2
+        ^^^
+        let r = &mut c.v
+
+test.met:5:18: cannot take mutable reference to immutable value
+        c.v = 2
+        let r = &mut c.v
+                     ^^^
+    }
+```
+
+## Unions
+
+A union is a tagged choice between its variants. A value of a variant type
+wraps into the union wherever the union is expected.
+
+**A union lists its variants by type**
+
+```metall
+union Foo = Str | Int
+```
+
+```error
+```
+
+**A union may list more than two variants**
+
+```metall
+union Foo = Str | Int | Bool
+```
+
+```error
+```
+
+**A union may be named above its declaration**
+
+```metall
+{
+    fun foo(a Foo) void {}
+    union Foo = Str | Int
+}
+```
+
+```error
+```
+
+**A variant may be a struct**
+
+```metall
+{
+    struct Bar { one Int }
+    union Foo = Str | Bar
+    fun foo(a Foo) void {}
+}
+```
+
+```error
+```
+
+**A variant may be a reference**
+
+```metall
+{
+    union Foo = &Int | Str
+    fun foo(a Foo) void {}
+}
+```
+
+```error
+```
+
+**A union may declare a type parameter**
+
+```metall
+{
+    union Maybe<T> = T | Bool
+    fun foo(a Maybe<Int>) void {}
+}
+```
+
+```error
+```
+
+**Maybe<Int> and Maybe<Str> are different types**
+
+```metall
+{
+    union Maybe<T> = T | Bool
+    fun foo(a Maybe<Int>) void {}
+    fun bar(a Maybe<Int>) void {}
+    fun baz(a Maybe<Str>) void {}
+}
+```
+
+```error
+```
+
+**A method may be declared on a union**
+
+```metall
+{
+    union Foo = Str | Int
+    fun Foo.is_str(f &Foo) Bool { true }
+    fun test(f &Foo) Bool { f.is_str() }
+}
+```
+
+```error
+```
+
+**A union may name a struct declared below it**
+
+```metall
+{
+    union Foo = Str | Bar
+    struct Bar { one Int }
+    fun test(f Foo, b Bar) Int { b.one }
+}
+```
+
+```error
+```
+
+**A variant may be a generic struct at the union's own argument**
+
+```metall
+{
+    struct Box<T> { value T }
+    union Maybe<T> = T | Box<T>
+    fun test(m Maybe<Int>) void {}
+}
+```
+
+```error
+```
+
+**A union is constructed from a value of one of its variants**
+
+```metall
+{
+    union Either = Str | Int
+    Either("hello")
+}
+```
+
+```error
+```
+
+**Any variant the union lists may be the one constructed**
+
+```metall
+{
+    union Foo = Str | Int
+    Foo(42)
+}
+```
+
+```error
+```
+
+**A struct value constructs the union that lists it**
+
+```metall
+{
+    struct Bar { one Int }
+    union Foo = Str | Bar
+    Foo(Bar(42))
+}
+```
+
+```error
+```
+
+**A generic union is constructed with its type argument spelled out**
+
+```metall
+{
+    union Maybe<T> = T | Bool
+    Maybe<Int>(42)
+}
+```
+
+```error
+```
+
+**A variant's value wraps into the union a binding declares**
+
+```metall
+{
+    union Foo = Str | Int
+    let x Foo = 42
+    let y Foo = "hello"
+}
+```
+
+```error
+```
+
+**A variant's value wraps into the union a parameter declares**
+
+```metall
+{
+    union Foo = Str | Int
+    fun check(f Foo) void {}
+
+    check(42)
+    check("hello")
+}
+```
+
+```error
+```
+
+**A variant's value wraps into the union a function returns**
+
+```metall
+{
+    union Foo = Str | Int
+    fun explicit() Foo { return 42 }
+    fun implicit() Foo { "hello" }
+}
+```
+
+```error
+```
+
+**Both branches of an if wrap into the union the function returns**
+
+```metall
+{
+    union Foo = Str | Int
+    fun pick(b Bool) Foo {
+        if b { 42 } else { "hello" }
+    }
+}
+```
+
+```error
+```
+
+**A variant's value wraps on assignment to a union binding**
+
+```metall
+{
+    union Foo = Str | Int
+    fun test() void {
+        mut x Foo = 42
+        x = "hello"
+    }
+}
+```
+
+```error
+```
+
+**A value wraps into a generic union at the declared argument**
+
+```metall
+{
+    union Maybe<T> = T | Bool
+    let x Maybe<Int> = 42
+    let y Maybe<Str> = "hello"
+}
+```
+
+```error
+```
+
+**A value that is already the union is not wrapped again**
+
+```metall
+{
+    union Foo = Str | Int
+    let x Foo = Foo(42)
+}
+```
+
+```error
+```
+
+**A value of a non-union type is left alone**
+
+```metall
+{
+    let x Int = 42
+}
+```
+
+```error
+```
+
+**void wraps into a union that lists it**
+
+```metall
+{
+    struct MyErr { msg Str }
+    union MyResult<T> = T | MyErr
+    fun might_fail(ok Bool) MyResult<void> {
+        if ok { void } else { MyErr("fail") }
+    }
+}
+```
+
+```error
+```
+
+**a public union may not have a non-public variant**
+
+```metall module
+struct Secret { msg Str }
+pub union Bad = Int | Secret
+
+fun main() void {}
+```
+
+```error
+test.met:2:23: public union Bad contains non-public variant type test.Secret
+    struct Secret { msg Str }
+    pub union Bad = Int | Secret
+                          ^^^^^^
+```
+
+**A pub union may list pub variants**
+
+```metall module
+pub struct MyErr { pub msg Str }
+pub union MyResult = Int | MyErr
+fun main() void {}
+```
+
+```error
+```
+
+**A union variant must name a type that exists**
+
+```metall
+{
+    union Foo = Str | DoesNotExist
+    fun test(f Foo) Str {
+        match f {
+            case Str s: s
+        }
+    }
+}
+```
+
+```error
+test.met:2:23: unknown type: DoesNotExist
+    {
+        union Foo = Str | DoesNotExist
+                          ^^^^^^^^^^^^
+        fun test(f Foo) Str {
+```
+
+**A variant whose type does not exist keeps its place in the union**
+
+`Celcius` does not exist. `Reading` still has the two variants it was written
+with, so `Int` is one of them and `Reading(1)` builds one. The other stands for
+whatever `Celcius` was going to be, and nothing is known about what that is, so
+`Reading(true)` builds one too. No pattern can name it either, so `total` is
+not reported as short of a variant and the `else` in `label` is not reported as
+covering nothing.
+
+```metall module
+union Reading = Int | Celcius
+
+fun total(r Reading) Int {
+    match r {
+        case Int n: n
+    }
+}
+
+fun label(r Reading) Int {
+    match r {
+        case Int n: n
+        else: 0
+    }
+}
+
+fun main() void {
+    let x = total(Reading(1))
+    let y = total(Reading(true))
+}
+```
+
+```error
+test.met:1:23: unknown type: Celcius
+    union Reading = Int | Celcius
+                          ^^^^^^^
+```
+
+**A variant written as a reference stays a reference when its element type
+does not exist**
+
+`Nope` does not exist, so nothing can be written that is a `&Nope`. How the
+variant is written is kept all the same: `Shape` lists a `Dot` and a reference,
+and `true` is neither of them. The auto-wrap in `draw(true)` and the named
+build `Shape(true)` are both reported.
+
+```metall module
+struct Dot { x Int }
+
+union Shape = Dot | &Nope
+
+fun draw(s Shape) void {
+}
+
+fun main() void {
+    draw(true)
+    let s = Shape(true)
+}
+```
+
+```error
+test.met:3:22: unknown type: Nope
+    
+    union Shape = Dot | &Nope
+                         ^^^^
+    
+
+test.met:9:10: type mismatch: expected Shape, got Bool
+    fun main() void {
+        draw(true)
+             ^^^^
+        let s = Shape(true)
+
+test.met:10:19: type Bool is not a variant of Shape
+        draw(true)
+        let s = Shape(true)
+                      ^^^^
+    }
+```
+
+**A variant holding the union by value has no finite size whatever its type
+arguments are**
+
+`Wrap<Nope>` names a type argument that does not exist. `Wrap` is still the
+declaration the variant names, and a `Wrap` stores a `Node` by value, so a
+`Node` would have to contain a `Node`. Neither declaration has a size and both
+are reported.
+
+```metall module
+struct Wrap<T> {
+    node Node
+    extra T
+}
+
+union Node = Int | Wrap<Nope>
+
+fun main() void {
+}
+```
+
+```error
+test.met:6:25: unknown type: Nope
+    
+    union Node = Int | Wrap<Nope>
+                            ^^^^
+    
+
+test.met:2:5: recursive type Wrap has infinite size; break the cycle with a reference (`&` or `?&`)
+    struct Wrap<T> {
+        node Node
+        ^^^^^^^^^
+        extra T
+
+test.met:6:1: recursive type Node has infinite size; break the cycle with a reference (`&` or `?&`)
+    
+    union Node = Int | Wrap<Nope>
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    
+```
+
+**A value auto-wraps only into a variant the union lists**
+
+```metall
+{
+    union Foo = Str | Int
+    let x Foo = true
+}
+```
+
+```error
+test.met:3:17: type mismatch: expected Foo, got Bool
+        union Foo = Str | Int
+        let x Foo = true
+                    ^^^^
+    }
+```
+
+**Two unions of one name do not compile**
+
+```metall
+{
+    union Foo = Str | Int
+    union Foo = Bool | Str
+}
+```
+
+```error
+test.met:3:11: symbol already defined: Foo
+        union Foo = Str | Int
+        union Foo = Bool | Str
+              ^^^
+    }
+```
+
+**A type argument that repeats a variant leaves one of them**
+
+`Pair<Int>` would list `Int` twice, and a value built from an `Int` could only
+ever be the first, so the second is dropped and the match below covers the
+whole union. `Pair<Str>` keeps both, since nothing coincided there.
+
+```metall
+{
+    union Pair<T> = Int | T
+
+    fun a(p Pair<Int>) Int {
+        match p {
+            case Int i: i
+        }
+    }
+
+    fun b(p Pair<Str>) Int {
+        match p {
+            case Int i: i
+            case Str s: 0
+        }
+    }
+}
+```
+
+```error
+```
+
+**A union may not list one type twice**
+
+A union dispatches on the variant's type, so listing one type twice would
+leave two variants a value could equally be.
+
+```metall
+{
+    union Foo = Str | Int | Str
+}
+```
+
+```error
+test.met:2:29: duplicate union variant: Str
+    {
+        union Foo = Str | Int | Str
+                                ^^^
+    }
+```
+
+**Two variants given type arguments their types do not take are two variants**
+
+Neither `Int` nor `Str` takes type arguments, so neither `Int<Int>` nor
+`Str<Str>` names a type. They are two different things to write, so `Shade`
+lists two variants and only the brackets are reported.
+
+```metall
+{
+    union Shade = Int<Int> | Str<Str>
+}
+```
+
+```error
+test.met:2:19: Int does not take type arguments
+    {
+        union Shade = Int<Int> | Str<Str>
+                      ^^^^^^^^
+    }
+
+test.met:2:30: Str does not take type arguments
+    {
+        union Shade = Int<Int> | Str<Str>
+                                 ^^^^^^^^
+    }
+```
+
+**A name and that name with type arguments are two variants**
+
+`Nope` does not exist either way it is written, and `Nope` and `Nope<Int>` are
+not the same thing to write, so `Shade` lists two variants. The name is
+reported at each mention, and nothing about a repeat is reported on top.
+
+```metall
+{
+    union Shade = Nope | Nope<Int>
+}
+```
+
+```error
+test.met:2:19: unknown type: Nope
+    {
+        union Shade = Nope | Nope<Int>
+                      ^^^^
+    }
+
+test.met:2:26: unknown type: Nope
+    {
+        union Shade = Nope | Nope<Int>
+                             ^^^^^^^^^
+    }
+```
+
+**Two variants naming types that do not exist are two variants**
+
+`Nope` and `Other` are different names, so `Shade` lists two variants and the
+third repeats the first. Every name that does not exist is reported where it is
+written, and the repeat is reported on top of those.
+
+```metall
+{
+    union Shade = &Nope | &Other | &Nope
+}
+```
+
+```error
+test.met:2:20: unknown type: Nope
+    {
+        union Shade = &Nope | &Other | &Nope
+                       ^^^^
+    }
+
+test.met:2:28: unknown type: Other
+    {
+        union Shade = &Nope | &Other | &Nope
+                               ^^^^^
+    }
+
+test.met:2:37: unknown type: Nope
+    {
+        union Shade = &Nope | &Other | &Nope
+                                        ^^^^
+    }
+
+test.met:2:36: duplicate union variant: &Nope
+    {
+        union Shade = &Nope | &Other | &Nope
+                                       ^^^^^
+    }
+```
+
+**A union variant holding the union by value**
+
+A variant stored by value makes the union contain itself, which has no size.
+A reference is one word whatever it points at, so `&Foo` is fine.
+
+```metall
+{
+    union Foo = Str | Foo
+}
+```
+
+```error
+test.met:2:23: recursive type Foo has infinite size; break the cycle with a reference (`&` or `?&`)
+    {
+        union Foo = Str | Foo
+                          ^^^
+    }
+```
+
+**A variant may only use the type parameters its union declares**
+
+```metall
+{
+    struct Box<T> { value T }
+    union Foo<T> = Str | Box<V>
+}
+```
+
+```error
+test.met:3:30: unknown type: V
+        struct Box<T> { value T }
+        union Foo<T> = Str | Box<V>
+                                 ^
+    }
+```
+
+**A union construction takes exactly one value**
+
+```metall
+{
+    union Foo = Str | Int
+    Foo(1, 2)
+}
+```
+
+```error
+test.met:3:5: union constructor takes exactly 1 argument, got 2
+        union Foo = Str | Int
+        Foo(1, 2)
+        ^^^^^^^^^
+    }
+```
+
+**A union construction's value must be one of its variants**
+
+```metall
+{
+    union Foo = Str | Int
+    Foo(true)
+}
+```
+
+```error
+test.met:3:9: type Bool is not a variant of Foo
+        union Foo = Str | Int
+        Foo(true)
+            ^^^^
+    }
+```
+
+## Enums
+
+An enum is a set of named constants over an integer backing type, with an
+optional table of associated data.
+
+**An enum value: methods, associated values, debug_name, widening, and `T.Item`**
+
+```metall module
+enum Ordering U8 = less | equal | greater
+
+pub fun Ordering.flip(o Ordering) Ordering {
+    match o {
+        case Ordering.less: Ordering.greater
+        case Ordering.equal: Ordering.equal
+        case Ordering.greater: Ordering.less
+    }
+}
+
+enum Color(name Str, rgb U32) U8 = red("Red", 0xff0000)
+enum AppErr U32
+enum IOErr AppErr = oops
+
+struct RawEnum<T Enum> {
+    value T.Item
+}
+
+fun main() void {
+    let flipped = Ordering.less.flip()
+    let name = Color.red.name
+    let code = Color.red.rgb
+    let dn = Color.red.debug_name
+    let coerced AppErr = IOErr.oops
+    let raw = RawEnum<Color>(2).value
+}
+```
+
+```error
+```
+
+**`==` and `!=` compare values of one enum family**
+
+```metall
+{
+    enum AppErr U32
+    enum IOErr AppErr = a | b
+
+    let cross AppErr = IOErr.a
+    let same = IOErr.a == IOErr.a
+    let diff = IOErr.a != IOErr.b
+    let family = cross == IOErr.b
+}
+```
+
+```error
+```
+
+**A signed backing type allows negative tags**
+
+```metall
+{ enum Cmp I8 = less = -1 | equal = 0 | greater = 1 }
+```
+
+```error
+```
+
+**An enum gives every variant a tag or none**
+
+```metall
+{ enum Mix U8 = a = 1 | b }
+```
+
+```error
+test.met:1:3: enum Mix: tags must be all-or-none
+    { enum Mix U8 = a = 1 | b }
+      ^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**An enum may not list one variant name twice**
+
+```metall
+{ enum Dup U8 = a | a }
+```
+
+```error
+test.met:1:21: duplicate enum variant: a
+    { enum Dup U8 = a | a }
+                        ^
+```
+
+**An enum's backing must be an integer or another enum**
+
+```metall
+{
+    struct S {}
+    enum Bad S = a | b
+}
+```
+
+```error
+test.met:3:14: enum Bad must be backed by an integer type or an open enum, got S
+        struct S {}
+        enum Bad S = a | b
+                 ^
+    }
+```
+
+**An enum may not be backed by a reference whatever the reference points at**
+
+An enum is backed by an integer or by an open enum. `&Nope` is a reference
+however `Nope` turns out, so both messages are reported.
+
+```metall module
+enum E &Nope = a | b
+
+fun main() void {
+}
+```
+
+```error
+test.met:1:9: unknown type: Nope
+    enum E &Nope = a | b
+            ^^^^
+    
+
+test.met:1:8: enum E must be backed by an integer type or an open enum, got &Nope
+    enum E &Nope = a | b
+           ^^^^^
+```
+
+**An enum whose backing does not exist is still a type a field may name**
+
+`DoesNotExist` is the one thing to fix. `Bad` is still the enum the line
+declares, so `Holder`'s field is not reported on top of it.
+
+```metall
+{
+    enum Bad DoesNotExist = a | b
+    struct Holder {
+        f Bad
+    }
+}
+```
+
+```error
+test.met:2:14: unknown type: DoesNotExist
+    {
+        enum Bad DoesNotExist = a | b
+                 ^^^^^^^^^^^^
+        struct Holder {
+```
+
+**An enum whose backing does not exist still names its variants once each**
+
+Which variants an enum has is the list after the `=`, and it is read the same
+whatever integers they end up numbered in. `Nope` does not exist, and `tick`
+is written twice.
+
+```metall
+{
+    enum Ev(x Int) Nope = tick(1) | tick(2)
+}
+```
+
+```error
+test.met:2:20: unknown type: Nope
+    {
+        enum Ev(x Int) Nope = tick(1) | tick(2)
+                       ^^^^
+    }
+
+test.met:2:37: duplicate enum variant: tick
+    {
+        enum Ev(x Int) Nope = tick(1) | tick(2)
+                                        ^^^^^^^
+    }
+```
+
+**An enum whose backing does not exist still names its associated data once each**
+
+The associated-data params are written in the brackets after the enum's name,
+so they are read off the declaration like the variants are. `payload` is
+written twice, and `Nope` does not exist.
+
+```metall
+{
+    enum Ev(payload Int, payload Int) Nope = tick(1, 2) | tock(3, 4)
+}
+```
+
+```error
+test.met:2:39: unknown type: Nope
+    {
+        enum Ev(payload Int, payload Int) Nope = tick(1, 2) | tock(3, 4)
+                                          ^^^^
+    }
+
+test.met:2:26: duplicate associated-data field: payload
+    {
+        enum Ev(payload Int, payload Int) Nope = tick(1, 2) | tock(3, 4)
+                             ^^^^^^^^^^^
+    }
+```
+
+**A variant still owes its associated value when the backing does not exist**
+
+The params an enum declares are written in its brackets, so `tick` and `tock`
+each owe a `payload` whatever the backing turned out to be. `Nope` does not
+exist, and the first variant short of a value is reported.
+
+```metall
+{
+    enum Ev(payload Int) Nope = tick | tock
+}
+```
+
+```error
+test.met:2:26: unknown type: Nope
+    {
+        enum Ev(payload Int) Nope = tick | tock
+                             ^^^^
+    }
+
+test.met:2:33: enum variant tick: missing associated value for payload
+    {
+        enum Ev(payload Int) Nope = tick | tock
+                                    ^^^^
+    }
+```
+
+**A subset of a root whose backing does not exist may still not tag its variants**
+
+A subset takes its numbering from the root, so writing a tag on one of its
+variants is a mistake however the root turned out. `Nope` does not exist,
+which is the other one.
+
+```metall module
+enum Root Nope
+
+enum Sub Root = a = 5 | b = 6
+```
+
+```error
+test.met:1:11: unknown type: Nope
+    enum Root Nope
+              ^^^^
+    
+
+test.met:3:21: subset enum variant a cannot have an explicit tag
+    
+    enum Sub Root = a = 5 | b = 6
+                        ^
+```
+
+**A subset of an enum whose backing does not exist**
+
+A subset is a slice of its root: its variants are numbered in the root's
+integers, and `Level` has none because `Nope` does not exist. `T.Item` through
+the `Enum` constraint reads that same integer type, so nothing is reported for
+`Raw<Warning>(0)` either.
+
+```metall module
+enum Level Nope
+
+enum Warning Level = low | high
+
+struct Raw<T Enum> {
+    value T.Item
+}
+
+fun main() void {
+    let r = Raw<Warning>(0)
+}
+```
+
+```error
+test.met:1:12: unknown type: Nope
+    enum Level Nope
+               ^^^^
+```
+
+**Subset variant cannot have an explicit tag**
+
+```metall module
+enum Root U32
+enum Sub Root = a = 5 | b = 6
+```
+
+```error
+test.met:2:21: subset enum variant a cannot have an explicit tag
+    enum Root U32
+    enum Sub Root = a = 5 | b = 6
+                        ^
+```
+
+**Two variants may not share a tag**
+
+```metall
+{ enum E U8 = a = 5 | b = 5 }
+```
+
+```error
+test.met:1:27: duplicate enum tag: 5
+    { enum E U8 = a = 5 | b = 5 }
+                              ^
+```
+
+**A variant may not be called debug_name**
+
+```metall
+{ enum E U8 = debug_name | other }
+```
+
+```error
+test.met:1:15: debug_name is a reserved enum member name
+    { enum E U8 = debug_name | other }
+                  ^^^^^^^^^^
+```
+
+**An associated value may name a variant of an enum written below it**
+
+```metall module
+enum Color(k Kind) U8 = red(Kind.a) | blue(Kind.b)
+enum Kind U8 = a | b
+```
+
+```error
+```
+
+**A variant written through its module is accepted wherever one written bare is**
+
+An associated value and a parameter default must be constants, and a variant
+reference is one however it is spelled. This asserts acceptance only: the
+qualified `kinds.Kind.b` passes exactly where the bare `Kind.a` beside it
+does.
+
+```metall module
+use kinds
+use kinds.Kind
+
+enum Color(k Kind) U8 = red(Kind.a) | blue(kinds.Kind.b)
+
+fun pick(k Kind = kinds.Kind.a) void {
+}
+```
+
+```module.kinds
+pub enum Kind U8 = a | b
+```
+
+```error
+```
+
+**Where a function is written does not change what an associated value may name**
+
+`f` is a name here whichever of the two comes first in the file, so the one
+thing wrong with `a(f())` is the call: the variant table is built without
+running anything.
+
+```metall module
+enum C(x U32) U8 = a(f())
+fun f() U32 { 1 }
+```
+
+```error
+test.met:1:22: enum associated value must be a constant expression
+    enum C(x U32) U8 = a(f())
+                         ^^^
+    fun f() U32 { 1 }
+```
+
+**Associated value cannot be a function call**
+
+```metall
+{ enum C(x U32) U8 = a(U8(1).to_u32()) }
+```
+
+```error
+test.met:1:24: enum associated value must be a constant expression
+    { enum C(x U32) U8 = a(U8(1).to_u32()) }
+                           ^^^^^^^^^^^^^^
+```
+
+**An associated value cannot create an arena**
+
+Every other construction is built from its arguments, so it stands in the
+variant table as long as they do. An arena is created where it is written,
+and the table exists before anything runs.
+
+```metall module
+enum C(a Arena) U8 = x(Arena())
+```
+
+```error
+test.met:1:24: enum associated value must be a constant expression
+    enum C(a Arena) U8 = x(Arena())
+                           ^^^^^^^
+```
+
+**A division by zero in an associated value is the only thing reported**
+
+`U8(1) / U8(0)` is built entirely from constants, so the one thing wrong with
+it is the division. Adding that it is not a constant expression would point at
+the wrong fix.
+
+```metall module
+enum C(x U8) U8 = a(U8(1) / U8(0))
+```
+
+```error
+test.met:1:21: division by zero
+    enum C(x U8) U8 = a(U8(1) / U8(0))
+                        ^^^^^^^^^^^^^
+```
+
+**An optional associated value takes the value itself**
+
+`code` is a `?Int`, and `1` is an `Int`. It is wrapped for you, the same way
+an `?Int` binding wraps the value assigned to it.
+
+```metall
+{
+    enum E(code ?Int) U8 = a(1)
+}
+```
+
+```error
+```
+
+**An optional associated value may be left out**
+
+```metall
+{
+    enum E(code ?Int) U8 = a
+}
+```
+
+```error
+```
+
+**A named associated value may skip an earlier optional one**
+
+```metall
+{
+    enum E(code ?Int, note ?Str) U8 = a(note = "x")
+}
+```
+
+```error
+```
+
+**An optional associated value may be given as a built option**
+
+```metall
+{
+    enum E(code ?Int) U8 = a(Option<Int>(3))
+}
+```
+
+```error
+```
+
+**Reading an optional associated value gives back the option**
+
+`E.a.code` is the `?Int` the variant was declared with, not the `1` inside
+it. Match it to get at the number.
+
+```metall
+{
+    enum E(code ?Int) U8 = a(1)
+    E.a.code
+}
+```
+
+```types
+Block: Option<Int>
+```
+
+**A variant must give every associated value that is not optional**
+
+```metall
+{ enum C(x U32) U8 = a }
+```
+
+```error
+test.met:1:22: enum variant a: missing associated value for x
+    { enum C(x U32) U8 = a }
+                         ^
+```
+
+**A variant may not give more associated values than the enum declares**
+
+```metall
+{ enum C(x U32) U8 = a(1, 2) }
+```
+
+```error
+test.met:1:27: enum variant a: expected at most 1 associated values
+    { enum C(x U32) U8 = a(1, 2) }
+                              ^
+```
+
+**Each variant is read on its own, so both mistakes are reported**
+
+`C` declares one associated-data field, so `b(1, 2)` gives one value too many,
+and `300` does not fit the `U8` that field is declared with. How `b` is written
+says nothing about the value `a` gives.
+
+```metall
+{ enum C(x U8) U8 = a(300) | b(1, 2) }
+```
+
+```error
+test.met:1:35: enum variant b: expected at most 1 associated values
+    { enum C(x U8) U8 = a(300) | b(1, 2) }
+                                      ^
+test.met:1:23: literal 300 out of range for U8
+    { enum C(x U8) U8 = a(300) | b(1, 2) }
+                          ^^^
+```
+
+**Only an open enum can be subsetted**
+
+```metall module
+enum Root U32
+enum Sub Root = a | b
+enum Deep Sub = x | y
+```
+
+```error
+test.met:3:11: enum Deep: Sub is not an open enum and cannot be subsetted
+    enum Sub Root = a | b
+    enum Deep Sub = x | y
+              ^^^
+```
+
+**An associated-data field may not have a default**
+
+```metall
+{ enum C(x U32 = 5) U8 = a | b }
+```
+
+```error
+test.met:1:18: associated-data field defaults are not supported; use ?T for an optional field
+    { enum C(x U32 = 5) U8 = a | b }
+                     ^
+```
+
+**An associated-data field of an unknown type keeps the rest of the enum**
+
+`Nope` does not exist, and that is the only thing wrong here. `Color.red` is
+still a variant of `Color`, `shade` is still the name of its first associated
+value, and reading `Color.red.shade` is not reported on top of the field.
+
+```metall module
+enum Color(shade Nope) U8 = red(1) | green(2)
+
+fun main() void {
+    let c = Color.red
+    let s = Color.red.shade
+}
+```
+
+```error
+test.met:1:18: unknown type: Nope
+    enum Color(shade Nope) U8 = red(1) | green(2)
+                     ^^^^
+    
+```
+
+**A variant still owes its associated value when the field's type is unknown**
+
+Whether a value may be left out follows from how the field is written: only a
+`?T` field may. `Nope` is not that, so `tick` still owes a `payload`. An enum
+whose variants are incomplete has no members, which is why `Ev.tick` below is
+reported as well.
+
+```metall module
+enum Ev(payload Nope) U8 = tick | tock
+
+fun main() void {
+    let e = Ev.tick
+}
+```
+
+```error
+test.met:1:17: unknown type: Nope
+    enum Ev(payload Nope) U8 = tick | tock
+                    ^^^^
+    
+
+test.met:1:28: enum variant tick: missing associated value for payload
+    enum Ev(payload Nope) U8 = tick | tock
+                               ^^^^
+    
+
+test.met:4:13: unknown member: Ev.tick
+    fun main() void {
+        let e = Ev.tick
+                ^^^^^^^
+    }
+```
+
+**An enum whose associated data is in error has no fields to read**
+
+`Tower` never completes its associated data, so `damage` is not a field of it.
+The declaration and the read are separate things to fix and both are reported.
+
+```metall module
+enum Tower(damage F32 = 0.0) U8 = wall
+struct Unit { kind Tower }
+fun read(u Unit) F32 { u.kind.damage }
+```
+
+```error
+test.met:1:25: associated-data field defaults are not supported; use ?T for an optional field
+    enum Tower(damage F32 = 0.0) U8 = wall
+                            ^^^
+    struct Unit { kind Tower }
+
+test.met:3:24: unknown field or member: damage on Tower
+    struct Unit { kind Tower }
+    fun read(u Unit) F32 { u.kind.damage }
+                           ^^^^^^^^^^^^^
+```
+
+**A tag must fit the backing type**
+
+```metall
+{ enum C U8 = a = 300 }
+```
+
+```error
+test.met:1:19: tag 300 does not fit backing type U8
+    { enum C U8 = a = 300 }
+                      ^^^
+```
+
+**A negative tag must fit the signed backing type**
+
+```metall
+{ enum C I8 = a = -200 }
+```
+
+```error
+test.met:1:19: tag -200 does not fit backing type I8
+    { enum C I8 = a = -200 }
+                      ^^^^
+```
+
+**Subset cannot declare its own associated-data params**
+
+```metall module
+enum Root U32
+enum Sub(x U8) Root = a | b
+```
+
+```error
+test.met:2:1: subset enum Sub cannot declare its own associated-data params
+    enum Root U32
+    enum Sub(x U8) Root = a | b
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**Subset of an open enum must have variants**
+
+```metall module
+enum Root U32
+enum Sub Root
+```
+
+```error
+test.met:2:1: enum Sub: a subset of an open enum must have variants
+    enum Root U32
+    enum Sub Root
+    ^^^^^^^^^^^^^
+```
+
+**An enum that subsets itself must still have variants**
+
+Writing the enum's own name as its backing makes it a subset of itself. That
+changes nothing about what a subset owes: it has to list the variants it picks
+out, and `A` lists none.
+
+```metall module
+enum A A
+```
+
+```error
+test.met:1:1: enum A: a subset of an open enum must have variants
+    enum A A
+    ^^^^^^^^
+```
+
+**Two enums backing each other must each have variants**
+
+`A` is written as a subset of `B` and `B` as a subset of `A`, so there is no
+integer type at the bottom for either to number its variants in. Neither waits
+on the other: a subset has to list the variants it picks out, which is settled
+by the line it is written on, and each of these lists none. Both are reported.
+
+```metall module
+enum A B
+enum B A
+```
+
+```error
+test.met:2:1: enum B: a subset of an open enum must have variants
+    enum A B
+    enum B A
+    ^^^^^^^^
+test.met:1:1: enum A: a subset of an open enum must have variants
+    enum A B
+    ^^^^^^^^
+    enum B A
+```
+
+**An associated value must have its field's type**
+
+```metall
+{ enum C(x U32) U8 = a("hi") }
+```
+
+```error
+test.met:1:24: associated value type mismatch for x: expected U32, got Str
+    { enum C(x U32) U8 = a("hi") }
+                           ^^^^
+```
+
+**Every associated value is held to its own field, and the variant still exists**
+
+Both values are written as `Str` where `U32` is declared, and both are
+reported. `a` is a variant of `C` whatever its values are, so reading
+`C.a.debug_name` adds nothing.
+
+```metall module
+enum C(x U32, y U32) U8 = a("hi", "there")
+
+fun main() void {
+    DebugIntern.print_str(C.a.debug_name)
+}
+```
+
+```error
+test.met:1:29: associated value type mismatch for x: expected U32, got Str
+    enum C(x U32, y U32) U8 = a("hi", "there")
+                                ^^^^
+    
+
+test.met:1:35: associated value type mismatch for y: expected U32, got Str
+    enum C(x U32, y U32) U8 = a("hi", "there")
+                                      ^^^^^^^
+    
+```
+
+**A variant may not carry associated data when the enum declares none**
+
+```metall
+{ enum C U8 = a(1) }
+```
+
+```error
+test.met:1:15: enum variant a has associated data but the enum declares no params
+    { enum C U8 = a(1) }
+                  ^^^^
+```
+
+**An enum may not declare one associated-data field twice**
+
+```metall
+{ enum C(n Int, n Str) U8 = red(1, "a") }
+```
+
+```error
+test.met:1:17: duplicate associated-data field: n
+    { enum C(n Int, n Str) U8 = red(1, "a") }
+                    ^^^^^
+```
+
+**An associated-data field may not be called debug_name**
+
+```metall
+{ enum C(debug_name Str) U8 = a | b }
+```
+
+```error
+test.met:1:10: debug_name is a reserved associated-data field name
+    { enum C(debug_name Str) U8 = a | b }
+             ^^^^^^^^^^^^^^
+```
+
+**Associated value cannot read another enum's data**
+
+```metall
+{
+    enum Zebra(x U8) U8 = z(7)
+    enum Alpha(y U8) U8 = a(Zebra.z.x)
+}
+```
+
+```error
+test.met:3:29: enum associated value must be a constant expression
+        enum Zebra(x U8) U8 = z(7)
+        enum Alpha(y U8) U8 = a(Zebra.z.x)
+                                ^^^^^^^^^
+    }
+```
+
+**A method may not be named like an associated-data field**
+
+```metall
+{
+    enum Color(rgb U32) U8 = red(1)
+    fun Color.rgb(c Color) U32 { 0 }
+}
+```
+
+```error
+test.met:3:9: method name conflicts with field: Color.rgb
+        enum Color(rgb U32) U8 = red(1)
+        fun Color.rgb(c Color) U32 { 0 }
+            ^^^^^^^^^
+    }
+```
+
+**Method on an enum cannot be named debug_name**
+
+```metall
+{
+    enum Color U8 = red
+    fun Color.debug_name(c Color) Str { "x" }
+}
+```
+
+```error
+test.met:3:9: method name conflicts with field: Color.debug_name
+        enum Color U8 = red
+        fun Color.debug_name(c Color) Str { "x" }
+            ^^^^^^^^^^^^^^^^
+    }
+```
+
+**A non-enum does not satisfy the Enum constraint**
+
+```metall module
+struct RawEnum<T Enum> {
+    value T.Item
+}
+fun main() void {
+    let r = RawEnum<Int>(5)
+}
+```
+
+```error
+test.met:5:13: type Int does not satisfy Enum: not an enum type
+    fun main() void {
+        let r = RawEnum<Int>(5)
+                ^^^^^^^^^^^^
+    }
+```
+
+**An enum arm must name a variant or a subset of that enum**
+
+```metall
+{
+    enum C U8 = a | b
+
+    let c = C.a
+    match c {
+        case Int: 1
+    }
+}
+```
+
+```error
+test.met:6:14: Int is not an enum variant or subset of C
+        match c {
+            case Int: 1
+                 ^^^
+        }
+```
+
+**A variant pattern under a type that declares no variants**
+
+`never` is a type like any other here. It declares no variants, so `never.red`
+names a variant of nothing, and it is reported rather than passed over for
+being `never`.
+
+```metall
+{
+    enum Color U8 = red | green
+
+    let c = Color.red
+    match c {
+        case never.red: 1
+        case Color.green: 2
+    }
+}
+```
+
+```error
+test.met:6:14: never is not an enum
+        match c {
+            case never.red: 1
+                 ^^^^^^^^^
+            case Color.green: 2
+```
+
+**`==` compares two values of one enum, never values of two**
+
+```metall
+{
+    enum A U8 = x | y
+    enum B U8 = p | q
+    let r = A.x == B.p
+}
+```
+
+```error
+test.met:4:13: type mismatch: expected A, got B
+        enum B U8 = p | q
+        let r = A.x == B.p
+                ^^^^^^^^^^
+    }
+```
+
+**An enum does not compare equal to its backing integer**
+
+```metall
+{
+    enum A U8 = x | y
+    let r = A.x == 5
+}
+```
+
+```error
+test.met:3:13: type mismatch: expected A, got Int
+        enum A U8 = x | y
+        let r = A.x == 5
+                ^^^^^^^^
+    }
+```
+
+## Match
+
+`match` branches on a scrutinee's variant. Every arm binds the payload it
+matches, by value or by reference.
+
+**A match on a union takes an arm per variant**
+
+```metall
+{
+    union Foo = Str | Int
+
+    let x = Foo("hello")
+    match x {
+        case Str: "str"
+        case Int: "int"
+    }
+}
+```
+
+```error
+```
+
+**An arm may bind the value its variant carries**
+
+```metall
+{
+    union Foo = Str | Int
+
+    let x = Foo(42)
+    match x {
+        case Int n: let y = n
+        case Str s: let y = s
+    }
+}
+```
+
+```error
+```
+
+**An else covers the variants no arm names**
+
+```metall
+{
+    union Foo = Str | Int | Bool
+
+    let x = Foo("hello")
+    match x {
+        case Str: "found str"
+        else: "other"
+    }
+}
+```
+
+```error
+```
+
+**A match whose arms all return satisfies the return type**
+
+```metall
+fun foo() Int {
+    union Foo = Str | Int
+    let x = Foo(42)
+    match x {
+        case Str: return 1
+        case Int: return 2
+    }
+}
+```
+
+```error
+```
+
+**An arm that returns is not held to the other arms' type**
+
+```metall
+fun foo() Int {
+    union Tri = Int | Bool | Str
+    let x = Tri(42)
+    match x {
+        case Str: return 0
+        case Int n: n
+        case Bool: 99
+    }
+}
+```
+
+```error
+```
+
+**A union match's arms give []U8 the same way**
+
+```metall
+{
+    let @a = Arena()
+    union Foo = Str | Int
+
+    let x = Foo("hello")
+    match x {
+        case Str: @a.slice<U8>(2, 0)
+        case Int: b"ab"
+    }
+}
+```
+
+```error
+```
+
+**A match on a generic union binds the type argument**
+
+```metall
+{
+    union Maybe<T> = T | Bool
+
+    let x = Maybe<Int>(42)
+    match x {
+        case Int n: n
+        case Bool: 0
+    }
+}
+```
+
+```error
+```
+
+**An arm may carry an `if` guard**
+
+```metall
+{
+    union Foo = Int | Str
+
+    let x = Foo(42)
+    match x {
+        case Int n if n > 10: "big"
+        case Int: "small"
+        case Str: "str"
+    }
+}
+```
+
+```error
+```
+
+**A guarded arm may sit beside an else**
+
+```metall
+{
+    union Tri = Int | Bool | Str
+
+    let x = Tri(42)
+    match x {
+        case Int n if n > 0: "positive"
+        case Int: "non-positive"
+        else: "other"
+    }
+}
+```
+
+```error
+```
+
+**One variant may have several guarded arms**
+
+```metall
+{
+    union Foo = Int | Bool
+
+    let x = Foo(42)
+    match x {
+        case Int n if n > 100: "big"
+        case Int n if n > 10: "medium"
+        case Int: "small"
+        case Bool: "bool"
+    }
+}
+```
+
+```error
+```
+
+**When every arm is guarded, an else is still allowed**
+
+```metall
+{
+    union Foo = Int | Bool
+
+    let x = Foo(42)
+    match x {
+        case Int n if n > 0: "pos int"
+        case Bool b if b: "true bool"
+        else: "other"
+    }
+}
+```
+
+```error
+```
+
+**An else may bind the one variant left**
+
+```metall
+{
+    union Foo = Str | Int
+
+    let x = Foo(42)
+    match x {
+        case Str s: let y = s
+        else i: let y = i
+    }
+}
+```
+
+```error
+```
+
+**An else binding more than one variant left binds the union**
+
+```metall
+{
+    union Tri = Str | Int | Bool
+
+    let x = Tri(42)
+    match x {
+        case Str s: let str_match = s
+        else e: let else_match = e
+    }
+}
+```
+
+```error
+```
+
+**An enum match's arms give []U8 the same way**
+
+```metall
+{
+    let @a = Arena()
+    enum Color U8 = red | green
+
+    let c = Color.red
+    match c {
+        case Color.red: @a.slice<U8>(2, 0)
+        case Color.green: b"ab"
+    }
+}
+```
+
+```error
+```
+
+**Enum match binds the subset type, else binds the root**
+
+```metall
+{
+    enum AppErr U32
+    enum IOErr AppErr = file_not_found | broken_pipe
+
+    let e AppErr = IOErr.file_not_found
+    match e {
+        case IOErr io: let got = io
+        else other: let got = other
+    }
+}
+```
+
+```error
+```
+
+**try narrows an open enum to a subset**
+
+```metall
+{
+    enum AppErr U32
+    enum IOErr AppErr = file_not_found | broken_pipe
+    fun narrow(e AppErr) AppErr {
+        let io = try e is IOErr
+        io
+    }
+}
+```
+
+```error
+```
+
+**Match on a mutable reference binds references**
+
+```metall
+{
+    struct A { v Int }
+    struct B { v Int }
+    union U = A | B
+
+    mut u = U(A(1))
+    match &mut u {
+        case A &mut x: let p = x
+        case B &y: let q = y
+    }
+}
+```
+
+```error
+```
+
+**Match else on a reference binds a reference**
+
+```metall
+{
+    union Foo = Str | Int
+
+    mut x = Foo(42)
+    match &x {
+        case Str &s: let y = s
+        else &i: let y = i
+    }
+}
+```
+
+```error
+```
+
+**Match on a reference to an enum binds references**
+
+```metall
+{
+    enum Coin(cents U8) U8 = penny(1) | dime(10)
+
+    let c = Coin.dime
+    match &c {
+        case Coin.penny &p: let a = p
+        case Coin.dime &d: let b = d
+    }
+}
+```
+
+```error
+```
+
+**Enum or-pattern groups variants and stays exhaustive**
+
+```metall
+{
+    enum Color U8 = red | green | blue
+
+    let c = Color.red
+    match c {
+        case Color.red or Color.green: 1
+        case Color.blue: 2
+    }
+}
+```
+
+```error
+```
+
+**Enum or-pattern binds the enum type**
+
+```metall
+{
+    enum Color U8 = red | green | blue
+
+    let c = Color.red
+    match c {
+        case Color.red or Color.green x: x.debug_name
+        else: "other"
+    }
+}
+```
+
+```error
+```
+
+**Union or-pattern binds the whole union**
+
+```metall
+{
+    union Foo = Str | Int | Bool
+
+    let x = Foo(1)
+    match x {
+        case Int or Bool y: 1
+        case Str: 2
+    }
+}
+```
+
+```error
+```
+
+**Closed enum match is exhaustive over its variants**
+
+```metall
+{
+    enum Color U8 = red | green | blue
+
+    let c = Color.red
+    match c {
+        case Color.red: 1
+        case Color.green: 2
+        case Color.blue: 3
+    }
+}
+```
+
+```error
+```
+
+**Open enum match with a subset arm, a variant arm, and else**
+
+```metall
+{
+    enum AppErr U32
+    enum IOErr AppErr = file_not_found | broken_pipe
+
+    let e AppErr = IOErr.file_not_found
+    match e {
+        case IOErr.file_not_found: 1
+        case IOErr io: 2
+        else: 3
+    }
+}
+```
+
+```error
+```
+
+**A union listing an enum may be matched on one variant and on the whole enum**
+
+```metall
+{
+    enum Color U8 = red | green | blue
+    union U = Int | Color
+
+    let u U = Color.red
+    match u {
+        case Int n: n
+        case Color.red: 2
+        case Color c: 3
+    }
+}
+```
+
+```error
+```
+
+**A union listing a closed enum is exhaustive when every variant is named**
+
+```metall
+{
+    enum Color U8 = red | green | blue
+    union U = Int | Color
+
+    let u U = Color.red
+    match u {
+        case Int n: n
+        case Color.red: 1
+        case Color.green: 2
+        case Color.blue: 3
+    }
+}
+```
+
+```error
+```
+
+**A `!Int` may be matched on the Int, on one error variant, and on Err**
+
+```metall
+{
+    enum IOErr Err = not_found | broken_pipe
+    fun parse(ok Bool) !Int { if ok { 1 } else { IOErr.not_found } }
+
+    match parse(false) {
+        case Int n: n
+        case IOErr.not_found: 2
+        case Err e: 3
+    }
+}
+```
+
+```error
+```
+
+**A match on a `!Int` must cover Err**
+
+```metall
+{
+    enum IOErr Err = not_found | broken_pipe
+    fun parse(ok Bool) !Int { if ok { 1 } else { IOErr.not_found } }
+
+    match parse(false) {
+        case Int n: n
+        case IOErr.not_found: 2
+    }
+}
+```
+
+```error
+test.met:5:5: non-exhaustive match: missing variant Err
+    
+        match parse(false) {
+        ^
+            case Int n: n
+            case IOErr.not_found: 2
+        }
+        ^
+    }
+```
+
+**A guarded arm is covered by a later unguarded arm for the same variant**
+
+```metall
+{
+    enum Color U8 = red | green | blue
+
+    let c = Color.red
+    match c {
+        case Color.red if true: 1
+        case Color.red: 2
+        case Color.green: 3
+        case Color.blue: 4
+    }
+}
+```
+
+```error
+```
+
+**A match needs a union or an enum to branch on**
+
+```metall
+{
+    let x = 42
+    match x { case Int: 1 }
+}
+```
+
+```error
+test.met:3:11: match expression must be a union or enum type, got Int
+        let x = 42
+        match x { case Int: 1 }
+              ^
+    }
+```
+
+**A slice is not something to match on whatever its element type is**
+
+Only a union or an enum is matched on. `xs` is a slice however `Nope` turns
+out, so both messages are reported.
+
+```metall module
+fun f(xs []Nope) Int {
+    match xs {
+        case Int n: 0
+    }
+}
+
+fun main() void {
+}
+```
+
+```error
+test.met:1:12: unknown type: Nope
+    fun f(xs []Nope) Int {
+               ^^^^
+        match xs {
+
+test.met:2:11: match expression must be a union or enum type, got []Nope
+    fun f(xs []Nope) Int {
+        match xs {
+              ^^
+            case Int n: 0
+```
+
+**A match must cover every variant**
+
+```metall
+{
+    union Foo = Str | Int
+    let x = Foo("hi")
+    match x { case Str: "s" }
+}
+```
+
+```error
+test.met:4:5: non-exhaustive match: missing variant Int
+        let x = Foo("hi")
+        match x { case Str: "s" }
+        ^^^^^^^^^^^^^^^^^^^^^^^^^
+    }
+```
+
+**One variant gets one arm**
+
+```metall
+{
+    union Foo = Str | Int
+
+    let x = Foo(1)
+    match x {
+        case Str: "s"
+        case Str: "s2"
+        case Int: "i"
+    }
+}
+```
+
+```error
+test.met:7:14: duplicate match arm for variant Str
+            case Str: "s"
+            case Str: "s2"
+                 ^^^
+            case Int: "i"
+```
+
+**Every arm of a match yields one type**
+
+```metall
+{
+    union Foo = Str | Int
+
+    let x = Foo("hi")
+    match x {
+        case Str: "s"
+        case Int: 42
+    }
+}
+```
+
+```error
+test.met:7:19: match arm type mismatch: expected Str, got Int
+            case Str: "s"
+            case Int: 42
+                      ^^
+        }
+```
+
+**An empty match arm is void**
+
+```metall module
+union Blank = void | Int
+
+fun res(v Blank) !void {
+    match v {
+        case void:
+        case Int: DebugIntern.print_str("int")
+    }
+}
+
+fun opt(v Blank) ?void {
+    match v {
+        case void: DebugIntern.print_str("void")
+        case Int:
+    }
+}
+
+fun blank(v Blank) Blank {
+    match v {
+        case void:
+        else: 5
+    }
+}
+
+fun main() void {
+    match res(void) {
+        case void: DebugIntern.print_str("res void")
+        case Err: DebugIntern.print_str("res err")
+    }
+    match opt(5) {
+        case void: DebugIntern.print_str("opt void")
+        case None: DebugIntern.print_str("opt none")
+    }
+    match blank(void) {
+        case void: DebugIntern.print_str("blank void")
+        case Int: DebugIntern.print_str("blank int")
+    }
+}
+```
+
+```error
+```
+
+**A match arm must yield a variant of the return type**
+
+```metall module
+union Blank = void | Int
+
+fun step(v Blank) !void {
+    match v {
+        case void:
+        case Int: 5
+    }
+}
+
+fun main() void {
+    match step(void) {
+        case void: DebugIntern.print_str("stepped")
+        case Err: DebugIntern.print_str("failed")
+    }
+}
+```
+
+```error
+test.met:6:19: match arm type mismatch: expected Result<void>, got Int
+            case void:
+            case Int: 5
+                      ^
+        }
+```
+
+**An arm's body may shadow the arm's binding**
+
+```metall module
+union Blank = void | Int
+
+fun f(v Blank) Int {
+    match v {
+        case Int i:
+            let i = i * 3
+            i
+        else:
+            0
+    }
+}
+
+fun main() void {
+    DebugIntern.print_int(f(5))
+}
+```
+
+```error
+```
+
+**An arm must name a variant the union lists**
+
+```metall
+{
+    union Foo = Str | Int
+
+    let x = Foo(1)
+    match x {
+        case Bool: true
+        case Str: "s"
+        case Int: "i"
+    }
+}
+```
+
+```error
+test.met:6:14: type Bool is not a variant of Foo
+        match x {
+            case Bool: true
+                 ^^^^
+            case Str: "s"
+```
+
+**A match arm is held to a variant written as a reference whatever it refers to**
+
+`Deep` lists a `Dot` and a reference. `Str` is neither, and it could not be the
+reference either, so the arm is reported even though `Nope` does not exist. Both
+bodies are read like any other block, so the two names written in them are
+reported too.
+
+```metall module
+struct Dot {
+    x Int
+}
+
+union Deep = Dot | &Nope
+
+fun f(d Deep) Int {
+    match d {
+        case Str s: no_such_name()
+        else: other_missing()
+    }
+}
+
+fun main() void {
+}
+```
+
+```error
+test.met:5:21: unknown type: Nope
+    
+    union Deep = Dot | &Nope
+                        ^^^^
+    
+
+test.met:9:14: type Str is not a variant of Deep
+        match d {
+            case Str s: no_such_name()
+                 ^^^
+            else: other_missing()
+
+test.met:9:21: unknown identifier: no_such_name
+        match d {
+            case Str s: no_such_name()
+                        ^^^^^^^^^^^^
+            else: other_missing()
+
+test.met:10:15: unknown identifier: other_missing
+            case Str s: no_such_name()
+            else: other_missing()
+                  ^^^^^^^^^^^^^
+        }
+```
+
+**A match arm is not held to a variant whose whole type does not exist**
+
+`Deep` lists a `Dot` and whatever `Nope` was going to be. `Str` could have been
+it, so the arm stands and only the name that does not exist is reported. The
+two names written in the bodies are reported as well, which is what tells this
+case apart from the one above it: there the arm itself is reported too.
+
+```metall module
+struct Dot {
+    x Int
+}
+
+union Deep = Dot | Nope
+
+fun f(d Deep) Int {
+    match d {
+        case Str s: no_such_name()
+        else: other_missing()
+    }
+}
+
+fun main() void {
+}
+```
+
+```error
+test.met:5:20: unknown type: Nope
+    
+    union Deep = Dot | Nope
+                       ^^^^
+    
+
+test.met:9:21: unknown identifier: no_such_name
+        match d {
+            case Str s: no_such_name()
+                        ^^^^^^^^^^^^
+            else: other_missing()
+
+test.met:10:15: unknown identifier: other_missing
+            case Str s: no_such_name()
+            else: other_missing()
+                  ^^^^^^^^^^^^^
+        }
+```
+
+**A match guard must be a Bool**
+
+```metall
+{
+    union Foo = Int | Str
+
+    let x = Foo(42)
+    match x {
+        case Int n if n: "int"
+        case Int: "int"
+        case Str: "str"
+    }
+}
+```
+
+```error
+test.met:6:23: guard condition must be Bool, got Int
+        match x {
+            case Int n if n: "int"
+                          ^
+            case Int: "int"
+```
+
+**A match guard must be a Bool whatever its type is made of**
+
+`g` is a slice however `Nope` turns out, and a slice is not a `Bool`, so both
+messages are reported.
+
+```metall module
+union U = Int | Bool
+
+fun f(u U, g []Nope) Int {
+    match u {
+        case Int n if g: 0
+        else: 1
+    }
+}
+
+fun main() void {
+}
+```
+
+```error
+test.met:3:16: unknown type: Nope
+    
+    fun f(u U, g []Nope) Int {
+                   ^^^^
+        match u {
+
+test.met:5:23: guard condition must be Bool, got []Nope
+        match u {
+            case Int n if g: 0
+                          ^
+            else: 1
+```
+
+**A guarded arm alone does not cover its variant**
+
+```metall
+{
+    union Foo = Int | Str
+
+    let x = Foo(42)
+    match x {
+        case Int n if n > 0: "positive"
+        case Str: "str"
+    }
+}
+```
+
+```error
+test.met:5:5: non-exhaustive match: missing variant Int
+        let x = Foo(42)
+        match x {
+        ^
+            case Int n if n > 0: "positive"
+            case Str: "str"
+        }
+        ^
+    }
+```
+
+**An else is not allowed when the arms already cover the union**
+
+```metall
+{
+    union Foo = Int | Str
+
+    let x = Foo(42)
+    match x {
+        case Int: "i"
+        case Str: "s"
+        else: "other"
+    }
+}
+```
+
+```error
+test.met:5:5: else is not allowed in a match on Foo; it is exhaustive
+        let x = Foo(42)
+        match x {
+        ^
+            case Int: "i"
+            case Str: "s"
+            else: "other"
+        }
+        ^
+    }
+```
+
+**try needs a union or an enum too**
+
+```metall
+fun foo() Int {
+    let x = try 42
+}
+```
+
+```error
+test.met:2:17: try expression must be a union or enum type, got Int
+    fun foo() Int {
+        let x = try 42
+                    ^^
+    }
+
+test.met:2:5: type mismatch: expected Int, got void
+    fun foo() Int {
+        let x = try 42
+        ^^^^^^^^^^^^^^
+    }
+```
+
+**A `try ... is` must name a variant the union lists**
+
+```metall
+{
+    union Foo = Int | Str
+    fun foo() Foo {
+        let x = try Foo(42) is Bool
+    }
+}
+```
+
+```error
+test.met:4:32: type Bool is not a variant of Foo
+        fun foo() Foo {
+            let x = try Foo(42) is Bool
+                                   ^^^^
+        }
+
+test.met:4:9: type mismatch: expected Foo, got void
+        fun foo() Foo {
+            let x = try Foo(42) is Bool
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        }
+```
+
+**A `try` hands the variant it does not take back to the caller**
+
+`try Foo(42)` yields the `Int` and returns anything else, so `foo` would have
+to be able to return a `Str`, and it returns `Bool`. The `let` is the last
+statement of the body and produces no value, so the body is reported against
+`Bool` as well.
+
+```metall
+{
+    union Foo = Int | Str
+    fun foo() Bool {
+        let x = try Foo(42)
+    }
+}
+```
+
+```error
+test.met:4:17: type mismatch: expected Bool, got Str
+        fun foo() Bool {
+            let x = try Foo(42)
+                    ^^^^^^^^^^^
+        }
+
+test.met:4:9: type mismatch: expected Bool, got void
+        fun foo() Bool {
+            let x = try Foo(42)
+            ^^^^^^^^^^^^^^^^^^^
+        }
+```
+
+**Try else must break control flow**
+
+```metall
+{
+    union Foo = Int | Str
+    fun foo() Int {
+        try Foo(42) else e {
+            42
+        }
+    }
+}
+```
+
+```error
+test.met:4:28: try else block must break control flow
+        fun foo() Int {
+            try Foo(42) else e {
+                               ^
+                42
+            }
+            ^
+        }
+```
+
+**A closed enum match must name every variant**
+
+```metall
+{
+    enum Color U8 = red | green | blue
+
+    let c = Color.red
+    match c {
+        case Color.red: 1
+        case Color.green: 2
+    }
+}
+```
+
+```error
+test.met:5:5: non-exhaustive match: missing variant Color.blue
+        let c = Color.red
+        match c {
+        ^
+            case Color.red: 1
+            case Color.green: 2
+        }
+        ^
+    }
+```
+
+**An else is not allowed when every variant of a closed enum is named**
+
+```metall
+{
+    enum Color U8 = red | green
+
+    let c = Color.red
+    match c {
+        case Color.red: 1
+        case Color.green: 2
+        else: 3
+    }
+}
+```
+
+```error
+test.met:5:5: else is not allowed in a match on closed enum Color; it is exhaustive
+        let c = Color.red
+        match c {
+        ^
+            case Color.red: 1
+            case Color.green: 2
+            else: 3
+        }
+        ^
+    }
+```
+
+**An else covers the variants a closed enum match leaves out**
+
+```metall
+{
+    enum Color U8 = red | green | blue
+
+    let c = Color.red
+    match c {
+        case Color.red: 1
+        else: 2
+    }
+}
+```
+
+```error
+```
+
+**Open enum match requires else**
+
+```metall
+{
+    enum AppErr U32
+    enum IOErr AppErr = a | b
+
+    let e AppErr = IOErr.a
+    match e {
+        case IOErr.a: 1
+        case IOErr.b: 2
+    }
+}
+```
+
+```error
+test.met:6:5: non-exhaustive match on open enum AppErr: an else arm is required
+        let e AppErr = IOErr.a
+        match e {
+        ^
+            case IOErr.a: 1
+            case IOErr.b: 2
+        }
+        ^
+    }
+```
+
+**An arm may not name a variant of another enum**
+
+```metall
+{
+    enum Color U8 = red | green
+    enum Size U8 = small | big
+
+    let c = Color.red
+    match c {
+        case Color.red: 1
+        case Size.small: 2
+    }
+}
+```
+
+```error
+test.met:8:14: Size.small is not a variant of Color
+            case Color.red: 1
+            case Size.small: 2
+                 ^^^^^^^^^^
+        }
+```
+
+**An arm below one that covers the whole subset is unreachable**
+
+```metall
+{
+    enum AppErr U32
+    enum IOErr AppErr = a | b
+
+    let e AppErr = IOErr.a
+    match e {
+        case IOErr e2: 1
+        case IOErr.a: 2
+        else: 3
+    }
+}
+```
+
+```error
+test.met:8:14: unreachable match arm: all variants already covered
+            case IOErr e2: 1
+            case IOErr.a: 2
+                 ^^^^^^^
+            else: 3
+```
+
+**A closed enum match is not exhaustive when a variant is only guarded**
+
+```metall
+{
+    enum Color U8 = red | green | blue
+
+    let c = Color.red
+    match c {
+        case Color.red if true: 1
+        case Color.green: 2
+        case Color.blue: 3
+    }
+}
+```
+
+```error
+test.met:5:5: non-exhaustive match: missing variant Color.red
+        let c = Color.red
+        match c {
+        ^
+            case Color.red if true: 1
+            case Color.green: 2
+            case Color.blue: 3
+        }
+        ^
+    }
+```
+
+**try on an enum needs a subset to narrow to**
+
+```metall
+{
+    enum AppErr U32
+    enum IOErr AppErr = a | b
+    fun f(e AppErr) AppErr {
+        let x = try e
+        e
+    }
+}
+```
+
+```error
+test.met:5:17: `try` on an enum requires a subset pattern, e.g. `try e is IOErr`
+        fun f(e AppErr) AppErr {
+            let x = try e
+                    ^^^^^
+            e
+```
+
+**try on a closed enum has no subset to narrow to**
+
+```metall
+{
+    enum Color U8 = red | green | blue
+    fun f(c Color) Color {
+        try c is Color else { return c }
+        c
+    }
+}
+```
+
+```error
+test.met:4:18: Color is not a subset of Color
+        fun f(c Color) Color {
+            try c is Color else { return c }
+                     ^^^^^
+            c
+```
+
+**An arm cannot bind a reference when the match is on a value**
+
+Each arm writes its own binding, so each is held to the rule on its own and
+both are reported.
+
+```metall
+{
+    union Foo = Str | Int
+
+    let x = Foo(42)
+    match x {
+        case Str &s: 1
+        case Int &i: 2
+    }
+}
+```
+
+```error
+test.met:6:14: cannot bind a reference here: the matched value is not a reference; match on `&value` to bind references
+        match x {
+            case Str &s: 1
+                 ^^^
+            case Int &i: 2
+
+test.met:7:14: cannot bind a reference here: the matched value is not a reference; match on `&value` to bind references
+            case Str &s: 1
+            case Int &i: 2
+                 ^^^
+        }
+```
+
+**An arm cannot bind by value when the match is on a reference**
+
+Each arm writes its own binding, so each is held to the rule on its own and
+both are reported.
+
+```metall
+{
+    union Foo = Str | Int
+
+    mut x = Foo(42)
+    match &x {
+        case Str s: 1
+        case Int i: 2
+    }
+}
+```
+
+```error
+test.met:6:14: the matched value is a reference; bind with `&` or `&mut`, not by value
+        match &x {
+            case Str s: 1
+                 ^^^
+            case Int i: 2
+
+test.met:7:14: the matched value is a reference; bind with `&` or `&mut`, not by value
+            case Str s: 1
+            case Int i: 2
+                 ^^^
+        }
+```
+
+**An arm cannot bind `&mut` when the match is on a `&`**
+
+Each arm writes its own binding, so each is held to the rule on its own and
+both are reported.
+
+```metall
+{
+    union Foo = Str | Int
+
+    mut x = Foo(42)
+    match &x {
+        case Str &mut s: 1
+        case Int &mut i: 2
+    }
+}
+```
+
+```error
+test.met:6:14: cannot take a `&mut` binding from a `&` value
+        match &x {
+            case Str &mut s: 1
+                 ^^^
+            case Int &mut i: 2
+
+test.met:7:14: cannot take a `&mut` binding from a `&` value
+            case Str &mut s: 1
+            case Int &mut i: 2
+                 ^^^
+        }
+```
+
+**A field cannot be written through an arm's `&` binding**
+
+```metall
+{
+    struct A { v Int }
+    struct B { v Int }
+    union U = A | B
+
+    mut u = U(A(1))
+    match &u {
+        case A &x: x.v = 5
+        case B &y: y.v = 6
+    }
+}
+```
+
+```error
+test.met:8:20: cannot assign to field of immutable value
+        match &u {
+            case A &x: x.v = 5
+                       ^^^
+            case B &y: y.v = 6
+
+test.met:9:20: cannot assign to field of immutable value
+            case A &x: x.v = 5
+            case B &y: y.v = 6
+                       ^^^
+        }
+```
+
+**An or-pattern must still cover every variant**
+
+```metall
+{
+    enum Color U8 = red | green | blue
+
+    let c = Color.red
+    match c {
+        case Color.red or Color.green: 1
+    }
+}
+```
+
+```error
+test.met:5:5: non-exhaustive match: missing variant Color.blue
+        let c = Color.red
+        match c {
+        ^
+            case Color.red or Color.green: 1
+        }
+        ^
+    }
+```
+
+**An or-pattern may not name one variant twice**
+
+```metall
+{
+    enum Color U8 = red | green | blue
+
+    let c = Color.red
+    match c {
+        case Color.red or Color.red: 1
+        else: 0
+    }
+}
+```
+
+```error
+test.met:6:14: duplicate variant Color.red in or-pattern
+        match c {
+            case Color.red or Color.red: 1
+                 ^^^^^^^^^
+            else: 0
+```
+
+**A union or-pattern may not name one variant twice**
+
+```metall
+{
+    union Foo = Int | Bool | Str
+
+    let x = Foo(1)
+    match x {
+        case Int or Int: 1
+        else: 0
+    }
+}
+```
+
+```error
+test.met:6:21: duplicate match arm for variant Int
+        match x {
+            case Int or Int: 1
+                        ^^^
+            else: 0
+```
+
+**A pattern naming a type that does not exist does not hide the other arms**
+
+`Pair` does not exist, so the arm that names it dispatches on nothing. Every
+arm is still written beside the others, and each body is a block of its own, so
+the two names that do not exist in them are reported exactly as they would be
+in the two branches of an `if`.
+
+```metall module
+union U = Pair | Int
+
+fun first(u U) Int {
+    match u {
+        case Pair p: no_such_name()
+        else: other_missing()
+    }
+}
+
+fun main() void {
+}
+```
+
+```error
+test.met:1:11: unknown type: Pair
+    union U = Pair | Int
+              ^^^^
+    
+
+test.met:5:14: unknown type: Pair
+        match u {
+            case Pair p: no_such_name()
+                 ^^^^
+            else: other_missing()
+
+test.met:5:22: unknown identifier: no_such_name
+        match u {
+            case Pair p: no_such_name()
+                         ^^^^^^^^^^^^
+            else: other_missing()
+
+test.met:6:15: unknown identifier: other_missing
+            case Pair p: no_such_name()
+            else: other_missing()
+                  ^^^^^^^^^^^^^
+        }
+```
+
+**A subject with no type does not hide the arms written under it**
+
+`Nope` does not exist, so there is no union to dispatch on and no arm can name
+a variant of it. The bodies are written here all the same and each reports what
+is wrong inside it.
+
+```metall module
+fun f(x Nope) Int {
+    match x {
+        case Str s: no_such_name()
+        else: other_missing()
+    }
+}
+
+fun main() void {
+}
+```
+
+```error
+test.met:1:9: unknown type: Nope
+    fun f(x Nope) Int {
+            ^^^^
+        match x {
+
+test.met:3:21: unknown identifier: no_such_name
+        match x {
+            case Str s: no_such_name()
+                        ^^^^^^^^^^^^
+            else: other_missing()
+
+test.met:4:15: unknown identifier: other_missing
+            case Str s: no_such_name()
+            else: other_missing()
+                  ^^^^^^^^^^^^^
+        }
+```
+
+**A redundant else is reported and its body is still read**
+
+`Int` and `Str` are every variant of `Foo`, so the else can never run and is
+reported. It is written here, so the name in it is reported too.
+
+```metall
+{
+    union Foo = Int | Str
+
+    let x = Foo(1)
+    match x {
+        case Int: 1
+        case Str: 2
+        else: no_such_name()
+    }
+}
+```
+
+```error
+test.met:5:5: else is not allowed in a match on Foo; it is exhaustive
+        let x = Foo(1)
+        match x {
+        ^
+            case Int: 1
+            case Str: 2
+            else: no_such_name()
+        }
+        ^
+    }
+
+test.met:8:15: unknown identifier: no_such_name
+            case Str: 2
+            else: no_such_name()
+                  ^^^^^^^^^^^^
+        }
+```
+
+**An enum arm naming a variant of another enum does not hide the other arms**
+
+`Color.red` is not a variant of `Shade`, so that arm dispatches on nothing.
+Both bodies are read, so the two names that do not exist are reported.
+
+```metall
+{
+    enum Color U8 = red | green
+    enum Shade U8 = light | dark
+
+    let s = Shade.light
+    match s {
+        case Color.red: no_such_name()
+        else: other_missing()
+    }
+}
+```
+
+```error
+test.met:7:14: Color.red is not a variant of Shade
+        match s {
+            case Color.red: no_such_name()
+                 ^^^^^^^^^
+            else: other_missing()
+
+test.met:7:25: unknown identifier: no_such_name
+        match s {
+            case Color.red: no_such_name()
+                            ^^^^^^^^^^^^
+            else: other_missing()
+
+test.met:8:15: unknown identifier: other_missing
+            case Color.red: no_such_name()
+            else: other_missing()
+                  ^^^^^^^^^^^^^
+        }
+```
+
+## Arrays and slices
+
+**A subslice of a call result is immutable**
+
+An array a call produced sits in storage of its own, which the binding does
+not own, so a slice of it cannot be written through. An array written out at
+the `let` lives in that binding's own storage, so slicing that one is fine.
+
+```metall
+{
+    fun arr() [4]Int { [1, 2, 3, 4] }
+    mut sut = arr()[..]
+    sut[0] = 99
+}
+```
+
+```error
+test.met:4:5: cannot assign to element of immutable array or slice
+        mut sut = arr()[..]
+        sut[0] = 99
+        ^^^^^^
+    }
+```
+
+**A parameter may be an array of a fixed length**
+
+```metall
+fun foo(a [5]Int) void {}
+```
+
+```error
+```
+
+**Two `[5]Int` are one type and `[6]Int` is another**
+
+```metall
+fun foo(a [5]Int, b [5]Int, c [6]Int) void { _ = [1, 2, 3, 4, 5]}
+```
+
+```error
+```
+
+**Array literal**
+
+```metall
+[1, 2, 3]
+```
+
+```error
+```
+
+**Index read**
+
+```metall
+{
+    let x = [1, 2, 3]
+    x[1]
+}
+```
+
+```error
+```
+
+**Index write**
+
+```metall
+{
+    mut x = [1, 2, 3]
+    x[1] = 5
+}
+```
+
+```error
+```
+
+**Subslice array lo..hi**
+
+```metall
+{
+    let x = [1, 2, 3]
+    x[0..2]
+}
+```
+
+```error
+```
+
+**Subslice array lo..=hi**
+
+```metall
+{
+    let x = [1, 2, 3]
+    x[0..=2]
+}
+```
+
+```error
+```
+
+**Subslice array ..hi**
+
+```metall
+{
+    let x = [1, 2, 3]
+    x[..2]
+}
+```
+
+```error
+```
+
+**Subslice array lo..**
+
+```metall
+{
+    let x = [1, 2, 3]
+    x[1..]
+}
+```
+
+```error
+```
+
+**Array len**
+
+```metall
+{
+    let x = [1, 2, 3]
+    x.len
+}
+```
+
+```error
+```
+
+**A length cannot be assigned to**
+
+```metall
+{
+    mut x = [1, 2, 3]
+    x.len = 5
+}
+```
+
+```error
+test.met:3:5: cannot assign to this expression
+        mut x = [1, 2, 3]
+        x.len = 5
+        ^^^^^
+    }
+```
+
+**Slice index read**
+
+```metall
+{
+    let @myalloc = Arena()
+    let x = unsafe @myalloc.slice_uninit<Int>(3)
+    x[1]
+}
+```
+
+```error
+```
+
+**Slice index write**
+
+```metall
+{
+    let @myalloc = Arena()
+    let x = unsafe @myalloc.slice_uninit<Int>(3)
+    x[1] = 5
+}
+```
+
+```error
+```
+
+**Slice len**
+
+```metall
+{
+    let @myalloc = Arena()
+    let x = unsafe @myalloc.slice_uninit<Int>(3)
+    x.len
+}
+```
+
+```error
+```
+
+**Slice as fun param**
+
+```metall
+{
+    let @a = Arena()
+    fun foo(s []Int) Int { s[0] }
+
+    let x = unsafe @a.slice_uninit<Int>(3)
+    foo(x)
+}
+```
+
+```error
+```
+
+**Slice as fun param and return**
+
+```metall
+{
+    let @a = Arena()
+    fun foo(s []Int) []Int { s }
+
+    let x = unsafe @a.slice_uninit<Int>(3)
+    foo(x)
+}
+```
+
+```error
+```
+
+**Struct with slice field**
+
+```metall
+{
+    let @a = Arena()
+    struct Foo { one []Int }
+
+    let s = unsafe @a.slice_uninit<Int>(3)
+    let x = Foo(s)
+    x.one[0]
+}
+```
+
+```error
+```
+
+**Ref to slice**
+
+```metall
+{
+    let @a = Arena()
+    let x = unsafe @a.slice_uninit<Int>(3)
+    &x
+}
+```
+
+```error
+```
+
+**Slice index through ref**
+
+```metall
+{
+    let @a = Arena()
+    let x = unsafe @a.slice_uninit<Int>(3)
+    let y = &x
+    y[0]
+}
+```
+
+```error
+```
+
+**Slice len through ref**
+
+```metall
+{
+    let @a = Arena()
+    let x = unsafe @a.slice_uninit<Int>(3)
+    let y = &x
+    y.len
+}
+```
+
+```error
+```
+
+**Mut ref slice index write**
+
+```metall
+{
+    let @a = Arena()
+    mut x = unsafe @a.slice_uninit<Int>(3)
+    let y = &mut x
+    y[0] = 42
+}
+```
+
+```error
+```
+
+**`@a.slice_uninit` gives a mutable slice**
+
+```metall
+{
+    let @a = Arena()
+    unsafe @a.slice_uninit<Int>(5)
+}
+```
+
+```error
+```
+
+**A `let` holding a mutable slice still writes its elements**
+
+```metall
+{
+    let @a = Arena()
+    let x = unsafe @a.slice_uninit<Int>(3)
+    x[0] = 5
+}
+```
+
+```error
+```
+
+**Subslice mut array**
+
+```metall
+{
+    mut x = [1, 2, 3]
+    x[0..2]
+}
+```
+
+```error
+```
+
+**Subslice mut slice**
+
+```metall
+{
+    let @a = Arena()
+    let x = unsafe @a.slice_uninit<Int>(5)
+    x[1..3]
+}
+```
+
+```error
+```
+
+**Subslice mut slice through mut ref**
+
+```metall
+{
+    let @a = Arena()
+    mut x = unsafe @a.slice_uninit<Int>(5)
+    let y = &mut x
+    y[1..3]
+}
+```
+
+```error
+```
+
+**Subslice mut slice through immutable ref**
+
+```metall
+{
+    let @a = Arena()
+    let x = unsafe @a.slice_uninit<Int>(5)
+    let y = &x
+    y[1..3]
+}
+```
+
+```error
+```
+
+**Subslice through ref**
+
+```metall
+{
+    let x = [1, 2, 3]
+    let y = &x
+    y[0..2]
+}
+```
+
+```error
+```
+
+**`[]` takes its type from the element type it fills**
+
+```metall
+{
+    let @a = Arena()
+    let x = @a.slice<[]Int>(2, [])
+}
+```
+
+```error
+```
+
+**`[]` takes its type from the binding assigned to**
+
+```metall
+{
+    let @a = Arena()
+    mut x = unsafe @a.slice_uninit<Int>(3)
+    x = []
+}
+```
+
+```error
+```
+
+**`[]` takes its type from the parameter**
+
+```metall
+{
+    fun foo(s []Int) void {}
+    foo([])
+}
+```
+
+```error
+```
+
+**`[]` takes its type from the field**
+
+```metall
+{
+    struct Foo { items []Int }
+    Foo([])
+}
+```
+
+```error
+```
+
+**`[]` may be the default a slice is filled with**
+
+```metall
+{
+    let @a = Arena()
+    let x = @a.slice<[]Int>(3, [])
+}
+```
+
+```error
+```
+
+**An array of arrays is written `[3][4]Int`**
+
+```metall
+fun foo(a [3][4]Int) void {}
+```
+
+```error
+```
+
+**A slice of slices is written `[][]Int`**
+
+```metall
+fun foo(a [][]Int) void {}
+```
+
+```error
+```
+
+**An array of slices is written `[3][]Int`**
+
+```metall
+fun foo(a [3][]Int) void {}
+```
+
+```error
+```
+
+**Array fill construction infers the element type from the value**
+
+```metall
+[4 of U8(42)]
+```
+
+```error
+```
+
+**A `[4]U8` annotation gives an array literal's elements their type**
+
+```metall
+{
+    let a [4]U8 = [1, 2, 3, 4]
+    _ = a
+}
+```
+
+```error
+```
+
+**A `[4]U8` annotation gives a fill construction its element type**
+
+```metall
+{
+    let a [4]U8 = [4 of 1]
+    _ = a
+}
+```
+
+```error
+```
+
+**A field's type gives the fill construction written for it its element type**
+
+```metall module
+struct A { a [4]U8 }
+fun f() void {
+    let x = A([4 of 1])
+    _ = x
+}
+```
+
+```error
+```
+
+**`unsafe [3 uninit Int]` leaves the elements unwritten**
+
+```metall
+unsafe [3 uninit Int]
+```
+
+```error
+```
+
+**A method on Slice may constrain the element type with a shape**
+
+```metall
+{
+    shape Show { fun Show.show(self Show) Int }
+    fun Slice.first<U Show>(s []U) Int { s[0].show() }
+    fun Int.show(self Int) Int { self }
+
+    let x = [1, 2, 3]
+    x[..].first()
+}
+```
+
+```error
+```
+
+**An array's length is part of its type**
+
+```metall
+{
+    let x [5]Int = [6 of 3]
+    _ = x
+}
+```
+
+```error
+test.met:2:20: type mismatch: expected [5]Int, got [6]Int
+    {
+        let x [5]Int = [6 of 3]
+                       ^^^^^^^^
+        _ = x
+```
+
+**Uninitialized array requires unsafe**
+
+```metall
+[3 uninit Int]
+```
+
+```error
+test.met:1:1: uninitialized array requires unsafe: write [N of v] to fill it
+    [3 uninit Int]
+    ^^^^^^^^^^^^^^
+```
+
+**Uninitialized array with an unknown element type still requires unsafe**
+
+Leaving the elements unwritten is what `unsafe` is there for, and that is
+read off the `[N uninit T]` form, not off `T`. Naming a type that does not
+exist does not excuse the missing keyword, so both are reported.
+
+```metall
+[3 uninit Nope]
+```
+
+```error
+test.met:1:11: unknown type: Nope
+    [3 uninit Nope]
+              ^^^^
+test.met:1:1: uninitialized array requires unsafe: write [N of v] to fill it
+    [3 uninit Nope]
+    ^^^^^^^^^^^^^^^
+```
+
+**Unsafe applies only to an uninitialized array**
+
+```metall
+unsafe [3 of Int(5)]
+```
+
+```error
+test.met:1:8: unsafe applies only to an uninitialized array [N uninit T]
+    unsafe [3 of Int(5)]
+           ^^^^^^^^^^^^^
+```
+
+**A fill value is checked even where `unsafe` does not belong**
+
+`unsafe` belongs to `[N uninit T]`, which leaves the elements unwritten, and
+`[3 of Nope(1)]` writes all three, so there is nothing here for the keyword to
+allow. The fill value is written out all the same, so `Nope` is reported too.
+
+```metall
+unsafe [3 of Nope(1)]
+```
+
+```error
+test.met:1:8: unsafe applies only to an uninitialized array [N uninit T]
+    unsafe [3 of Nope(1)]
+           ^^^^^^^^^^^^^^
+test.met:1:14: unknown type: Nope
+    unsafe [3 of Nope(1)]
+                 ^^^^
+```
+
+**Every element of an array literal is checked, whatever the first one turned out to be**
+
+The first element gives the array its element type, and `Nope` gives it none.
+The rest are written out all the same, so `Other` is reported where it stands
+rather than waiting for the first element to be fixed.
+
+```metall
+{
+    [Nope(1), Other(2)]
+}
+```
+
+```error
+test.met:2:6: unknown type: Nope
+    {
+        [Nope(1), Other(2)]
+         ^^^^
+    }
+
+test.met:2:15: unknown type: Other
+    {
+        [Nope(1), Other(2)]
+                  ^^^^^
+    }
+```
+
+**Only an array or a slice may be indexed**
+
+```metall
+{
+    let x = 123
+    x[0]
+}
+```
+
+```error
+test.met:3:5: not an array or slice: Int
+        let x = 123
+        x[0]
+        ^
+    }
+```
+
+**Only an array or a slice may be indexed, and a fun value is neither whatever it takes**
+
+`g` is a fun value however `Nope` turns out, so both messages are reported.
+
+```metall module
+fun f(g fun(Nope) Int) Int {
+    g[0]
+}
+
+fun main() void {
+}
+```
+
+```error
+test.met:1:13: unknown type: Nope
+    fun f(g fun(Nope) Int) Int {
+                ^^^^
+        g[0]
+
+test.met:2:5: not an array or slice: fun(Nope) Int
+    fun f(g fun(Nope) Int) Int {
+        g[0]
+        ^
+    }
+```
+
+**What stands between the brackets is checked whatever is being indexed**
+
+`zs` is bound to nothing, so nothing is indexed here. The index and the range
+are expressions written on their own, so the names inside them are reported
+too, and `zs` is reported once for each line that names it.
+
+```metall
+{
+    zs[Nope(1)]
+    zs[Other(2)..3]
+}
+```
+
+```error
+test.met:2:5: unknown identifier: zs
+    {
+        zs[Nope(1)]
+        ^^
+        zs[Other(2)..3]
+
+test.met:2:8: unknown type: Nope
+    {
+        zs[Nope(1)]
+           ^^^^
+        zs[Other(2)..3]
+
+test.met:3:5: unknown identifier: zs
+        zs[Nope(1)]
+        zs[Other(2)..3]
+        ^^
+    }
+
+test.met:3:8: unknown type: Other
+        zs[Nope(1)]
+        zs[Other(2)..3]
+           ^^^^^
+    }
+```
+
+**An index must be an Int**
+
+```metall
+{
+    let x = [1, 2, 3]
+    x["hello"]
+}
+```
+
+```error
+test.met:3:7: index type mismatch: expected Int, got Str
+        let x = [1, 2, 3]
+        x["hello"]
+          ^^^^^^^
+    }
+```
+
+**Only an array or a slice may be subsliced**
+
+```metall
+{
+    let x = 123
+    x[0..1]
+}
+```
+
+```error
+test.met:3:5: not an array or slice: Int
+        let x = 123
+        x[0..1]
+        ^
+    }
+```
+
+**A subslice bound must be an Int**
+
+```metall
+{
+    let x = [1, 2, 3]
+    x["a"..2]
+}
+```
+
+```error
+test.met:3:7: range bound must be Int, got Str
+        let x = [1, 2, 3]
+        x["a"..2]
+          ^^^
+    }
+```
+
+**A slice has only the members the language gives it**
+
+```metall
+{
+    let @a = Arena()
+    let x = unsafe @a.slice_uninit<Int>(3)
+    x.foo
+}
+```
+
+```error
+test.met:4:5: unknown field or member: foo on []mut Int
+        let x = unsafe @a.slice_uninit<Int>(3)
+        x.foo
+        ^^^^^
+    }
+```
+
+**The members a slice has do not depend on its element type**
+
+Every slice has the same members whatever it holds, and `nonsense` is not one
+of them, so both messages are reported.
+
+```metall module
+fun f(xs []Nope) Int {
+    xs.nonsense
+}
+
+fun main() void {
+}
+```
+
+```error
+test.met:1:12: unknown type: Nope
+    fun f(xs []Nope) Int {
+               ^^^^
+        xs.nonsense
+
+test.met:2:5: unknown field or member: nonsense on []Nope
+    fun f(xs []Nope) Int {
+        xs.nonsense
+        ^^^^^^^^^^^
+    }
+```
+
+**An array has only the members the language gives it**
+
+```metall
+{
+    let x = [1, 2, 3]
+    x.foo
+}
+```
+
+```error
+test.met:3:5: unknown field or member: foo on [3]Int
+        let x = [1, 2, 3]
+        x.foo
+        ^^^^^
+    }
+```
+
+**`[]` with nothing to take its element type from does not compile**
+
+```metall
+[]
+```
+
+```error
+test.met:1:1: cannot infer type of empty slice []
+    []
+    ^^
+```
+
+**Mut binding of array literal subslice is mutable**
+
+```metall
+{
+    mut sut = [3, 2, 4, 1][..]
+    sut[0] = 99
+}
+```
+
+```error
+```
+
+**Mut binding of array construction subslice is mutable**
+
+```metall
+{
+    mut sut = [4 of Int(0)][..]
+    sut[0] = 99
+}
+```
+
+```error
+```
+
+**Rebinding immutable slice param to mut does not make it mutable**
+
+```metall
+{
+    fun foo(s []Int) void {
+        mut s2 = s
+        s2[0] = 99
+    }
+}
+```
+
+```error
+test.met:4:9: cannot assign to element of immutable array or slice
+            mut s2 = s
+            s2[0] = 99
+            ^^^^^
+        }
+```
+
+**A mut binding of a bytes literal may be given another**
+
+```metall
+{
+    mut a = b"abc"
+    a = b"xyz"
+}
+```
+
+```error
+```
+
+**The bytes of a bytes literal cannot be written**
+
+```metall
+{
+    mut a = b"abc"
+    a[0] = U8(99)
+}
+```
+
+```error
+test.met:3:5: cannot assign to element of immutable array or slice
+        mut a = b"abc"
+        a[0] = U8(99)
+        ^^^^
+    }
+```
+
+## References
+
+A reference borrows storage. `&mut` coerces to `&`, never the other way.
+
+**A `&` may be bound to a name**
+
+```metall
+{
+    let x = 5
+    let y = &x
+    y
+}
+```
+
+```error
+```
+
+**A `&mut` may be bound to a name**
+
+```metall
+{
+    mut x = 5
+    let y = &mut x
+    y
+}
+```
+
+```error
+```
+
+**A mut binding may hold a `&`**
+
+```metall
+{
+    let x = 5
+    mut y = &x
+    y
+}
+```
+
+```error
+```
+
+**A `&` may borrow a mut binding**
+
+```metall
+{
+    mut x = 5
+    mut y = &x
+    y
+}
+```
+
+```error
+```
+
+**A field may be borrowed**
+
+```metall
+{
+    struct Foo { one Int }
+
+    let x = Foo(42)
+    let y = &x.one
+    y
+}
+```
+
+```error
+```
+
+**A field of a field may be borrowed**
+
+```metall
+{
+    struct Bar { one Int }
+    struct Foo { bar Bar }
+
+    let x = Foo(Bar(1))
+    let y = &x.bar.one
+    y
+}
+```
+
+```error
+```
+
+**A dereference may be borrowed again**
+
+```metall
+{
+    mut x = 5
+    let y = &mut x
+    let z = &y.*
+    z
+}
+```
+
+```error
+```
+
+**A field of a mut binding may be borrowed `&mut`**
+
+```metall
+{
+    struct Foo { one Int }
+
+    mut x = Foo(42)
+    let y = &mut x.one
+    y
+}
+```
+
+```error
+```
+
+**Deref**
+
+```metall
+{
+    let x = 5
+    let y = &x
+    y.*
+}
+```
+
+```error
+```
+
+**A field may be read while a reference to the struct is bound**
+
+```metall
+{
+    struct Foo { one Str }
+
+    let x = Foo("hello")
+    let y = &x
+    x.one
+}
+```
+
+```error
+```
+
+**Deref assign**
+
+```metall
+{
+    mut x = 1
+    mut y = &mut x
+    y.* = 321
+}
+```
+
+```error
+```
+
+**Nested deref assign**
+
+```metall
+{
+    mut x = 1
+    mut y = &mut x
+    mut z = &mut y
+    y.* = 123
+    z.*.* = 321
+}
+```
+
+```error
+```
+
+**A `&mut` parameter may be written through**
+
+```metall
+{
+    fun foo(a &mut Int) void { a.* = 321 }
+    mut x = 123
+    foo(&mut x)
+}
+```
+
+```error
+```
+
+**A `&` of a mut binding fills a `&Int` parameter**
+
+```metall
+{
+    fun foo(a &Int) void {}
+    mut x = 123
+    foo(&x)
+}
+```
+
+```error
+```
+
+**A `&` of a mut binding fills a `&Int` field**
+
+```metall
+{
+    struct Foo { one &Int }
+    mut x = 1
+    let y = Foo(&x)
+}
+```
+
+```error
+```
+
+**A function may hand back a reference it was given**
+
+```metall
+{
+    fun foo(a &Int) &Int { a }
+    let x = 123
+    foo(&x)
+}
+```
+
+```error
+```
+
+**A `&mut` held in a field may be written through**
+
+```metall
+{
+    struct Foo { one &mut Int }
+
+    mut x = 1
+    let y = Foo(&mut x)
+    y.one.* = 42
+}
+```
+
+```error
+```
+
+**A `&mut` field may be given another reference**
+
+```metall
+{
+    struct Foo { one &mut Int }
+
+    mut x = 1
+    mut y = 2
+    mut z = Foo(&mut x)
+    z.one = &mut y
+    z.one.* = 99
+}
+```
+
+```error
+```
+
+**An immutable slice takes a more permissive element**
+
+Nothing can be written through an immutable slice, so reading its elements at
+a narrower type is safe however deep it sits. `[]mut Int` reads as `[]Int`,
+and so does a slice of them.
+
+```metall
+{
+    let @a = Arena()
+    let buf = unsafe @a.slice_uninit<Int>(8)
+
+    fun take(x [][]Int) Int { 1 }
+
+    _ = take([buf][..])
+}
+```
+
+```error
+```
+
+**An immutable slice takes a more permissive reference element**
+
+```metall
+{
+    mut x = 123
+
+    fun take(a []&Int) Int { 1 }
+
+    _ = take([&mut x][..])
+}
+```
+
+```error
+```
+
+**A mutable slice's element type must match exactly**
+
+```metall
+{
+    mut x = 1
+    mut arr = [&mut x]
+    let s = arr[..]
+    let s2 []mut &Int = s
+}
+```
+
+```error
+test.met:5:25: type mismatch: expected []mut &Int, got []mut &mut Int
+        let s = arr[..]
+        let s2 []mut &Int = s
+                            ^
+    }
+```
+
+**What a `&mut` points at must match exactly**
+
+```metall
+{
+    mut x = 1
+    mut r = &mut x
+    let rr &mut &Int = &mut r
+}
+```
+
+```error
+test.met:4:24: type mismatch: expected &mut &Int, got &mut &mut Int
+        mut r = &mut x
+        let rr &mut &Int = &mut r
+                           ^^^^^^
+    }
+```
+
+**A `&` cannot be bound where a `&mut` is declared**
+
+```metall
+{
+    let x = 1
+    let y &mut Int = &x
+}
+```
+
+```error
+test.met:3:22: type mismatch: expected &mut Int, got &Int
+        let x = 1
+        let y &mut Int = &x
+                         ^^
+    }
+```
+
+**`.*` needs a reference to dereference**
+
+```metall
+{
+    let x = 5
+    x.*
+}
+```
+
+```error
+test.met:3:5: cannot dereference Int
+        let x = 5
+        x.*
+        ^^^
+    }
+```
+
+**A `&` cannot be written through with `.*`**
+
+```metall
+{
+    let x = 5
+    let y = &x
+    y.* = 321
+}
+```
+
+```error
+test.met:4:5: cannot assign through dereference: expected mutable reference, got &Int
+        let y = &x
+        y.* = 321
+        ^^^
+    }
+```
+
+**A value does not fill a `&` parameter on its own**
+
+```metall
+{
+    fun foo(a &Int) void {}
+    let x = 123
+    foo(x)
+}
+```
+
+```error
+test.met:4:9: type mismatch: expected &Int, got Int
+        let x = 123
+        foo(x)
+            ^
+    }
+```
+
+**A `&mut` cannot borrow a let binding**
+
+```metall
+{
+    let x = 123
+    let y = &mut x
+}
+```
+
+```error
+test.met:3:18: cannot borrow x mutably: it is immutable
+        let x = 123
+        let y = &mut x
+                     ^
+    }
+```
+
+**A `&mut` cannot borrow a let binding whose declared type does not exist**
+
+`Nope` does not exist, so nothing says what `x` holds. What may be borrowed
+mutably is read off the binding instead, and `x` is a `let`.
+
+```metall
+{
+    let x Nope = 123
+    let y = &mut x
+}
+```
+
+```error
+test.met:2:11: unknown type: Nope
+    {
+        let x Nope = 123
+              ^^^^
+        let y = &mut x
+
+test.met:3:18: cannot borrow x mutably: it is immutable
+        let x Nope = 123
+        let y = &mut x
+                     ^
+    }
+```
+
+**A `&mut` of a value whose type does not exist is still a mutable reference**
+
+`Nope` does not exist, so nothing says what `h` holds. `&mut h` is written
+`&mut` whatever it points at, so `r` is a mutable reference: a write through it
+and another `&mut` taken out of it are both allowed, and the name is the only
+thing reported.
+
+```metall
+{
+    mut h = Nope(1)
+    let r = &mut h
+    r.data = 2
+    let p = &mut r.data
+}
+```
+
+```error
+test.met:2:13: unknown type: Nope
+    {
+        mut h = Nope(1)
+                ^^^^
+        let r = &mut h
+```
+
+**A `&` does not fill a `&mut` field**
+
+```metall
+{
+    struct Foo { one &mut Int }
+    let x = 123
+    let y = Foo(&x)
+}
+```
+
+```error
+test.met:4:17: type mismatch: expected &mut Int, got &Int
+        let x = 123
+        let y = Foo(&x)
+                    ^^
+    }
+```
+
+**A `&mut` field cannot be assigned a `&`**
+
+```metall
+{
+    struct Foo { one &mut Int }
+
+    mut x = 1
+    mut y = 2
+    mut z = Foo(&mut x)
+    z.one = &y
+}
+```
+
+```error
+test.met:7:13: type mismatch: expected &mut Int, got &Int
+        mut z = Foo(&mut x)
+        z.one = &y
+                ^^
+    }
+```
+
+**A `&mut` parameter is a binding like any other and cannot be assigned**
+
+`&x` is a `&Int` where `a` is declared `&mut Int`, and a parameter is an
+immutable binding, so both are reported.
+
+```metall
+{
+    fun foo(a &mut Int) void {
+        mut x = 1
+        a = &x
+    }
+}
+```
+
+```error
+test.met:4:13: type mismatch: expected &mut Int, got &Int
+            mut x = 1
+            a = &x
+                ^^
+        }
+
+test.met:4:9: cannot assign to immutable a
+            mut x = 1
+            a = &x
+            ^
+        }
+```
+
+## Allocators
+
+An arena is an `@`-bound allocator. Everything it hands out lives as long as
+the arena does.
+
+**An arena is bound with `let @a = Arena()`**
+
+```metall
+let @myalloc = Arena()
+```
+
+```error
+```
+
+**`@a.new` puts a struct in the arena and hands back a reference**
+
+```metall
+{
+    let @myalloc = Arena()
+    struct Foo { one Str }
+
+    let x = @myalloc.new<Foo>(Foo("hello"))
+    x
+}
+```
+
+```error
+```
+
+**An arena may be passed to an `@`-parameter**
+
+```metall
+{
+    fun foo(@a Arena) void {}
+    let @a = Arena()
+    foo(@a)
+}
+```
+
+```error
+```
+
+**An arena allocation may be the block's result**
+
+```metall
+{
+    let @a = Arena()
+    struct Bar { one Str }
+    @a.new<Bar>(Bar("hello"))
+}
+```
+
+```error
+```
+
+**`unsafe @a.slice_uninit<Int>(5)` gives a slice with nothing written**
+
+```metall
+{
+    let @a = Arena()
+    unsafe @a.slice_uninit<Int>(5)
+}
+```
+
+```error
+```
+
+**A struct may have an `@`-field holding an arena**
+
+```metall
+{
+    struct Foo { @myalloc Arena }
+    let @myalloc = Arena()
+    let x = Foo(@myalloc)
+}
+```
+
+```error
+```
+
+**An arena reached through a field allocates like any other**
+
+```metall
+{
+    struct Foo { one Str }
+    struct Bar { @myalloc Arena }
+
+    let @myalloc = Arena()
+    let x = Bar(@myalloc)
+    let y = x.@myalloc.new<Foo>(Foo("hello"))
+}
+```
+
+```error
+```
+
+**`@a.slice` fills every element with the value given**
+
+```metall
+{
+    let @a = Arena()
+    @a.slice<Int>(5, 42)
+}
+```
+
+```error
+```
+
+**An arena bound under any name allocates the same way**
+
+```metall
+{
+    let @myalloc = Arena()
+    @myalloc.slice<Int>(5, 42)
+}
+```
+
+```error
+```
+
+**An uninitialized slice may be bound to a name**
+
+```metall
+{
+    let @a = Arena()
+    let x = unsafe @a.slice_uninit<Int>(5)
+}
+```
+
+```error
+```
+
+**A slice of structs may be left uninitialized**
+
+```metall
+{
+    struct Foo {
+        one Int
+        two Int
+    }
+
+    let @a = Arena()
+    let x = unsafe @a.slice_uninit<Foo>(3)
+}
+```
+
+```error
+```
+
+**A slice of Bool may be filled with false**
+
+```metall
+{
+    let @a = Arena()
+    let x = @a.slice<Bool>(5, false)
+}
+```
+
+```error
+```
+
+**An `@`-binding may be bound to another `@`-binding**
+
+```metall
+{
+    let @a = Arena()
+    let @b = @a
+}
+```
+
+```error
+```
+
+**An `@`-binding may be bound to an arena read out of a field**
+
+```metall
+{
+    struct Foo { @a Arena }
+    fun get(f &Foo) void { let @b = f.@a }
+}
+```
+
+```error
+```
+
+**An `@`-binding must be given an allocator**
+
+```metall
+let @x = 42
+```
+
+```error
+test.met:1:10: allocator binding '@x' must be initialized with an allocator, got Int
+    let @x = 42
+             ^^
+```
+
+**An @-binding holds no allocator when it is given a reference, whatever it refers to**
+
+`p` is a reference however `Nope` turns out, and a reference is not an
+allocator, so both messages are reported.
+
+```metall module
+fun f(p &Nope) void {
+    let @a = p
+}
+
+fun main() void {
+}
+```
+
+```error
+test.met:1:10: unknown type: Nope
+    fun f(p &Nope) void {
+             ^^^^
+        let @a = p
+
+test.met:2:14: allocator binding '@a' must be initialized with an allocator, got &Nope
+    fun f(p &Nope) void {
+        let @a = p
+                 ^
+    }
+```
+
+**Allocator must be bound to an @-identifier**
+
+```metall
+{
+    let @a = Arena()
+    let x = @a
+}
+```
+
+```error
+test.met:3:5: allocators must be bound to an @-identifier (e.g. `let @x = ...`)
+        let @a = Arena()
+        let x = @a
+        ^^^^^^^^^^
+    }
+```
+
+**An @-parameter whose type does not exist is reported once**
+
+`Aren` does not exist, and that is the whole story. Whether `@a` holds an
+allocator is read off its type, and there is no type here to read it off, so
+`Aren` might have been one.
+
+```metall module
+fun use_it(@a Aren) void {
+}
+
+fun main() void {}
+```
+
+```error
+test.met:1:15: unknown type: Aren
+    fun use_it(@a Aren) void {
+                  ^^^^
+    }
+```
+
+**An @-binding whose initializer names nothing is still bound**
+
+`Nope` does not exist, and that is all there is to say about the initializer.
+`@a` is not reported a second time for holding no allocator. The name is bound
+all the same, so `@a.slice` below is not reported as an unknown name, and the
+closure still has to name `@a` in its capture list.
+
+```metall module
+fun main() void {
+    let @a = Nope()
+    _ = @a.slice<Int>(1, 0)
+    _ = fun() void { @a }
+}
+```
+
+```error
+test.met:2:14: unknown type: Nope
+    fun main() void {
+        let @a = Nope()
+                 ^^^^
+        _ = @a.slice<Int>(1, 0)
+
+test.met:4:22: cannot reference "@a" from outer scope
+        _ = @a.slice<Int>(1, 0)
+        _ = fun() void { @a }
+                         ^^
+    }
+```
+
+**An @-identifier cannot be a module-level binding**
+
+An allocator lives as long as the function that made it, and a module has no
+such scope, so there is nowhere for `@a` to end.
+
+```metall module
+let @a = Arena()
+
+fun main() void {}
+```
+
+```error
+test.met:1:1: an @-identifier is only valid inside a function
+    let @a = Arena()
+    ^^^^^^^^^^^^^^^^
+```
+
+**An allocator cannot be a module-level constant either**
+
+Dropping the `@` does not help: what cannot live at module level is the
+allocator, not the spelling.
+
+```metall module
+let a = Arena()
+
+fun main() void {}
+```
+
+```error
+test.met:1:1: an allocator cannot be a module-level constant: create it inside a function
+    let a = Arena()
+    ^^^^^^^^^^^^^^^
+```
+
+**Allocator param must be an @-identifier**
+
+```metall
+{ fun foo(a Arena) void {} }
+```
+
+```error
+test.met:1:11: allocator 'a' must be bound to an @-identifier
+    { fun foo(a Arena) void {} }
+              ^^^^^^^
+```
+
+**@-identifier param must be an allocator**
+
+```metall
+{ fun foo(@x Int) void {} }
+```
+
+```error
+test.met:1:11: @-identifier '@x' must hold an allocator, got Int
+    { fun foo(@x Int) void {} }
+              ^^^^^^
+```
+
+**@-identifier struct field must be an allocator**
+
+```metall
+{ struct Foo { @x Int } }
+```
+
+```error
+test.met:1:16: @-identifier '@x' must hold an allocator, got Int
+    { struct Foo { @x Int } }
+                   ^^^^^^
+```
+
+**Optional allocator must be bound to an @-identifier**
+
+```metall
+{ fun foo(maybe ?Arena) void {} }
+```
+
+```error
+test.met:1:11: allocator 'maybe' must be bound to an @-identifier
+    { fun foo(maybe ?Arena) void {} }
+              ^^^^^^^^^^^^
+```
+
+**@-identifier may hold an optional or result allocator**
+
+```metall
+{ fun foo(@maybe ?Arena, @res !Arena) void {} }
+```
+
+```error
+```
+
+**An @-identifier has to be bound like any other name**
+
+```metall
+{
+    struct Foo { one Str }
+    let x = @myalloc.new<Foo>(Foo("hello"))
+}
+```
+
+```error
+test.met:3:13: unknown identifier: @myalloc
+        struct Foo { one Str }
+        let x = @myalloc.new<Foo>(Foo("hello"))
+                ^^^^^^^^
+    }
+```
+
+**A slice's length must be an Int**
+
+```metall
+{
+    let @a = Arena()
+    unsafe @a.slice_uninit<Int>("hello")
+}
+```
+
+```error
+test.met:3:33: type mismatch: expected Int, got Str
+        let @a = Arena()
+        unsafe @a.slice_uninit<Int>("hello")
+                                    ^^^^^^^
+    }
+```
+
+**A slice's fill value must have the element type**
+
+```metall
+{
+    let @a = Arena()
+    @a.slice<Int>(5, "hello")
+}
+```
+
+```error
+test.met:3:22: type mismatch: expected Int, got Str
+        let @a = Arena()
+        @a.slice<Int>(5, "hello")
+                         ^^^^^^^
+    }
+```
+
+**A function cannot return an allocator**
+
+`Arena` is not a return type a function may have, so `foo` is left with none,
+which is why the empty body is not also reported for producing no `Arena`.
+
+```metall
+fun foo() Arena { }
+```
+
+```error
+test.met:1:11: cannot return an allocator from a function
+    fun foo() Arena { }
+              ^^^^^
+```
+
+**A body is still checked when the return type is an error**
+
+`make` is left with no return type, so its last line is compared against
+nothing and `Arena()` is not reported. The misspelled name above it has
+nothing to do with the return type and is reported like any other.
+
+```metall module
+fun make() Arena {
+    let n = mising_size
+    Arena()
+}
+```
+
+```error
+test.met:1:12: cannot return an allocator from a function
+    fun make() Arena {
+               ^^^^^
+        let n = mising_size
+
+test.met:2:13: unknown identifier: mising_size
+    fun make() Arena {
+        let n = mising_size
+                ^^^^^^^^^^^
+        Arena()
+```
+
+## Format strings
+
+An f-string is a call chain into a StrWriter, so its holes type like
+ordinary arguments.
+
+**Format string is a Str**
+
+```metall fullprelude
+{
+    let @a = Arena()
+    let x = 1
+    f"x is {x}".build(@a)
+}
+```
+
+```error
+```
+
+**Bytes format string is a byte slice**
+
+```metall fullprelude
+{
+    let @a = Arena()
+    let x = 1
+    fb"x is {x}".build(@a)
+}
+```
+
+```error
+```
+
+**A format specifier dispatches to fmt_ext, resolving named arguments by name**
+
+```metall module fullprelude
+struct Hex { v Int }
+
+fun Hex.fmt_ext(h Hex, sw &mut StrWriter, base Int, upper Bool) void {
+    sw.write(h.v)
+}
+
+fun show(h Hex, @a Arena) Str {
+    f"x={h:upper=true, base=16}".build(@a)
+}
+```
+
+```error
+```
+
+**An interpolated value must satisfy HasFmt**
+
+```metall module fullprelude
+struct Point { x Int  y Int }
+
+fun show(p Point, @a Arena) Str {
+    f"point {p}".build(@a)
+}
+```
+
+```error
+test.met:4:5: type test.Point does not satisfy shape HasFmt: missing method fmt
+    fun show(p Point, @a Arena) Str {
+        f"point {p}".build(@a)
+        ^^
+    }
+```
+
+**A format specifier needs an fmt_ext on the type it formats**
+
+```metall module fullprelude
+struct Point { x Int  y Int }
+
+fun show(p Point, @a Arena) Str {
+    f"p={p:base=16}".build(@a)
+}
+```
+
+```error
+test.met:4:5: unknown field or member: fmt_ext on Point
+    fun show(p Point, @a Arena) Str {
+        f"p={p:base=16}".build(@a)
+        ^^
+    }
+```
+
+## Unsafe
+
+The `unsafe` keyword at a call is how the site takes on the obligations an
+unsafe function puts on it, so the keyword and the declaration have to agree
+in both directions.
+
+**the unsafe keyword and the callee must agree**
+
+Calling an unsafe function without the keyword is an error, because nothing
+would mark the site a reader has to check. Writing the keyword on a call that
+needs none is an error too: a keyword that appears where nothing is unsafe
+trains readers to skip over it.
+
+```metall module
+unsafe fun poke(n Int) Int { n }
+
+fun safe_one() Int { 1 }
+
+fun main() void {
+    DebugIntern.print_int(poke(1))
+    DebugIntern.print_int(unsafe poke(2))
+    DebugIntern.print_int(unsafe safe_one())
+}
+```
+
+```error
+test.met:6:27: calling unsafe function requires the unsafe keyword
+    fun main() void {
+        DebugIntern.print_int(poke(1))
+                              ^^^^^^^
+        DebugIntern.print_int(unsafe poke(2))
+
+test.met:8:34: unsafe keyword can only be used on unsafe functions
+        DebugIntern.print_int(unsafe poke(2))
+        DebugIntern.print_int(unsafe safe_one())
+                                     ^^^^^^^^^^
+    }
+```
+
+**The keyword is still demanded when a parameter type does not exist**
+
+Whether a call needs the keyword is read off the word `unsafe` in front of the
+declaration, which is written there whatever the parameter types turn out to
+be. Both calls are held to it exactly as they would be without the typos, and
+the typos are separate things to fix.
+
+```metall module
+unsafe fun poke(n Nope) Int { 1 }
+
+fun safe_one(k Nope) Int { 1 }
+
+fun main() void {
+    DebugIntern.print_int(poke(1))
+    DebugIntern.print_int(unsafe safe_one(1))
+}
+```
+
+```error
+test.met:1:19: unknown type: Nope
+    unsafe fun poke(n Nope) Int { 1 }
+                      ^^^^
+    
+
+test.met:3:16: unknown type: Nope
+    
+    fun safe_one(k Nope) Int { 1 }
+                   ^^^^
+    
+
+test.met:6:27: calling unsafe function requires the unsafe keyword
+    fun main() void {
+        DebugIntern.print_int(poke(1))
+                              ^^^^^^^
+        DebugIntern.print_int(unsafe safe_one(1))
+
+test.met:7:34: unsafe keyword can only be used on unsafe functions
+        DebugIntern.print_int(poke(1))
+        DebugIntern.print_int(unsafe safe_one(1))
+                                     ^^^^^^^^^^^
+    }
+```
+
+**An unsafe function called through a binding still needs the keyword**
+
+```metall module
+extern fun abs(n I32) I32
+fun main() void {
+    let f = abs
+    _ = f(I32(-5))
+}
+```
+
+```error
+test.met:4:9: calling unsafe function requires the unsafe keyword
+        let f = abs
+        _ = f(I32(-5))
+            ^^^^^^^^^^
+    }
+```
+
+**The keyword on a call through a binding is enough**
+
+```metall module
+extern fun abs(n I32) I32
+fun main() void {
+    let f = abs
+    let r = unsafe f(I32(-5))
+    _ = r
+}
+```
+
+```error
+```
+
+**Cannot pass an unsafe function where a safe one is expected**
+
+```metall module
+extern fun abs(n I32) I32
+fun apply(f fun(I32) I32, x I32) I32 {
+    f(x)
+}
+fun main() void {
+    _ = apply(abs, I32(-5))
+}
+```
+
+```error
+test.met:6:15: type mismatch: expected fun(I32) I32, got unsafe sync fun(I32) I32
+    fun main() void {
+        _ = apply(abs, I32(-5))
+                  ^^^
+    }
+```
+
+**A generic unsafe function is unsafe at every type argument**
+
+```metall module
+unsafe fun id<T>(x T) T {
+    x
+}
+fun main() void {
+    _ = id(5)
+}
+```
+
+```error
+test.met:5:9: calling unsafe function requires the unsafe keyword
+    fun main() void {
+        _ = id(5)
+            ^^^^^
+    }
+```
+
+**Extern function requires unsafe to call**
+
+```metall module
+extern fun foo() Int
+fun main() void { _ = foo() }
+```
+
+```error
+test.met:2:23: calling unsafe function requires the unsafe keyword
+    extern fun foo() Int
+    fun main() void { _ = foo() }
+                          ^^^^^
+```
+
+## Noescape
+
+`noescape` binds a reference to the call it crosses. Two things about it hold
+from the written form alone: the annotation sits on a type a reference can
+reach, and it does not split one fun type into two. Whether a body keeps the
+promise is lifetime analysis, not typing.
+
+**noescape on a reference parameter is accepted**
+
+```metall
+{
+    fun read(x noescape &Int) Int { x.* }
+}
+```
+
+```error
+```
+
+**noescape is meaningless on a parameter no reference can reach**
+
+```metall
+{
+    fun first(n noescape Int) Int { n }
+}
+```
+
+```error
+test.met:2:15: noescape is meaningless on a parameter that cannot carry a reference
+    {
+        fun first(n noescape Int) Int { n }
+                  ^^^^^^^^^^^^^^
+    }
+```
+
+**noescape is meaningless on a return type no reference can reach**
+
+```metall
+{
+    fun first(x Int) noescape Int { x }
+}
+```
+
+```error
+test.met:2:31: noescape is meaningless on a return type that cannot carry a reference
+    {
+        fun first(x Int) noescape Int { x }
+                                  ^^^
+    }
+```
+
+**noescape on a type parameter is accepted**
+
+A type parameter may be bound to a reference, so the annotation is not
+meaningless on the declaration.
+
+```metall module
+fun keep<T>(x noescape T) void {}
+
+fun main() void {
+    keep<Int>(1)
+}
+```
+
+```error
+```
+
+**noescape inside a written fun type follows the same rule**
+
+A fun type is held to the same rule wherever it is written: a reference has to
+be able to reach the annotated type. A type parameter may be bound to one, so
+`fun(noescape T) Int` passes.
+
+```metall module
+fun keep<T>(f fun(noescape T) Int) Int { 0 }
+
+fun apply(f fun(noescape &Int) Int) Int {
+    let x = 42
+    f(&x)
+}
+
+fun main() void {
+    DebugIntern.print_int(apply(fun[](v &Int) Int { v.* }))
+}
+```
+
+```error
+```
+
+**noescape on the Int parameter of a fun-typed parameter is meaningless**
+
+```metall module
+fun apply(f fun(noescape Int) Int) Int { f(1) }
+
+fun main() void {
+    DebugIntern.print_int(apply(fun[](n Int) Int { n }))
+}
+```
+
+```error
+test.met:1:26: noescape is meaningless on a parameter that cannot carry a reference
+    fun apply(f fun(noescape Int) Int) Int { f(1) }
+                             ^^^
+    
+```
+
+**noescape on the Int return of a fun-typed field is meaningless**
+
+```metall module
+struct Holder { f fun(&Int) noescape Int }
+
+fun main() void {
+    DebugIntern.print_int(1)
+}
+```
+
+```error
+test.met:1:38: noescape is meaningless on a return type that cannot carry a reference
+    struct Holder { f fun(&Int) noescape Int }
+                                         ^^^
+    
+```
+
+**noescape on the Bool parameter of a fun-typed let is meaningless**
+
+```metall module
+fun main() void {
+    let f fun(noescape Bool) Int = fun[](b Bool) Int { 1 }
+    DebugIntern.print_int(f(true))
+}
+```
+
+```error
+test.met:2:24: noescape is meaningless on a parameter that cannot carry a reference
+    fun main() void {
+        let f fun(noescape Bool) Int = fun[](b Bool) Int { 1 }
+                           ^^^^
+        DebugIntern.print_int(f(true))
+```
+
+**A plain function cannot stand where a noescape parameter is expected**
+
+`noescape` on a parameter is a promise BY the function. Whoever holds the
+expected type relies on it, so a function that promises nothing cannot stand
+there, however well behaved its body happens to be.
+
+```metall module
+fun read(x &Int) Int { x.* }
+
+fun apply(f fun(noescape &Int) Int) Int {
+    let x = 42
+    f(&x)
+}
+
+fun main() void {
+    DebugIntern.print_int(apply(read))
+}
+```
+
+```error
+test.met:9:33: type mismatch: expected fun(noescape &Int) Int, got fun(&Int) Int
+    fun main() void {
+        DebugIntern.print_int(apply(read))
+                                    ^^^^
+    }
+```
+
+**a noescape function is accepted where a plain fun type is expected**
+
+The other direction promises more than the destination requires.
+
+```metall module
+fun read(x noescape &Int) Int { x.* }
+
+fun apply(f fun(&Int) Int) Int {
+    let x = 42
+    f(&x)
+}
+
+fun main() void {
+    DebugIntern.print_int(apply(read))
+}
+```
+
+```error
+```
+
+**a function literal adopts an expected noescape parameter**
+
+A literal takes the annotation from the type it is written for, exactly as it
+takes the expected parameter type, and is then held to it like a declaration.
+
+```metall module
+fun apply(f fun(noescape &Int) Int) Int {
+    let x = 42
+    f(&x)
+}
+
+fun main() void {
+    DebugIntern.print_int(apply(fun[](v &Int) Int { v.* }))
+}
+```
+
+```error
+```
+
+**A function literal adopts an expected noescape parameter whose type does not exist**
+
+`with_temp` takes a `fun(noescape &mut Int) void`, so the literal written for
+it promises `noescape` too, and it promises it however its own parameter type
+reads. `Nope` does not exist, which is the one thing to fix.
+
+```metall module
+fun with_temp(f fun(noescape &mut Int) void) void {
+    mut v = 1
+    f(&mut v)
+}
+
+fun main() void {
+    with_temp(fun[](inner &mut Nope) void {
+    })
+}
+```
+
+```error
+test.met:7:32: unknown type: Nope
+    fun main() void {
+        with_temp(fun[](inner &mut Nope) void {
+                                   ^^^^
+        })
+```
+
+**a plain function is accepted where a noescape return is expected**
+
+`noescape` on a return type is a restriction ON THE CALLER: the result must
+not outlive the call. The destination's callers confine the result whatever
+the function promised, so a function needing no confinement fits.
+
+```metall module
+fun get(x &Int) &Int { x }
+
+fun apply(f fun(&Int) noescape &Int) void {}
+
+fun main() void {
+    apply(get)
+}
+```
+
+```error
+```
+
+**A noescape-returning function cannot stand where a plain return is expected**
+
+The reverse loses the restriction: callers of the destination type keep the
+result past the call, which is exactly what the function said they may not
+do.
+
+```metall module
+fun borrow(x &Int) noescape &Int { x }
+
+fun apply(f fun(&Int) &Int) void {}
+
+fun main() void {
+    apply(borrow)
+}
+```
+
+```error
+test.met:6:11: type mismatch: expected fun(&Int) &Int, got fun(&Int) noescape &Int
+    fun main() void {
+        apply(borrow)
+              ^^^^^^
+    }
+```
+
+## Shadowed names
+
+The minimal prelude's declarations are reached by name from constructs that
+never spell them, so their names are reserved. Everything else may be
+shadowed, and a diagnostic that contrasts two types of one name says which is
+which.
+
+**a declaration may not reuse a minimal-prelude name**
+
+```metall module
+struct Range { lo Int }
+
+fun main() void {
+    DebugIntern.print_int(1)
+}
+```
+
+```error
+test.met:1:8: reserved symbol: Range (defined in prelude)
+    struct Range { lo Int }
+           ^^^^^
+    
+```
+
+**a mismatch between two types of one name names the module of each**
+
+```metall module
+struct Pair { a Int }
+
+fun outer() Pair { Pair(1) }
+
+fun main() void {
+    struct Pair { b Str }
+    let p Pair = outer()
+    DebugIntern.print_str(p.b)
+}
+```
+
+```error
+test.met:7:18: type mismatch: expected Pair, got test.Pair
+        struct Pair { b Str }
+        let p Pair = outer()
+                     ^^^^^^^
+        DebugIntern.print_str(p.b)
+```
+
+**two declarations of one name in one module are told apart by location**
+
+```metall module
+fun main() void {
+    struct P { a Int }
+    fun makeA() P { P(1) }
+    {
+        struct P { b Str }
+        let q P = makeA()
+        DebugIntern.print_str(q.b)
+    }
+}
+```
+
+```error
+test.met:6:19: type mismatch: expected P (test.met:5:9), got P (test.met:2:5)
+            struct P { b Str }
+            let q P = makeA()
+                      ^^^^^^^
+            DebugIntern.print_str(q.b)
+```
+
+**a program may declare a type the standard prelude also declares**
+
+The standard prelude has an `Ordering` of its own, but only the minimal
+prelude's names are reserved. In this program `Ordering` is this enum, with
+these variants and this `label`.
+
+```metall module fullprelude
+enum Ordering U8 = worse | same | better
+
+fun Ordering.label(o Ordering) Str {
+    match o {
+        case Ordering.worse: "worse"
+        case Ordering.same: "same"
+        case Ordering.better: "better"
+    }
+}
+
+fun main() void {
+    let text = Ordering.better.label()
+}
+```
+
+```error
+```
+
+**the shadowed type's own members do not come along with the name**
+
+The prelude's `Ordering` has a `less`, this one has `worse`, `same` and
+`better`. Members belong to the type that declares them, not to its name.
+
+```metall module fullprelude
+enum Ordering U8 = worse | same | better
+
+fun main() void {
+    let o = Ordering.less
+}
+```
+
+```error
+test.met:4:13: unknown member: Ordering.less
+    fun main() void {
+        let o = Ordering.less
+                ^^^^^^^^^^^^^
+    }
+```
+
+**a shadowing declaration leaves the prelude's own uses alone**
+
+`Int.cmp` was written against the prelude's `Ordering` and keeps returning
+it. The program's `Ordering` is a different type that happens to share the
+name, which the message says by naming the module of each.
+
+```metall module fullprelude
+enum Ordering U8 = worse | same | better
+
+fun main() void {
+    let o Ordering = 1.cmp(2)
+}
+```
+
+```error
+test.met:4:22: type mismatch: expected test.Ordering, got Ordering
+    fun main() void {
+        let o Ordering = 1.cmp(2)
+                         ^^^^^^^^
+    }
+```
+
+## Function literal return inference
+
+**a `return` fixes the inferred result alongside the last expression**
+
+A `return` yields from the literal, not from the function around it, so both
+say what `apply` gets back. `a` agrees with its last expression, `b` has only
+the `return` to go on, and `c` says two different things.
+
+```metall module
+fun apply<B>(f fun(Int) B) B {
+    f(1)
+}
+
+fun a() Int {
+    apply(fun(x) {
+        if x > 0 {
+            return 7
+        }
+        8
+    })
+}
+
+fun b() Int {
+    apply(fun(x) {
+        return 7
+    })
+}
+
+fun c() Int {
+    let s = apply(fun(x) {
+        if x > 0 {
+            return 999
+        }
+        "text"
+    })
+    0
+}
+
+fun main() void {}
+```
+
+```error
+test.met:23:13: branch type mismatch: expected Str, got Int
+            if x > 0 {
+                return 999
+                ^^^^^^^^^^
+            }
+```
+
+## Never
+
+`never` is the type of an expression that does not finish, because control
+leaves instead: `panic`, `return`, `break`, `continue`, and a call to anything
+declared `never`. No value ever has the type. In every other way it is an
+ordinary type, so it needs no rule of its own beyond that.
+
+**A branch that leaves drops out and the other branch gives the type**
+
+```metall
+{
+    fun f(c Bool) Int { if c { 1 } else { panic("gone") } }
+    fun g(c Bool) Int { if c { panic("gone") } else { 2 } }
+    fun h(c Bool) Int { if c { return 1 } else { return 2 } }
+}
+```
+
+```error
+```
+
+**A body may be nothing but a panic or a call that never comes back**
+
+```metall
+{
+    fun f() Int { panic("gone") }
+    fun g() never { panic("gone") }
+    fun h() Int { g() }
+}
+```
+
+```error
+```
+
+**Calling an expression that never arrives calls nothing**
+
+`boom()` leaves before it can yield a fun, so nothing is called and no
+argument is ever reached. An argument is written here all the same, so what is
+wrong inside one is still reported.
+
+```metall
+{
+    fun boom() never { panic("gone") }
+    fun a() void { boom()(42) }
+    fun b() void { boom()(nowhere) }
+}
+```
+
+```error
+test.met:4:27: unknown identifier: nowhere
+        fun a() void { boom()(42) }
+        fun b() void { boom()(nowhere) }
+                              ^^^^^^^
+    }
+```
+
+**A binding may take an expression that never arrives**
+
+Nothing reaches either binding, so neither holds a value and neither can.
+Naming the type changes nothing: `never` describes the expression either way.
+
+```metall
+{
+    fun a() void { let x = panic("gone") }
+    fun b() void { let y never = panic("gone") }
+}
+```
+
+```error
+```
+
+**`never` cannot be used as a value**
+
+```metall
+{
+    fun a() void {
+        let x = never
+    }
+}
+```
+
+```error
+test.met:3:17: never is a type, not a value
+        fun a() void {
+            let x = never
+                    ^^^^^
+        }
+```
+
+**A match whose arms all leave has type never**
+
+```metall
+{
+    union Foo = Str | Int
+    fun f(v Foo) Int {
+        let y = match v {
+            case Str: return 1
+            case Int: return 2
+        }
+    }
+}
+```
+
+```error
+```
+
+**never can only be the type of a block's last expression**
+
+Wherever control leaves, the statement after it is not reached. That holds
+however the leaving is written, so `never` can only ever be the type of the
+last expression of a block: anywhere earlier, what follows is dead.
+
+```metall
+{
+    fun a() Int { panic("gone")  1 }
+    fun b() Int { return 1  2 }
+    fun c() Int { let x = panic("gone")  1 }
+}
+```
+
+```error
+test.met:2:34: unreachable code
+    {
+        fun a() Int { panic("gone")  1 }
+                                     ^
+        fun b() Int { return 1  2 }
+
+test.met:3:29: unreachable code
+        fun a() Int { panic("gone")  1 }
+        fun b() Int { return 1  2 }
+                                ^
+        fun c() Int { let x = panic("gone")  1 }
+
+test.met:4:42: unreachable code
+        fun b() Int { return 1  2 }
+        fun c() Int { let x = panic("gone")  1 }
+                                             ^
+    }
+```
+
+**A return leaves whatever value it was written with**
+
+A `return` leaves the function because it is a `return`. What it hands back
+is a separate matter, so what follows it is unreachable even when the value
+names nothing.
+
+```metall
+{
+    fun f() Int {
+        return missing_name
+        1
+    }
+}
+```
+
+```error
+test.met:3:16: unknown identifier: missing_name
+        fun f() Int {
+            return missing_name
+                   ^^^^^^^^^^^^
+            1
+
+test.met:4:9: unreachable code
+            return missing_name
+            1
+            ^
+        }
+```
+
+**Nothing can follow a binding whose value never arrives**
+
+The `match` leaves through every arm, so `y` is never bound and the `0` after
+it never runs. A binding is not a place where control comes back.
+
+```metall
+{
+    union Foo = Str | Int
+    fun f(v Foo) Int {
+        let y = match v {
+            case Str: return 1
+            case Int: return 2
+        }
+        0
+    }
+}
+```
+
+```error
+test.met:8:9: unreachable code
+            }
+            0
+            ^
+        }
+```
+
+**never may be a type argument, and then part of the type cannot be built**
+
+`?never` is `Option<never>`: its `Some` holds a value that cannot exist, so
+`None` is the only one left. A slice of them can only ever be empty.
+
+```metall
+{
+    let x ?never = None()
+    let xs []never = []
+}
+```
+
+```error
+```
+
+**never may be written as storage, and then nothing can build it**
+
+A field, a parameter or a variant may say `never`. Each is simply a thing no
+value fits, so `S` cannot be constructed, `f` cannot be called, and `U` can
+only ever be an `Int`.
+
+```metall
+{
+    struct S { x never }
+    union U = Int | never
+    fun f(x never) void { }
+}
+```
+
+```error
+```
+
+## Shape constraints
+
+A shape is a contract, never a name. Whether one constraint satisfies another
+follows from the funs they declare and the signatures those funs have, so
+two shapes that demand the same things are interchangeable however they are
+declared.
+
+**a shape cannot be the type of a value**
+
+`Show` says what a type must provide, so it has no layout and nothing can
+hold one: neither the parameter `s` of `peek` nor the field `s` of `Holder`.
+A value reaches a shape by constraining a type parameter, `<T Show>`. The
+`Show` written inside `Show`'s own contract is not reported: there the name
+means whichever type is satisfying the shape.
+
+```metall module
+shape Show {
+    fun Show.show(s Show) Int
+}
+
+fun peek(s Show) Int { 1 }
+
+struct Holder {
+    s Show
+}
+
+fun main() void {}
+```
+
+```error
+test.met:8:7: Show is a shape, so it constrains a type parameter (`<T Show>`) rather than typing a value
+    struct Holder {
+        s Show
+          ^^^^
+    }
+
+test.met:5:12: Show is a shape, so it constrains a type parameter (`<T Show>`) rather than typing a value
+    
+    fun peek(s Show) Int { 1 }
+               ^^^^
+```
+
+**a shape's contract names its own shape and no other**
+
+`Show`'s contract may spell `Show`, which stands for whichever type is
+satisfying it. `Ord` is a shape as well, and inside `Show` it stands for
+nothing: `x` could hold no value, so `Ord` is reported where it is written
+and `cmp` cannot be declared at all, rather than becoming a member no type
+could ever provide.
+
+```metall module
+shape Ord {
+    fun Ord.cmp(a Ord) Int
+}
+
+shape Show {
+    fun Show.show(s Show) Int
+    fun Show.cmp(x Ord) Int
+}
+
+fun main() void {}
+```
+
+```error
+test.met:7:20: Ord is a shape, so it constrains a type parameter (`<T Ord>`) rather than typing a value
+        fun Show.show(s Show) Int
+        fun Show.cmp(x Ord) Int
+                       ^^^
+    }
+```
+
+**a constraint satisfies an identically shaped constraint of another name**
+
+The self type stands in both a parameter and the receiver here, so the two
+match only if each shape's mentions of its own self type line up with the
+other's.
+
+```metall module
+shape Reader {
+    fun Reader.read(r &Reader) Int
+    fun Reader.merge(r &Reader, other &Reader) Int
+}
+
+shape Source {
+    fun Source.read(r &Source) Int
+    fun Source.merge(r &Source, other &Source) Int
+}
+
+struct File { fd Int }
+
+fun File.read(f &File) Int { f.fd }
+
+fun File.merge(f &File, other &File) Int { f.fd + other.fd }
+
+fun via_source<T Source>(x &T) Int { x.read() }
+
+fun via_reader<T Reader>(x &T) Int { via_source<T>(x) }
+
+fun main() void {
+    let f = File(3)
+    DebugIntern.print_int(via_reader<File>(&f))
+}
+```
+
+```error
+```
+
+**a constraint satisfies a smaller one of another name**
+
+A shape that demands more than another still guarantees everything the other
+demands.
+
+```metall module
+shape Cmp {
+    pub fun Cmp.cmp(c Cmp, other Cmp) Int
+}
+
+shape CmpFmt {
+    pub fun CmpFmt.cmp(c CmpFmt, other CmpFmt) Int
+    pub fun CmpFmt.rank(f CmpFmt) Int
+}
+
+struct Heap<T Cmp> { data []T }
+
+fun Heap.rank_all<U CmpFmt>(h &Heap<U>) Int { h.data.len }
+
+fun main() void {
+    DebugIntern.print_int(0)
+}
+```
+
+```error
+```
+
+**a constraint of the same name but a different contract does not satisfy**
+
+```metall module
+shape Reader {
+    fun Reader.read(r &Reader) Int
+}
+
+fun outer<T Reader>(x &T) Int { x.read() }
+
+fun main() void {
+    shape Reader {
+        fun Reader.count(r &Reader) Int
+    }
+    fun inner<T Reader>(x &T) Int { outer<T>(x) }
+    DebugIntern.print_int(0)
+}
+```
+
+```error
+test.met:11:37: type parameter T with constraint Reader does not satisfy shape test.Reader
+        }
+        fun inner<T Reader>(x &T) Int { outer<T>(x) }
+                                        ^^^^^^^^
+        DebugIntern.print_int(0)
+```
+
+**a method satisfies a shape fun when a call can reach it**
+
+Satisfaction is whether the method can be CALLED the way the shape promises,
+not whether the two signatures are spelled alike. A method taking its receiver
+by reference serves a shape fun spelled on the plain self type, which is what
+lets a `&mut` method stand in for the value it was reached through.
+
+```metall module
+shape HasEq {
+    pub fun HasEq.eq(a HasEq, other HasEq) Bool
+}
+
+shape Sink {
+    pub fun Sink.take(s Sink, n Int) Int
+}
+
+struct Bag { n Int }
+
+pub fun Bag.eq(b &Bag, other &Bag) Bool { b.n == other.n }
+
+pub fun Bag.take(s &mut Bag, n Int) Int { s.n + n }
+
+fun same<T HasEq>(a T, b T) Bool { a.eq(b) }
+
+fun drain<T Sink>(s T) Int { s.take(1) }
+
+fun main() void {
+    mut bag = Bag(1)
+    DebugIntern.print_bool(same(&mut bag, &mut bag))
+    DebugIntern.print_int(drain(&mut bag))
+}
+```
+
+```error
+```
+
+**A mutable slice satisfies a shape whose fun takes an immutable one**
+
+The prelude's `Slice.eq` takes `[]U`, and a `[]mut Int` is usable wherever a
+`[]Int` is read, so `[]mut Int` has the `eq` that `HasEq` promises. Only the
+prelude declares `Slice`, so the prelude is where a slice gets its members.
+
+```metall module fullprelude
+fun same<T HasEq>(a T, b T) Bool { a.eq(b) }
+
+fun main() void {
+    mut items = [1, 2]
+    let equal = same(items[..], items[..])
+}
+```
+
+```error
+```
+
+**A constrained type parameter's value may call the shape's fun**
+
+```metall
+{
+    shape Showable {
+        fun Showable.show(self Showable) Str
+    }
+    struct Guitar {
+        name Str
+    }
+    fun Guitar.show(g Guitar) Str { g.name }
+    fun display<T Showable>(t T) Str { t.show() }
+
+    display<Guitar>(Guitar("Telecaster"))
+}
+```
+
+```error
+```
+
+**A shape fun written on `&HasValue` is called through a `&T`**
+
+```metall
+{
+    shape HasValue {
+        fun HasValue.val(self &HasValue) Int
+    }
+    struct Foo { one Int }
+    fun Foo.val(self &Foo) Int { self.one }
+    fun peek<T HasValue>(t &T) Int { t.val() }
+
+    let f = Foo(42)
+    peek<Foo>(&f)
+}
+```
+
+```error
+```
+
+**A method taking `&mut` satisfies a shape fun spelled with `&`**
+
+```metall
+{
+    shape HasValue {
+        fun HasValue.val(self &HasValue) Int
+    }
+    struct Foo { one Int }
+    fun Foo.val(self &Foo) Int { self.one }
+    fun peek<T HasValue>(t &mut T) Int { t.val() }
+
+    mut f = Foo(42)
+    peek<Foo>(&mut f)
+}
+```
+
+```error
+```
+
+**A shape fun named on the type parameter is an ordinary function value**
+
+`T.bump` names the fun the constraint promises without calling it. Calling
+`f` later reaches the `bump` of whatever type `bump_it` was called with.
+
+```metall
+{
+    shape Counter {
+        fun Counter.bump(c &mut Counter) void
+    }
+
+    struct C { n Int }
+    fun C.bump(c &mut C) void { c.n += 1 }
+
+    fun bump_it<T Counter>(v &mut T) void {
+        let f = T.bump
+        f(v)
+    }
+
+    mut c = C(0)
+    bump_it(&mut c)
+}
+```
+
+```error
+```
+
+**A shape fun named on a value is an ordinary function value**
+
+`t.get` names the same fun through a value instead of through the type
+parameter. It still takes the receiver, so the call passes `t` itself.
+
+```metall
+{
+    shape Source {
+        fun Source.get(s Source) Str
+    }
+
+    struct Word { w Str }
+    fun Word.get(s Word) Str { s.w }
+
+    fun read<T Source>(t T) Str {
+        let g = t.get
+        g(t)
+    }
+
+    let x Str = read(Word("shaped"))
+}
+```
+
+```error
+```
+
+**A function may constrain two type parameters with different shapes**
+
+```metall
+{
+    shape HasName { fun HasName.name(self HasName) Str }
+    shape HasAge { fun HasAge.age(self HasAge) Int }
+    struct Foo { n Str }
+    struct Bar { a Int }
+    fun Foo.name(f Foo) Str { f.n }
+    fun Bar.age(b Bar) Int { b.a }
+    fun combine<A HasName, B HasAge>(a A, b B) Str { a.name() }
+
+    combine<Foo, Bar>(Foo("x"), Bar(1))
+}
+```
+
+```error
+```
+
+**A shape fun may return the self type**
+
+```metall
+{
+    shape Clonable {
+        fun Clonable.clone(self Clonable) Clonable
+    }
+    struct Foo { x Int }
+    fun Foo.clone(f Foo) Foo { Foo(f.x) }
+    fun dup<T Clonable>(t T) T { t.clone() }
+
+    dup<Foo>(Foo(1))
+}
+```
+
+```error
+```
+
+**A shape fun may take a second value of the self type**
+
+```metall
+{
+    shape Eq {
+        fun Eq.eq(self Eq, other Eq) Bool
+    }
+    struct Num { x Int }
+    fun Num.eq(a Num, b Num) Bool { a.x == b.x }
+    fun same<T Eq>(a T, b T) Bool { a.eq(b) }
+
+    same<Num>(Num(1), Num(1))
+}
+```
+
+```error
+```
+
+**Two structs may satisfy one shape**
+
+```metall
+{
+    shape Showable {
+        fun Showable.show(self Showable) Str
+    }
+    struct A { }
+    struct B { }
+    fun A.show(a A) Str { "a" }
+    fun B.show(b B) Str { "b" }
+    fun display<T Showable>(t T) Str { t.show() }
+
+    let x = display<A>(A())
+    display<B>(B())
+}
+```
+
+```error
+```
+
+**A shape may demand more than one fun**
+
+```metall
+{
+    shape S {
+        fun S.foo(self S) Int
+        fun S.bar(self S) Str
+    }
+    struct X { }
+    fun X.foo(x X) Int { 1 }
+    fun X.bar(x X) Str { "x" }
+    fun test<T S>(t T) Str { let n = t.foo() t.bar() }
+
+    test<X>(X())
+}
+```
+
+```error
+```
+
+**A method on Int makes Int satisfy a shape**
+
+```metall
+{
+    shape Displayable {
+        fun Displayable.display(self Displayable) Int
+    }
+    fun Int.display(i Int) Int { i }
+    fun show<T Displayable>(t T) Int { t.display() }
+
+    show<Int>(42)
+}
+```
+
+```error
+```
+
+**A subset has its root's methods and satisfies shapes through them**
+
+```metall
+{
+    shape Labeled {
+        fun Labeled.label(self Labeled) Str
+    }
+    enum AppErr U32
+    enum IOErr AppErr = file_not_found | broken_pipe
+    fun AppErr.label(e AppErr) Str { e.debug_name }
+    fun describe<T Labeled>(t T) Str { t.label() }
+
+    _ = IOErr.file_not_found.label()
+    describe<IOErr>(IOErr.broken_pipe)
+}
+```
+
+```error
+```
+
+**A subset and its root meet at the root as one type argument**
+
+```metall
+{
+    shape HasEq {
+        fun HasEq.eq(e HasEq, other HasEq) Bool
+    }
+    enum AppErr U32
+    enum IOErr AppErr = file_not_found | broken_pipe
+    fun AppErr.eq(e AppErr, other AppErr) Bool { e == other }
+    fun check<T HasEq>(want T, got T) Bool { want.eq(got) }
+
+    let e AppErr = IOErr.file_not_found
+    check(IOErr.file_not_found, e)
+}
+```
+
+```error
+```
+
+**Two subsets of one open enum meet at their root**
+
+`IOErr` and `NetErr` are two subsets of `AppErr`, neither of them the other.
+One type parameter takes both, because what they have in common is that they
+are `AppErr` values, and that is what `T` becomes.
+
+```metall
+{
+    enum AppErr U32
+    enum IOErr AppErr = file_not_found | broken_pipe
+    enum NetErr AppErr = timeout
+
+    fun both<T>(a T, b T) T { a }
+
+    let x AppErr = both(IOErr.file_not_found, NetErr.timeout)
+}
+```
+
+```error
+```
+
+**A union that lists `AppErr` accepts an `IOErr`**
+
+`IOErr` is a subset of `AppErr`, so `IOErr.oops` is an `AppErr`. `U` holds an
+`AppErr`, so it holds this one.
+
+```metall module
+enum AppErr U32
+enum IOErr AppErr = oops
+
+union U = AppErr | Str
+
+fun main() void {
+    let u U = IOErr.oops
+}
+```
+
+```error
+```
+
+**Two subsets meet at their root whichever one comes first**
+
+```metall
+{
+    enum AppErr U32
+    enum IOErr AppErr = file_not_found | broken_pipe
+    enum NetErr AppErr = timeout
+
+    fun both<T>(a T, b T) T { a }
+
+    let x AppErr = both(NetErr.timeout, IOErr.broken_pipe)
+}
+```
+
+```error
+```
+
+**A type parameter satisfies its own constraint**
+
+```metall
+{
+    shape Displayable {
+        fun Displayable.display(self Displayable) Int
+    }
+    fun Int.display(i Int) Int { i }
+    fun show<T Displayable>(t T) Int { t.display() }
+    fun wrap<K Displayable>(k K) Int { show<K>(k) }
+
+    wrap<Int>(7)
+}
+```
+
+```error
+```
+
+**A type parameter bound by a bigger shape satisfies a smaller one**
+
+```metall
+{
+    shape Fmt {
+        fun Fmt.fmt(self Fmt, x Int) Int
+    }
+    shape EqFmt {
+        fun EqFmt.eq(self EqFmt, other EqFmt) Bool
+        fun EqFmt.fmt(self EqFmt, x Int) Int
+    }
+    fun Int.fmt(i Int, x Int) Int { i + x }
+    fun Int.eq(i Int, other Int) Bool { true }
+    fun format<T Fmt>(t T, x Int) Int { t.fmt(x) }
+    fun compare_and_format<T EqFmt>(a T, b T, x Int) Int {
+        if a.eq(b) { format<T>(a, x) } else { 0 }
+    }
+
+    compare_and_format<Int>(1, 2, 3)
+}
+```
+
+```error
+```
+
+**A generic struct may satisfy a shape**
+
+```metall
+{
+    shape Displayable {
+        fun Displayable.display(self Displayable) Int
+    }
+    struct Wrapper<T> { value T }
+    fun Wrapper.display<U Displayable>(w Wrapper<U>) Int { w.value.display() }
+    fun Int.display(i Int) Int { i }
+    fun show<T Displayable>(t T) Int { t.display() }
+
+    show<Wrapper<Int>>(Wrapper<Int>(42))
+}
+```
+
+```error
+```
+
+**A shape may declare a type parameter**
+
+```metall
+{
+    shape Seq<T> {
+        fun Seq.next(it Seq) ?T
+    }
+    struct Counter { cur Int max Int }
+    fun Counter.next(r Counter) ?Int {
+        if r.cur >= r.max { return None() }
+        Option(r.cur)
+    }
+    fun sum<T Seq<Int>>(it T) Int { 0 }
+
+    sum<Counter>(Counter(0, 10))
+}
+```
+
+```error
+```
+
+**A shape's type parameter fixes what its fun returns**
+
+```metall
+{
+    shape Seq<T> {
+        fun Seq.next(it &mut Seq) ?T
+    }
+    struct Nums { i Int }
+    fun Nums.next(n &mut Nums) ?Int { let v = n.i n.i = n.i + 1 Option(v) }
+    fun first<E, T Seq<E>>(it &mut T) ?E { it.next() }
+
+    mut n = Nums(0)
+    first<Int, Nums>(&mut n)
+}
+```
+
+```error
+```
+
+**A call may take both type arguments from the argument's own type**
+
+```metall
+{
+    shape Seq<T> {
+        fun Seq.next(it &mut Seq) ?T
+    }
+    struct Nums { i Int }
+    fun Nums.next(n &mut Nums) ?Int { let v = n.i n.i = n.i + 1 Option(v) }
+    fun first<E, T Seq<E>>(it &mut T) ?E { it.next() }
+
+    mut n = Nums(0)
+    first(&mut n)
+}
+```
+
+```error
+```
+
+**a shape may not declare one method twice**
+
+```metall
+{
+    shape S {
+        fun S.foo(s S) Int
+        fun S.foo(s S) Str
+    }
+}
+```
+
+```error
+test.met:4:13: symbol already defined: S.foo
+            fun S.foo(s S) Int
+            fun S.foo(s S) Str
+                ^^^^^
+        }
+```
+
+**A shape's associated type must appear somewhere in its contract**
+
+`Item` is filled in by whichever type satisfies `Marker`, and only a signature
+in the contract carries it there. `Marker` declares no funs, so nothing at a
+use site would ever fix `Item`.
+
+```metall
+{
+    shape Marker<Item> {}
+}
+```
+
+```error
+test.met:2:18: unused associated type: Item is not used by the shape contract
+    {
+        shape Marker<Item> {}
+                     ^^^^
+    }
+```
+
+**A constraint still holds at a call whose function has an unknown parameter type**
+
+The constraint is written in the angle brackets and `tag`'s type after them,
+so a typo in one leaves the other standing. `Quiet` has no `greet`, so it does
+not satisfy `Greeter`, and that is what the call is reported for.
+
+```metall module
+shape Greeter {
+    fun Greeter.greet(g Greeter) Str
+}
+
+struct Quiet { n Int }
+
+fun call<G Greeter>(g G, tag Nope) Str { g.greet() }
+
+fun main() void {
+    let s = call(Quiet(1), 2)
+}
+```
+
+```error
+test.met:7:30: unknown type: Nope
+    
+    fun call<G Greeter>(g G, tag Nope) Str { g.greet() }
+                                 ^^^^
+    
+
+test.met:10:13: type test.Quiet does not satisfy shape Greeter: missing method greet
+    fun main() void {
+        let s = call(Quiet(1), 2)
+                ^^^^^^^^^^^^^^^^^
+    }
+```
+
+**A shape fun whose type does not exist still demands the method, not its signature**
+
+`Nope` does not exist, so `Zeroed.zero` never says what `zero` takes.
+`Counter` has a `zero`, which is all the contract can demand of it, so neither
+its signature nor the arguments at `t.zero(0)` are reported. Every other fun
+of the contract is a demand of its own, so the missing `one` is reported.
+
+```metall module
+shape Zeroed {
+    fun Zeroed.zero(z Zeroed, step Nope) Int
+    fun Zeroed.one(z Zeroed) Int
+}
+
+struct Counter { n Int }
+
+fun Counter.zero(c Counter, step Int) Int { 0 }
+
+fun reset<T Zeroed>(t T) Int { t.zero(0) }
+
+fun main() void {
+    let r = reset(Counter(1))
+}
+```
+
+```error
+test.met:2:36: unknown type: Nope
+    shape Zeroed {
+        fun Zeroed.zero(z Zeroed, step Nope) Int
+                                       ^^^^
+        fun Zeroed.one(z Zeroed) Int
+
+test.met:13:13: type test.Counter does not satisfy shape Zeroed: missing method one
+    fun main() void {
+        let r = reset(Counter(1))
+                ^^^^^^^^^^^^^^^^^
+    }
+```
+
+**A shape fun naming an unknown type still demands a method of that name**
+
+Whether `Foo` has a method called `foo` does not depend on the contract's
+signature, so `Nope` does not excuse it and `Foo` does not satisfy `S`. Only
+the demands that compare the two signatures wait on the typo.
+
+```metall module
+shape S {
+    fun S.foo(s S, x Nope) Int
+}
+
+struct Foo {
+    n Int
+}
+
+fun bar<T S>(t T) Int {
+    t.foo(1)
+}
+
+fun main() void {
+    DebugIntern.print_int(bar(Foo(1)))
+}
+```
+
+```error
+test.met:2:22: unknown type: Nope
+    shape S {
+        fun S.foo(s S, x Nope) Int
+                         ^^^^
+    }
+
+test.met:14:27: type test.Foo does not satisfy shape S: missing method foo
+    fun main() void {
+        DebugIntern.print_int(bar(Foo(1)))
+                              ^^^^^^^^^^^
+    }
+```
+
+**A shape fun naming an unknown type still demands pub and its parameter count**
+
+`pub` is written beside the fun rather than inside its types, so `Greet`
+demands a public `greet` even though `Nope` does not exist, and `Foo.greet` is
+not public. How many parameters `Greet.greet` takes sits beside the types too,
+so `t.greet()` is one argument short.
+
+```metall module
+shape Greet {
+    pub fun Greet.greet(g &Greet, x Nope) Str
+}
+
+struct Foo {
+    name Str
+}
+
+fun Foo.greet(f &Foo) Str {
+    f.name
+}
+
+fun show<T Greet>(t &T) Str {
+    t.greet()
+}
+
+fun main() void {
+    let f = Foo("hi")
+    _ = show<Foo>(&f)
+}
+```
+
+```error
+test.met:2:37: unknown type: Nope
+    shape Greet {
+        pub fun Greet.greet(g &Greet, x Nope) Str
+                                        ^^^^
+    }
+
+test.met:14:5: missing argument: x
+    fun show<T Greet>(t &T) Str {
+        t.greet()
+        ^^^^^^^^^
+    }
+
+test.met:19:9: type test.Foo does not satisfy shape Greet: method greet must be public
+        let f = Foo("hi")
+        _ = show<Foo>(&f)
+            ^^^^^^^^^
+    }
+```
+
+**A shape fun naming an unknown type fixes no associated type**
+
+`Item` is filled in by whatever satisfies `Source`, and the only signature
+that could say what fills it names `Nope`. `Counter` is therefore not taken to
+satisfy `Source`, `S.Item` is never `Int`, and the `?Int` binding is not
+reported. `Source.next` is still written with two parameters, so `s.next()` is
+one argument short.
+
+```metall module
+shape Source<Item> {
+    fun Source.next(s &mut Source, step Nope) ?Item
+}
+
+struct Counter { value Int }
+
+fun Counter.next(c &mut Counter) ?Int { c.value }
+
+fun first<S Source>(s &mut S) ?S.Item { s.next() }
+
+fun main() void {
+    mut c = Counter(3)
+    let x ?Int = first(&mut c)
+}
+```
+
+```error
+test.met:2:41: unknown type: Nope
+    shape Source<Item> {
+        fun Source.next(s &mut Source, step Nope) ?Item
+                                            ^^^^
+    }
+
+test.met:9:41: missing argument: step
+    
+    fun first<S Source>(s &mut S) ?S.Item { s.next() }
+                                            ^^^^^^^^
+```
+
+**A shape's unknown type argument still demands a method of that name**
+
+`Show<Nope>` still names `Show`, and which methods `Show` demands is written
+where `Show` is declared, not between the brackets at the use. `Int` has no
+`render` however `A` was meant to turn out.
+
+```metall module
+shape Show<A> {
+    fun Show.render(self Show) A
+}
+
+fun show_all<T Show<Nope>>(x T) Int {
+    1
+}
+
+fun main() void {
+    DebugIntern.print_int(show_all(1))
+}
+```
+
+```error
+test.met:5:21: unknown type: Nope
+    
+    fun show_all<T Show<Nope>>(x T) Int {
+                        ^^^^
+        1
+
+test.met:10:27: type Int does not satisfy shape Show: missing method render
+    fun main() void {
+        DebugIntern.print_int(show_all(1))
+                              ^^^^^^^^^^^
+    }
+```
+
+**A shape's unknown type argument still demands pub**
+
+`pub` is written beside the fun rather than inside its types, so `Show` demands
+a public `render` however `A` was meant to turn out, and `Card.render` is not
+public.
+
+```metall module
+shape Show<A> {
+    pub fun Show.render(self Show) A
+}
+
+struct Card {
+    n Int
+}
+
+fun Card.render(self Card) Int {
+    1
+}
+
+fun show_all<T Show<Nope>>(x T) Int {
+    1
+}
+
+fun main() void {
+    DebugIntern.print_int(show_all(Card(1)))
+}
+```
+
+```error
+test.met:13:21: unknown type: Nope
+    
+    fun show_all<T Show<Nope>>(x T) Int {
+                        ^^^^
+        1
+
+test.met:18:27: type test.Card does not satisfy shape Show: method render must be public
+    fun main() void {
+        DebugIntern.print_int(show_all(Card(1)))
+                              ^^^^^^^^^^^^^^^^^
+    }
+```
+
+**A shape's unknown type argument only excuses the funs that name it**
+
+`Two.h` mentions `A` nowhere, so nothing about it waits on the typo and `P` is
+short of it. `Two.f` does name `A`, so only its signature goes uncompared.
+
+```metall module
+shape Two<A> {
+    fun Two.f(self Two, y A) Int
+    fun Two.h(self Two) Int
+}
+
+struct P {
+    n Int
+}
+
+fun P.f(self P, y Int) Int {
+    1
+}
+
+fun g<T Two<Nope>>(x T) Int {
+    1
+}
+
+fun main() void {
+    DebugIntern.print_int(g(P(1)))
+}
+```
+
+```error
+test.met:14:13: unknown type: Nope
+    
+    fun g<T Two<Nope>>(x T) Int {
+                ^^^^
+        1
+
+test.met:19:27: type test.P does not satisfy shape Two: missing method h
+    fun main() void {
+        DebugIntern.print_int(g(P(1)))
+                              ^^^^^^^
+    }
+```
+
+**One shape guarantees another only where the two signatures can be compared**
+
+Whether `Drain` guarantees what `Sink` demands follows from comparing the two
+contracts' signatures. `Sink.take` has no return type, so there is no
+comparison to make and `sink_it(u)` is not reported.
+
+```metall module
+shape Sink {
+    fun Sink.take(s Sink, n Int) Nope
+}
+
+shape Drain {
+    fun Drain.take(d Drain, n Int) Int
+}
+
+fun sink_it<T Sink>(t T) void {}
+
+fun drain_it<U Drain>(u U) void { sink_it(u) }
+```
+
+```error
+test.met:2:34: unknown type: Nope
+    shape Sink {
+        fun Sink.take(s Sink, n Int) Nope
+                                     ^^^^
+    }
+```
+
+**A type parameter whose bound is an error promises nothing**
+
+A bound is the whole of what a type parameter provides. `Nope` does not exist
+and `Int` is not a shape, so neither bound stands, and `t.count()` and
+`u.count()` are not reported on top of the bounds themselves.
+
+```metall
+{
+    fun show<T Nope>(t T) Int { t.count() }
+    fun tell<U Int>(u U) Int { u.count() }
+}
+```
+
+```error
+test.met:2:16: unknown type: Nope
+    {
+        fun show<T Nope>(t T) Int { t.count() }
+                   ^^^^
+        fun tell<U Int>(u U) Int { u.count() }
+
+test.met:3:16: constraint must be a shape
+        fun show<T Nope>(t T) Int { t.count() }
+        fun tell<U Int>(u U) Int { u.count() }
+                   ^^^
+    }
+```
+
+**A call is still held to the signature when the bound is an error**
+
+There is no contract left for `T` to provide anything. The rest of the
+declaration is written out and still says what the call means: `show` takes
+one argument and returns an `Int`, so both lines below are reported.
+
+```metall
+{
+    fun show<T Nope>(t T) Int { 1 }
+    let a = show(1, 2)
+    let b Str = show(3)
+}
+```
+
+```error
+test.met:2:16: unknown type: Nope
+    {
+        fun show<T Nope>(t T) Int { 1 }
+                   ^^^^
+        let a = show(1, 2)
+
+test.met:3:13: expected at most 1 arguments, got 2
+        fun show<T Nope>(t T) Int { 1 }
+        let a = show(1, 2)
+                ^^^^^^^^^^
+        let b Str = show(3)
+
+test.met:4:17: type mismatch: expected Str, got Int
+        let a = show(1, 2)
+        let b Str = show(3)
+                    ^^^^^^^
+    }
+```
+
+**an unconstrained type parameter has no members**
+
+```metall module
+struct Guitar {
+    value Int
+}
+
+fun Guitar.answer(g Guitar) Int {
+    g.value
+}
+
+fun unchecked<T>(x T) Int {
+    x.answer()
+}
+
+fun main() void {
+    DebugIntern.print_int(unchecked(Guitar(42)))
+}
+```
+
+```error
+test.met:10:5: unconstrained type parameter has no fields or methods: T
+    fun unchecked<T>(x T) Int {
+        x.answer()
+        ^^^^^^^^
+    }
+```
+
+**an unconstrained type parameter cannot be iterated**
+
+A loop reaches for `next` on the type it is given. `T` promises nothing, so
+there is nowhere to look, exactly as when a member is reached with a dot.
+
+```metall
+{
+    fun count<T>(x T) Int {
+        mut n = 0
+        for v in x {
+            n += 1
+        }
+        n
+    }
+}
+```
+
+```error
+test.met:4:18: unconstrained type parameter has no fields or methods: T
+            mut n = 0
+            for v in x {
+                     ^
+                n += 1
+```
+
+**a constrained type parameter has only what its constraint declares**
+
+`Enum` promises the backing type `T.Item` and nothing else. `tag` and
+`debug_name` live on concrete enum types, so a `T Enum` value has no member
+to reach for.
+
+```metall
+{
+    fun tag_of<T Enum>(v T) Int { v.tag }
+}
+```
+
+```error
+test.met:2:35: shape Enum<Item> (constraint on T) has no member tag; available: []
+    {
+        fun tag_of<T Enum>(v T) Int { v.tag }
+                                      ^^^^^
+    }
+```
+
+**a type parameter may not appear in its own bound**
+
+`<T Comparable<T>>` is reaching for a contract whose funs speak of the type
+satisfying it, which is what the self type inside a shape already gives. Write
+`<T Comparable>`. With no bound left, `a.cmp(b)` has nothing to reach for.
+
+```metall
+{
+    shape Comparable<T> {
+        fun Comparable.cmp(self Comparable, other T) Int
+    }
+    fun mymax<T Comparable<T>>(a T, b T) T { if a.cmp(b) > 0 { a } else { b } }
+}
+```
+
+```error
+test.met:5:15: type parameter "T" may not appear in its own bound; use a self-type shape (e.g. `<T Comparable>`)
+        }
+        fun mymax<T Comparable<T>>(a T, b T) T { if a.cmp(b) > 0 { a } else { b } }
+                  ^
+    }
+
+test.met:5:49: unconstrained type parameter has no fields or methods: T
+        }
+        fun mymax<T Comparable<T>>(a T, b T) T { if a.cmp(b) > 0 { a } else { b } }
+                                                    ^^^^^
+    }
+```
+
+**A shape demanding a pub fun is satisfied by a pub method**
+
+```metall module
+shape Greet { pub fun Greet.greet(g &Greet) Str }
+struct Foo { name Str }
+pub fun Foo.greet(f &Foo) Str { f.name }
+fun foo<T Greet>(t &T) Str { t.greet() }
+fun main() void { let f = Foo("hi") _ = foo<Foo>(&f) }
+```
+
+```error
+```
+
+**A shape demanding a pub fun is not satisfied by a private method**
+
+```metall module
+shape Greet { pub fun Greet.greet(g &Greet) Str }
+struct Foo { name Str }
+fun Foo.greet(f &Foo) Str { f.name }
+fun foo<T Greet>(t &T) Str { t.greet() }
+fun main() void { let f = Foo("hi") _ = foo<Foo>(&f) }
+```
+
+```error
+test.met:5:41: type test.Foo does not satisfy shape Greet: method greet must be public
+    fun foo<T Greet>(t &T) Str { t.greet() }
+    fun main() void { let f = Foo("hi") _ = foo<Foo>(&f) }
+                                            ^^^^^^^^
+```
+
+**A shape demanding a private fun is not satisfied by a pub method**
+
+```metall module
+shape Greet { fun Greet.greet(g &Greet) Str }
+struct Foo { name Str }
+pub fun Foo.greet(f &Foo) Str { f.name }
+fun foo<T Greet>(t &T) Str { t.greet() }
+fun main() void { let f = Foo("hi") _ = foo<Foo>(&f) }
+```
+
+```error
+test.met:5:41: type test.Foo does not satisfy shape Greet: method greet must not be public
+    fun foo<T Greet>(t &T) Str { t.greet() }
+    fun main() void { let f = Foo("hi") _ = foo<Foo>(&f) }
+                                            ^^^^^^^^
+```
+
+**A struct's constrained type parameter keeps its shape inside methods**
+
+```metall
+{
+    shape Same { fun Same.same(a Same, b Same) Bool }
+    struct Score { n Int }
+    fun Score.same(a Score, b Score) Bool { a.n == b.n }
+    struct EqualBox<T Same> { value T }
+    fun EqualBox.same(a EqualBox, b EqualBox) Bool { a.value.same(b.value) }
+
+    let x Bool = EqualBox(Score(1)).same(EqualBox(Score(1)))
+}
+```
+
+```error
+```
+
+**A method's own constrained type parameter may spell the owner's argument**
+
+```metall
+{
+    shape Same { fun Same.same(a Same, b Same) Bool }
+    struct Score { n Int }
+    fun Score.same(a Score, b Score) Bool { a.n == b.n }
+    struct Box<T> { value T }
+    fun Box.same<U Same>(a Box<U>, b Box<U>) Bool { a.value.same(b.value) }
+
+    let x Bool = Box<Score>(Score(1)).same(Box<Score>(Score(1)))
+}
+```
+
+```error
+```
+
+**An associated type must be introduced before it is projected**
+
+```metall
+{
+    shape Cell<Value> { fun Cell.get(c Cell) Value }
+    struct Pair<Right Cell<Left.Value>, Left Cell> {
+        right Right
+        left Left
+    }
+}
+```
+
+```error
+test.met:3:28: unknown type: Left
+        shape Cell<Value> { fun Cell.get(c Cell) Value }
+        struct Pair<Right Cell<Left.Value>, Left Cell> {
+                               ^^^^
+            right Right
+```
+
+**An explicit shape argument introduces the associated type**
+
+```metall
+{
+    shape Source<Item> { fun Source.next(s &mut Source) ?Item }
+    struct Counter { value Int }
+    fun Counter.next(c &mut Counter) ?Int { c.value }
+    fun first<S Source<Int>>(s &mut S) ?S.Item { s.next() }
+
+    mut c = Counter(3)
+    let x ?Int = first(&mut c)
+}
+```
+
+```error
+```
+
+**An explicit shape argument fixes the associated type**
+
+```metall
+{
+    shape Source<Item> { fun Source.next(s &mut Source) ?Item }
+    struct Counter { value Int }
+    fun Counter.next(c &mut Counter) ?Int { c.value }
+    fun use_item<S Source<Int>>(s &mut S, value S.Item) void {
+        _ = s
+        _ = value
+    }
+
+    mut c = Counter(3)
+    use_item(&mut c, "wrong")
+}
+```
+
+```error
+test.met:11:22: type mismatch: expected Int, got Str
+        mut c = Counter(3)
+        use_item(&mut c, "wrong")
+                         ^^^^^^^
+    }
+```
+
+**A shape's type parameter follows from the type that implements it**
+
+`Counter` never says what its `Item` is. Its `next` returns `?Int`, and the
+shape says `next` returns `?Item`, so `Item` is `Int`. Writing `Source<Int>`
+would say the same thing again, which is why `<S Source>` is enough and
+`S.Item` still means `Int`.
+
+```metall
+{
+    shape Source<Item> { fun Source.next(s &mut Source) ?Item }
+
+    struct Counter { value Int }
+    fun Counter.next(c &mut Counter) ?Int { c.value }
+
+    fun first<S Source>(s &mut S) ?S.Item { s.next() }
+
+    mut c = Counter(3)
+    let x ?Int = first(&mut c)
+}
+```
+
+```error
+```
+
+**A shape's type parameter can be used as a parameter type**
+
+```metall
+{
+    shape Source<Item> { fun Source.next(s &mut Source) ?Item }
+
+    struct Counter { value Int }
+    fun Counter.next(c &mut Counter) ?Int { c.value }
+
+    fun feed<S Source>(s &mut S, v S.Item) void {
+        _ = s
+        _ = v
+    }
+
+    mut c = Counter(3)
+    feed(&mut c, "wrong")
+}
+```
+
+```error
+test.met:13:18: type mismatch: expected Int, got Str
+        mut c = Counter(3)
+        feed(&mut c, "wrong")
+                     ^^^^^^^
+    }
+```
+
+**A call that offers only a projection must spell its type argument**
+
+`from_tag` takes an `Int`, but it takes it as `T.Item`, the backing type of
+whatever enum `T` is, and any number of enums are backed by `Int`. The
+argument cannot say which one is meant, so the call has to spell it out.
+
+```metall
+{
+    fun from_tag<T Enum>(t T.Item) ?T { None() }
+    from_tag(1)
+}
+```
+
+```error
+test.met:3:5: cannot infer type argument T for from_tag
+        fun from_tag<T Enum>(t T.Item) ?T { None() }
+        from_tag(1)
+        ^^^^^^^^^^^
+    }
+```
+
+**A fixed return type cannot stand where the shape's type parameter belongs**
+
+`<S Source>` accepts any `Source`, and different ones produce different types,
+so a function taking any of them cannot promise `?Int`. Write `?S.Item` to
+return whatever that particular `S` produces, or `<S Source<Int>>` to accept
+only the ones producing `Int`.
+
+```metall
+{
+    shape Source<Item> { fun Source.next(s &mut Source) ?Item }
+
+    struct Counter { value Int }
+    fun Counter.next(c &mut Counter) ?Int { c.value }
+
+    fun first<S Source>(s &mut S) ?Int { s.next() }
+}
+```
+
+```error
+test.met:7:42: type mismatch: expected Option<Int>, got Option<S.Item>
+    
+        fun first<S Source>(s &mut S) ?Int { s.next() }
+                                             ^^^^^^^^
+    }
+```
+
+**A type's methods must agree about what the shape's type parameter is**
+
+`Pair` says `first` and `second` both produce `Item`. `Mixed.first` gives an
+`Int` and `Mixed.second` a `Str`, so no single `Item` fits and `Mixed` does
+not satisfy `Pair`.
+
+```metall
+{
+    shape Pair<Item> {
+        fun Pair.first(p Pair) Item
+        fun Pair.second(p Pair) Item
+    }
+
+    struct Mixed { value Int }
+    fun Mixed.first(m Mixed) Int { m.value }
+    fun Mixed.second(m Mixed) Str { "no" }
+
+    fun take<P Pair>(p P) P.Item { p.first() }
+
+    let x = take(Mixed(1))
+}
+```
+
+```error
+test.met:13:13: type Mixed does not satisfy shape Pair: method second has signature fun(Mixed) Str, expected fun(Mixed) Int
+    
+        let x = take(Mixed(1))
+                ^^^^^^^^^^^^^^
+    }
+```
+
+**A struct's type parameter can be constrained by a shape and used the same way**
+
+```metall
+{
+    shape Source<Item> { fun Source.next(s &mut Source) ?Item }
+
+    struct Counter { value Int }
+    fun Counter.next(c &mut Counter) ?Int { c.value }
+
+    struct Pipeline<In Source> { source In }
+    fun Pipeline.first(p &mut Pipeline) ?In.Item {
+        (&mut p.source).next()
+    }
+
+    mut p = Pipeline(Counter(3))
+    let x ?Int = (&mut p).first()
+}
+```
+
+```error
+```
+
+**A field written as a projection does not stop the type arguments following from the values**
+
+`Mapped` leaves both `In` and `Out` to follow from the arguments. `In` is
+`IntCell`, which makes `In.Value` be `Int`, and `Out` comes from `add1`.
+Neither has to be written at the construction.
+
+```metall
+{
+    shape Cell<Value> { fun Cell.get(c Cell) Value }
+
+    struct IntCell { value Int }
+    fun IntCell.get(c IntCell) Int { c.value }
+
+    struct Mapped<In Cell, Out> {
+        input In
+        map fun(In.Value) Out
+    }
+    fun Mapped.value(m Mapped) Out { m.map(m.input.get()) }
+
+    fun add1(x Int) Int { x + 1 }
+
+    let x Int = Mapped(IntCell(4), add1).value()
+}
+```
+
+```error
+```
+
+**A type parameter may declare a default**
+
+`Pair` is written with one argument, so `B` takes the `Int` it declared.
+
+```metall
+{
+    struct Pair<A, B = Int> {
+        a A
+        b B
+    }
+
+    let x Pair<Str, Int> = Pair<Str>("hello", 42)
+}
+```
+
+```error
+```
+
+**A default fills a parameter no argument reached**
+
+`MyResult(42)` says what `T` is and nothing about `E`, which takes its default
+rather than being reported as unknown.
+
+```metall
+{
+    union MyResult<T, E = Bool> = T | E
+
+    let r MyResult<Int, Bool> = MyResult(42)
+}
+```
+
+```error
+```
+
+**A function's type parameter may declare a default**
+
+```metall
+{
+    shape ToStr {
+        fun ToStr.to_str(self ToStr) Str
+    }
+
+    fun Str.to_str(s Str) Str { s }
+
+    fun show<T ToStr = Str>(x T) Str { x.to_str() }
+
+    let s Str = show("hello")
+}
+```
+
+```error
+```
+
+**A default must satisfy the constraint on its own parameter**
+
+A default stands in wherever the parameter is left out, so it has to hold up
+to what every written argument does.
+
+```metall
+{
+    shape Showable {
+        fun Showable.show(self Showable) Str
+    }
+
+    struct Box<T Showable = Int> {
+        value T
+    }
+}
+```
+
+```error
+test.met:6:29: type Int does not satisfy shape Showable: missing method show
+    
+        struct Box<T Showable = Int> {
+                                ^^^
+            value T
+```
+
+**Two generics may name each other through references**
+
+Neither `Foo` nor `Bar` can be written before the other, so a declaration has
+to be able to name one written further down.
+
+```metall
+{
+    struct Foo<T> {
+        value T
+        next &Bar<T>
+    }
+
+    struct Bar<T> {
+        tag T
+        prev &Foo<T>
+    }
+
+    fun build(f &Foo<Int>, b &Bar<Int>) Int { f.next.tag + b.prev.value }
+}
+```
+
+```error
+```
+
+**A shape's type parameter can constrain another type parameter**
+
+`SameValuePair` demands that both cells produce the same type: whatever `Left`
+turns out to produce, `Right` has to produce it too. `IntCell` and
+`OtherIntCell` are different types that both produce `Int`, so the pair holds.
+
+```metall
+{
+    shape Cell<Value> { fun Cell.get(c Cell) Value }
+
+    struct IntCell { value Int }
+    fun IntCell.get(c IntCell) Int { c.value }
+
+    struct OtherIntCell { value Int }
+    fun OtherIntCell.get(c OtherIntCell) Int { c.value }
+
+    struct SameValuePair<Left Cell, Right Cell<Left.Value>> {
+        left Left
+        right Right
+    }
+    fun SameValuePair.right_value(p SameValuePair) Left.Value { p.right.get() }
+
+    let x Int = SameValuePair(IntCell(1), OtherIntCell(2)).right_value()
+}
+```
+
+```error
+```
+
+**A shape's type parameter can be reached through in turn**
+
+`Holder` says its `Inner` is itself a `Cell`, so `H.Inner` is a `Cell` and
+`H.Inner.Value` is that cell's value type. The chain can be as long as the
+shapes constrain each other.
+
+```metall
+{
+    shape Cell<Value> { fun Cell.get(c Cell) Value }
+    shape Holder<Inner Cell> { fun Holder.inner(h Holder) Inner }
+
+    struct IntCell { value Int }
+    fun IntCell.get(c IntCell) Int { c.value }
+
+    struct IntHolder { cell IntCell }
+    fun IntHolder.inner(h IntHolder) IntCell { h.cell }
+
+    struct Boxed<H Holder> { holder H }
+    fun Boxed.value(b Boxed) H.Inner.Value { b.holder.inner().get() }
+
+    let x Int = Boxed(IntHolder(IntCell(7))).value()
+}
+```
+
+```error
+```
+
+**An unconstrained type parameter has no associated type to project**
+
+`T.Item` reads an associated type out of `T`'s constraint. `T` has no
+constraint, so there is nothing to read it out of.
+
+```metall
+{
+    fun project<T>(x T.Item) Int { 1 }
+}
+```
+
+```error
+test.met:2:22: type parameter T is unconstrained: cannot project Item
+    {
+        fun project<T>(x T.Item) Int { 1 }
+                         ^^^^^^
+    }
+```
+
+**A projection must name an associated type the constraint declares**
+
+`Source` declares its associated type as `T`, so `In.T` is the projection.
+`In.Item` names nothing `Source` has.
+
+```metall
+{
+    shape Source<T> { fun Source.next(s &mut Source) ?T }
+    struct Counter { value Int }
+    fun Counter.next(c &mut Counter) ?Int { c.value }
+    struct Pipeline<In Source> { source In }
+    fun Pipeline.next(p &mut Pipeline) ?In.Item {
+        (&mut p.source).next()
+    }
+}
+```
+
+```error
+test.met:6:41: unknown associated type: In.Item
+        struct Pipeline<In Source> { source In }
+        fun Pipeline.next(p &mut Pipeline) ?In.Item {
+                                            ^^^^^^^
+            (&mut p.source).next()
+```
+
+**A projection chain reports only its first bad segment**
+
+`Holder` declares `Inner`, not `Bogus`, so `H.Bogus` names nothing and there
+is no type left for `.Value` to be read out of. Only the segment to fix is
+reported.
+
+```metall
+{
+    shape Cell<Value> { fun Cell.get(c Cell) Value }
+    shape Holder<Inner Cell> { fun Holder.inner(h Holder) Inner }
+
+    struct Boxed<H Holder> { holder H }
+    fun Boxed.value(b Boxed) H.Bogus.Value { 1 }
+}
+```
+
+```error
+test.met:6:30: unknown associated type: H.Bogus
+        struct Boxed<H Holder> { holder H }
+        fun Boxed.value(b Boxed) H.Bogus.Value { 1 }
+                                 ^^^^^^^
+    }
+```
+
+**A call must match the associated type the constraint spells**
+
+```metall
+{
+    shape Source<Item> { fun Source.next(s &mut Source) ?Item }
+    struct Counter { value Int }
+    fun Counter.next(c &mut Counter) ?Int { c.value }
+    fun wants_str<S Source<Str>>(s &mut S) void {
+        _ = s
+    }
+
+    mut c = Counter(8)
+    wants_str(&mut c)
+}
+```
+
+```error
+test.met:10:5: type mismatch: expected Source<Str>, got Source<Int>
+        mut c = Counter(8)
+        wants_str(&mut c)
+        ^^^^^^^^^^^^^^^^^
+    }
+```
+
+**One constraint does not satisfy another that spells a different associated type**
+
+```metall
+{
+    shape Source<Item> { fun Source.next(s &mut Source) ?Item }
+    fun needs_int<S Source<Int>>(s &mut S) void {
+        _ = s
+    }
+    fun forwards_str<S Source<Str>>(s &mut S) void {
+        needs_int<S>(s)
+    }
+}
+```
+
+```error
+test.met:7:9: type mismatch: expected Source<Int>, got Source<Str>
+        fun forwards_str<S Source<Str>>(s &mut S) void {
+            needs_int<S>(s)
+            ^^^^^^^^^^^^
+        }
+```
+
+**A constraint argument that does not exist contradicts nothing**
+
+`needs_int` and `forwards_str` both constrain by `Source`, so what they could
+disagree about is the argument. `Nope` does not exist, so there is no argument
+to hold `Str` against and the call is not reported.
+
+```metall module
+shape Source<Item> {
+    fun Source.get(s Source) Item
+}
+
+fun needs_int<S Source<Nope>>(s S) Int {
+    1
+}
+
+fun forwards_str<S Source<Str>>(s S) Int {
+    needs_int<S>(s)
+}
+
+fun main() void {
+}
+```
+
+```error
+test.met:5:24: unknown type: Nope
+    
+    fun needs_int<S Source<Nope>>(s S) Int {
+                           ^^^^
+        1
+```
+
+**A bigger shape does not satisfy a smaller one at a different associated type**
+
+```metall
+{
+    shape Source<Item> { fun Source.next(s &mut Source) ?Item }
+    shape Rewindable<Item> {
+        fun Rewindable.next(s &mut Rewindable) ?Item
+        fun Rewindable.rewind(s &mut Rewindable) void
+    }
+    fun needs_int<S Source<Int>>(s &mut S) void {
+        _ = s
+    }
+    fun forwards_rewindable_str<S Rewindable<Str>>(s &mut S) void {
+        needs_int<S>(s)
+    }
+}
+```
+
+```error
+test.met:11:9: type mismatch: expected Source<Int>, got Rewindable<Str>
+        fun forwards_rewindable_str<S Rewindable<Str>>(s &mut S) void {
+            needs_int<S>(s)
+            ^^^^^^^^^^^^
+        }
+```
+
+**A reference argument satisfies a generic shape**
+
+`use_rc` is called with `&b`, so `R` is a reference. Its methods are
+`Buf`'s, and `T` is not written anywhere: it follows from `R` satisfying
+`RC<T>`, which is read off those same methods.
+
+```metall module
+shape RC<T> {
+    fun RC.read(r &RC, buf []T) ![]T
+}
+
+struct Buf<T> {}
+
+fun Buf.read(b &Buf, buf []T) ![]T { buf }
+
+fun use_rc<T, R RC<T>>(r R) !Int { 1 }
+
+fun main() !void {
+    let b = Buf<Int>()
+    _ = try use_rc(&b)
+}
+```
+
+```error
+```
+
+**Passing `&` where a method needs a mutable receiver**
+
+The value passed for `T` becomes the receiver at `bump`, and it passes on as
+it stands. `bump` writes through its receiver, so it needs a `&mut Sut`, and
+`&a` is not one however `a` is bound.
+
+```metall module
+shape Bump {
+    fun Bump.bump(self &mut Bump) void
+}
+
+struct Sut {}
+
+fun Sut.bump(s &mut Sut) void { }
+
+fun run<T Bump>(t T) void { }
+
+fun main() void {
+    mut a = Sut()
+    run(&mut a)
+    run(&a)
+}
+```
+
+```error
+test.met:14:5: Sut.bump requires a mutable receiver, and &test.Sut is not one
+        run(&mut a)
+        run(&a)
+        ^^^^^^^
+    }
+```
+
+**A method whose type parameter the contract does not reach cannot stand in**
+
+`U` appears nowhere in `f`'s signature, so nothing about `S`'s contract says
+what it is, and `Foo` does not provide the method the shape demands.
+
+```metall
+{
+    shape S {
+        fun S.f(x S) Int
+    }
+
+    struct Foo {}
+    fun Foo.f<U>(x Foo) Int { 1 }
+
+    fun use_it<T S>(t T) Int { t.f() }
+
+    let n = use_it(Foo())
+}
+```
+
+```error
+test.met:11:13: type Foo does not satisfy shape S: method f has a type parameter U the contract does not determine
+    
+        let n = use_it(Foo())
+                ^^^^^^^^^^^^^
+    }
+```
+
+**A type whose next yields Str does not satisfy `Seq<Int>`**
+
+```metall
+{
+    shape Seq<T> {
+        fun Seq.next(it &mut Seq) ?T
+    }
+    struct Foo { }
+    fun Foo.next(f &mut Foo) ?Str { None() }
+    fun first<E, T Seq<E>>(it &mut T) ?E { it.next() }
+
+    mut f = Foo()
+    first<Int, Foo>(&mut f)
+}
+```
+
+```error
+test.met:10:5: type mismatch: expected Seq<Int>, got Seq<Str>
+        mut f = Foo()
+        first<Int, Foo>(&mut f)
+        ^^^^^^^^^^^^^^^
+    }
+```
+
+**A `&Foo` satisfies a shape whose funs `Foo` has by reference**
+
+```metall
+{
+    shape S { fun S.eq(a S, b S) Bool }
+    struct Foo { x Int }
+    fun Foo.eq(a &Foo, b &Foo) Bool { a.x == b.x }
+    fun check<T S>(a T, b T) Bool { a.eq(b) }
+
+    let f = Foo(1)
+    _ = check(&f, &f)
+}
+```
+
+```error
+```
+
+**A `&mut Foo` satisfies a shape whose funs take `&mut Foo`**
+
+```metall
+{
+    shape S { fun S.eq(a S, b S) Bool }
+    struct Foo { x Int }
+    fun Foo.eq(a &mut Foo, b &mut Foo) Bool { a.x == b.x }
+    fun check<T S>(a T, b T) Bool { a.eq(b) }
+
+    mut f = Foo(1)
+    _ = check(&mut f, &mut f)
+}
+```
+
+```error
+```
+
+**A `&mut Box<Int>` satisfies a shape through a generic method**
+
+```metall
+{
+    shape S { fun S.eq(a S, b S) Bool }
+    struct Box<T> { value T }
+    fun Box.eq<U S>(a &mut Box<U>, b &mut Box<U>) Bool { a.value.eq(b.value) }
+    fun Int.eq(a Int, b Int) Bool { a == b }
+    fun check<T S>(a T, b T) Bool { a.eq(b) }
+
+    mut x = Box<Int>(1)
+    mut y = Box<Int>(2)
+    _ = check(&mut x, &mut y)
+}
+```
+
+```error
+```
+
+**A `&mut Foo` satisfies a shape whose funs take `&Foo`**
+
+```metall
+{
+    shape S { fun S.eq(a S, b S) Bool }
+    struct Foo { x Int }
+    fun Foo.eq(a &Foo, b &Foo) Bool { a.x == b.x }
+    fun check<T S>(a T, b T) Bool { a.eq(b) }
+
+    mut f = Foo(1)
+    _ = check(&mut f, &mut f)
+}
+```
+
+```error
+```
+
+**A type without the fun the shape demands does not satisfy it**
+
+```metall
+{
+    shape S { fun S.foo(s S) Int }
+    struct Foo { }
+    fun bar<T S>(t T) Int { t.foo() }
+
+    bar<Foo>(Foo())
+}
+```
+
+```error
+test.met:6:5: type Foo does not satisfy shape S: missing method foo
+    
+        bar<Foo>(Foo())
+        ^^^^^^^^
+    }
+```
+
+**A namespaced constant does not satisfy a shape's fun**
+
+`Con.greet` is a constant that happens to have the name the shape uses. A
+shape demands a fun, so `greet` counts as missing.
+
+```metall
+{
+    shape Greeter {
+        fun Greeter.greet(g Greeter) Int
+    }
+
+    struct Con { x Int }
+    let Con.greet = 1
+
+    fun call_it<T Greeter>(v T) Int { v.greet() }
+
+    call_it<Con>(Con(4))
+}
+```
+
+```error
+test.met:11:5: type Con does not satisfy shape Greeter: missing method greet
+    
+        call_it<Con>(Con(4))
+        ^^^^^^^^^^^^
+    }
+```
+
+**A method returning the wrong type does not satisfy the shape**
+
+```metall
+{
+    shape S { fun S.foo(s S) Int }
+    struct Foo { }
+    fun Foo.foo(f Foo) Str { "x" }
+    fun bar<T S>(t T) Int { t.foo() }
+
+    bar<Foo>(Foo())
+}
+```
+
+```error
+test.met:7:5: type Foo does not satisfy shape S: method foo has signature fun(Foo) Str, expected fun(Foo) Int
+    
+        bar<Foo>(Foo())
+        ^^^^^^^^
+    }
+```
+
+**A method taking an extra parameter does not satisfy the shape**
+
+`Loud.greet` is named right and returns the right type, but it takes a second
+argument the shape's `greet` is never given.
+
+```metall
+{
+    shape Greeter {
+        fun Greeter.greet(g Greeter) Int
+    }
+
+    struct Loud { x Int }
+    fun Loud.greet(l Loud, n Int) Int { l.x + n }
+
+    fun call_it<T Greeter>(v T) Int { v.greet() }
+
+    call_it<Loud>(Loud(2))
+}
+```
+
+```error
+test.met:11:5: type Loud does not satisfy shape Greeter: method greet has signature fun(Loud, Int) Int, expected fun(Loud) Int
+    
+        call_it<Loud>(Loud(2))
+        ^^^^^^^^^^^^^
+    }
+```
+
+**A method with a receiver does not satisfy a receiver-less shape fun**
+
+The shape's `zero` takes nothing: it is called on the type, `T.zero()`.
+`Q.zero` takes a `Q`, so it can only be called on a value.
+
+```metall
+{
+    shape HasZero {
+        fun HasZero.zero() HasZero
+    }
+
+    struct Q { y Int }
+    fun Q.zero(q Q) Q { q }
+
+    fun mk<T HasZero>(witness T) Int { 5 }
+
+    mk<Q>(Q(6))
+}
+```
+
+```error
+test.met:11:5: type Q does not satisfy shape HasZero: method zero has signature fun(Q) Q, expected fun() Q
+    
+        mk<Q>(Q(6))
+        ^^^^^
+    }
+```
+
+**A type parameter bound by one shape does not satisfy another**
+
+```metall module
+shape A { fun A.foo(a A) Int }
+shape B { fun B.bar(b B) Int }
+fun call_a<T A>(t T) Int { t.foo() }
+fun caller<U B>(u U) Int { call_a(u) }
+```
+
+```error
+test.met:4:28: type parameter U with constraint test.B does not satisfy shape test.A
+    fun call_a<T A>(t T) Int { t.foo() }
+    fun caller<U B>(u U) Int { call_a(u) }
+                               ^^^^^^^^^
+```
+
+**A constraint missing a method the other demands, whose signature does not exist**
+
+Which methods a shape demands is the list of funs it declares, and `B`
+declares no `g` at all. `Nope` does not exist, which is a mistake in `A.g`'s
+signature and says nothing about which names `B` has.
+
+```metall module
+shape A {
+    fun A.f(x A) Int
+    fun A.g(x A) Nope
+}
+
+shape B {
+    fun B.f(x B) Int
+}
+
+fun take_a<T A>(x T) void {}
+
+fun fwd<U B>(x U) void {
+    take_a(x)
+}
+```
+
+```error
+test.met:3:18: unknown type: Nope
+        fun A.f(x A) Int
+        fun A.g(x A) Nope
+                     ^^^^
+    }
+
+test.met:13:5: type parameter U with constraint test.B does not satisfy shape test.A
+    fun fwd<U B>(x U) void {
+        take_a(x)
+        ^^^^^^^^^
+    }
+```
+
+**Type-param argument without any shape constraint**
+
+Inside `pass` there is no concrete type to look a `greet` up on, only `U`,
+so `U`'s own constraint has to promise the shape. It has none.
+
+```metall module
+shape Greeter {
+    fun Greeter.greet(g Greeter) Int
+}
+
+fun call_it<T Greeter>(v T) Int { v.greet() }
+
+fun pass<U>(v U) Int { call_it(v) }
+```
+
+```error
+test.met:7:24: type parameter U without a constraint does not satisfy shape test.Greeter
+    
+    fun pass<U>(v U) Int { call_it(v) }
+                           ^^^^^^^^^^
+```
+
+**A constraint demanding a private fun does not satisfy one demanding a pub fun**
+
+```metall module
+shape PublicFoo { pub fun PublicFoo.foo(x PublicFoo) Int }
+shape PrivateFoo { fun PrivateFoo.foo(x PrivateFoo) Int }
+fun call_foo<T PublicFoo>(t T) Int { t.foo() }
+fun caller<U PrivateFoo>(u U) Int { call_foo(u) }
+```
+
+```error
+test.met:4:37: type mismatch: expected PublicFoo, got PrivateFoo
+    fun call_foo<T PublicFoo>(t T) Int { t.foo() }
+    fun caller<U PrivateFoo>(u U) Int { call_foo(u) }
+                                        ^^^^^^^^^^^
+```
+
+**Whether a demanded fun is pub is read off the shape, not off its signature**
+
+`PublicFoo` demands a public `foo` and `PrivateFoo` promises a private one,
+which is written on the two declarations and settles the call whatever the
+signatures say. `Nope` does not exist, and that is the other thing to fix.
+
+```metall module
+shape PublicFoo {
+    pub fun PublicFoo.foo(x PublicFoo) Nope
+}
+
+shape PrivateFoo {
+    fun PrivateFoo.foo(x PrivateFoo) Int
+}
+
+fun call_foo<T PublicFoo>(t T) Int {
+    t.foo()
+}
+
+fun caller<U PrivateFoo>(u U) Int {
+    call_foo(u)
+}
+```
+
+```error
+test.met:2:40: unknown type: Nope
+    shape PublicFoo {
+        pub fun PublicFoo.foo(x PublicFoo) Nope
+                                           ^^^^
+    }
+
+test.met:14:5: type mismatch: expected PublicFoo, got PrivateFoo
+    fun caller<U PrivateFoo>(u U) Int {
+        call_foo(u)
+        ^^^^^^^^^^^
+    }
+```
+
+## Sync
+
+`sync` marks a value safe to hand to another thread. A function never declares
+it: it follows from everything the function can reach, and a destination that
+demands `sync` accepts only a function that has it.
+
+**a function is sync when everything it can reach is sync**
+
+Every capture must be taken by value and be of a sync type, and so must every
+parameter and the return type. `fun[&counter]` captures by reference, which
+points back into the frame it came from, and `fun[h]` captures a `Handle` that
+holds a reference of its own. Neither is sync, so neither may be passed to
+`run`.
+
+```metall module
+struct Job { id Int }
+
+struct Handle { at &Int }
+
+fun run(f sync fun() Int) Int { f() }
+
+fun main() void {
+    let job = Job(7)
+    DebugIntern.print_int(run(fun[job]() Int { job.id }))
+    mut counter = 1
+    DebugIntern.print_int(run(fun[&counter]() Int { counter.* }))
+    let n = 3
+    let h = Handle(&n)
+    DebugIntern.print_int(run(fun[h]() Int { h.at.* }))
+}
+```
+
+```error
+test.met:11:31: type mismatch: expected sync fun() Int, got fun() Int
+        mut counter = 1
+        DebugIntern.print_int(run(fun[&counter]() Int { counter.* }))
+                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        let n = 3
+
+test.met:14:31: type mismatch: expected sync fun() Int, got fun() Int
+        let h = Handle(&n)
+        DebugIntern.print_int(run(fun[h]() Int { h.at.* }))
+                                  ^^^^^^^^^^^^^^^^^^^^^^^
+    }
+```
+
+**A declaration overrides what its members would say**
+
+`unsync` on a declaration makes its values unsafe to share whatever they hold,
+so `Plain` is not sync despite its lone `Int`. `unsafe sync` goes the other
+way and vouches for `Vouched`, whose reference would otherwise rule it out.
+
+```metall module
+unsync struct Plain { n Int }
+
+unsafe sync struct Vouched { at &Int }
+
+fun run(f sync fun() Int) Int { f() }
+
+fun main() void {
+    let p = Plain(1)
+    DebugIntern.print_int(run(fun[p]() Int { p.n }))
+    let n = 2
+    let v = Vouched(&n)
+    DebugIntern.print_int(run(fun[v]() Int { v.at.* }))
+}
+```
+
+```error
+test.met:9:31: type mismatch: expected sync fun() Int, got fun() Int
+        let p = Plain(1)
+        DebugIntern.print_int(run(fun[p]() Int { p.n }))
+                                  ^^^^^^^^^^^^^^^^^^^^
+        let n = 2
+```
+
+**A sync declaration needs the unsafe keyword**
+
+Everything else about sync follows from what a type can reach. Writing `sync`
+overrides that and asserts the type is safe to share anyway, which is a
+soundness claim only the author can make and only in writing.
+
+```metall module
+sync struct Shared { data Int }
+
+fun main() void {}
+```
+
+```error
+test.met:1:6: a sync struct must be declared `unsafe sync struct`: asserting it is safe to share across threads is a soundness claim
+    sync struct Shared { data Int }
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**unsafe on a type declaration only accompanies sync**
+
+The soundness claim is the only thing `unsafe` means on a struct or union, so
+`unsafe` alone claims nothing and is rejected.
+
+```metall module
+unsafe struct Alone { data Int }
+
+unsafe union Either = Int | Bool
+
+fun main() void {}
+```
+
+```error
+test.met:1:8: `unsafe` on a struct only accompanies `sync`: write `unsafe sync struct`
+    unsafe struct Alone { data Int }
+           ^^^^^^^^^^^^^^^^^^^^^^^^^
+    
+
+test.met:3:8: `unsafe` on a union only accompanies `sync`: write `unsafe sync union`
+    
+    unsafe union Either = Int | Bool
+           ^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**A sync type parameter takes only a sync type argument**
+
+```metall
+{
+    struct Box<sync T> { value T }
+    struct Refs { r &Int }
+
+    let x = 1
+    let b = Box<Refs>(Refs(&x))
+}
+```
+
+```error
+test.met:6:13: type argument T must be sync, got Refs
+        let x = 1
+        let b = Box<Refs>(Refs(&x))
+                ^^^^^^^^^
+    }
+```
+
+**A closure capturing nothing is sync**
+
+```metall
+{
+    fun takes_sync(f sync fun() void) void {}
+    takes_sync(fun() void {})
+}
+```
+
+```error
+```
+
+**A plain fun value does not fill a sync fun parameter**
+
+```metall
+{
+    fun takes_sync(f sync fun() void) void {}
+    fun not_sync(f fun() void) fun() void { f }
+
+    let f = not_sync(fun() void {})
+    takes_sync(f)
+}
+```
+
+```error
+test.met:6:16: type mismatch: expected sync fun() void, got fun() void
+        let f = not_sync(fun() void {})
+        takes_sync(f)
+                   ^
+    }
+```
+
+**A sync closure fills a plain fun parameter**
+
+```metall
+{
+    fun takes_fun(f fun() void) void {}
+    let x = 42
+    takes_fun(fun[x]() void { _ = x })
+}
+```
+
+```error
+```
+
+**named function with all-sync params and return is sync**
+
+```metall
+{
+    fun takes_sync(f sync fun(Int) Int) void {}
+    fun add_one(x Int) Int { x }
+    takes_sync(add_one)
+}
+```
+
+```error
+```
+
+**named function with non-sync param is not sync**
+
+```metall
+{
+    fun takes_sync(f sync fun(&Int) void) void {}
+    fun use_ref(r &Int) void { _ = r }
+    takes_sync(use_ref)
+}
+```
+
+```error
+test.met:4:16: type mismatch: expected sync fun(&Int) void, got fun(&Int) void
+        fun use_ref(r &Int) void { _ = r }
+        takes_sync(use_ref)
+                   ^^^^^^^
+    }
+```
+
+**named function with non-sync return is not sync**
+
+```metall module
+fun get_ref() &Int {
+    let v = 42
+    &v
+}
+fun takes_sync(f sync fun() &Int) void {}
+fun main() void {
+    takes_sync(get_ref)
+}
+```
+
+```error
+test.met:7:16: type mismatch: expected sync fun() &Int, got fun() &Int
+    fun main() void {
+        takes_sync(get_ref)
+                   ^^^^^^^
+    }
+```
+
+**A plain fun cannot be assigned to a sync fun binding**
+
+```metall
+{
+    fun takes_ref(r &Int) void { _ = r }
+    mut x sync fun(&Int) void = takes_ref
+    _ = x
+}
+```
+
+```error
+test.met:3:33: type mismatch: expected sync fun(&Int) void, got fun(&Int) void
+        fun takes_ref(r &Int) void { _ = r }
+        mut x sync fun(&Int) void = takes_ref
+                                    ^^^^^^^^^
+        _ = x
+```
+
+**A sync fun may be returned where a plain fun is promised**
+
+```metall module
+fun make_fun() fun() void {
+    fun inner() void {}
+    inner
+}
+fun main() void {
+    _ = make_fun()
+}
+```
+
+```error
+```
+
+**A plain fun cannot be returned where a sync fun is declared**
+
+```metall module
+fun make_sync() sync fun(&Int) void {
+    fun inner(r &Int) void { _ = r }
+    inner
+}
+fun main() void {
+    _ = make_sync()
+}
+```
+
+```error
+test.met:3:5: type mismatch: expected sync fun(&Int) void, got fun(&Int) void
+        fun inner(r &Int) void { _ = r }
+        inner
+        ^^^^^
+    }
+```
+
+**array of sync type is sync**
+
+```metall
+{
+    fun takes_sync(f sync fun() void) void {}
+    let arr = [1, 2, 3]
+    takes_sync(fun[arr]() void { _ = arr })
+}
+```
+
+```error
+```
+
+**array of non-sync type is not sync**
+
+```metall
+{
+    fun takes_sync(f sync fun() void) void {}
+
+    let v = 42
+    let arr = [&v]
+    takes_sync(fun[arr]() void { _ = arr })
+}
+```
+
+```error
+test.met:6:16: type mismatch: expected sync fun() void, got fun() void
+        let arr = [&v]
+        takes_sync(fun[arr]() void { _ = arr })
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    }
+```
+
+**union with all sync variants is sync**
+
+```metall module
+union IntOrBool = Int | Bool
+fun takes_sync(f sync fun() void) void {}
+fun main() void {
+    let u = IntOrBool(42)
+    takes_sync(fun[u]() void { _ = u })
+}
+```
+
+```error
+```
+
+**union with non-sync variant is not sync**
+
+```metall module
+union RefOrInt = &Int | Int
+fun takes_sync(f sync fun() void) void {}
+fun main() void {
+    let v = 42
+    let u = RefOrInt(&v)
+    takes_sync(fun[u]() void { _ = u })
+}
+```
+
+```error
+test.met:6:16: type mismatch: expected sync fun() void, got fun() void
+        let u = RefOrInt(&v)
+        takes_sync(fun[u]() void { _ = u })
+                   ^^^^^^^^^^^^^^^^^^^^^^^
+    }
+```
+
+**`unsafe sync` on a union vouches for a variant that would rule it out**
+
+```metall module
+unsafe sync union MaybeRef = &Int | Int
+fun is_sync(x sync fun() void) void {}
+fun main() void {
+    let v = 42
+    let u = MaybeRef(&v)
+    is_sync(fun[u]() void { _ = u })
+}
+```
+
+```error
+```
+
+**A sync union needs the unsafe keyword too**
+
+```metall module
+sync union MaybeRef = &Int | Int
+fun main() void {}
+```
+
+```error
+test.met:1:6: a sync union must be declared `unsafe sync union`: asserting it is safe to share across threads is a soundness claim
+    sync union MaybeRef = &Int | Int
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    fun main() void {}
+```
+
+**closure capturing sync fun is sync**
+
+```metall
+{
+    fun takes_sync(f sync fun() void) void {}
+    fun inner() void {}
+    takes_sync(fun[inner]() void { inner() })
+}
+```
+
+```error
+```
+
+**A sync type parameter takes Int**
+
+```metall
+{
+    struct Box<sync T> { value T }
+    let b = Box<Int>(42)
+}
+```
+
+```error
+```
+
+**unsync union with all-sync variants is not sync**
+
+```metall module
+unsync union NotSync = Int | Bool
+fun is_sync(f sync fun() void) void {}
+fun main() void {
+    let u = NotSync(42)
+    is_sync(fun[u]() void { _ = u })
+}
+```
+
+```error
+test.met:5:13: type mismatch: expected sync fun() void, got fun() void
+        let u = NotSync(42)
+        is_sync(fun[u]() void { _ = u })
+                ^^^^^^^^^^^^^^^^^^^^^^^
+    }
+```
+
+**unsync fun with all-sync params is not sync**
+
+```metall
+{
+    fun takes_sync(f sync fun() void) void {}
+    unsync fun inner() void {}
+    takes_sync(inner)
+}
+```
+
+```error
+test.met:4:16: type mismatch: expected sync fun() void, got fun() void
+        unsync fun inner() void {}
+        takes_sync(inner)
+                   ^^^^^
+    }
+```
+
+**unsync fun closure with all-sync captures is not sync**
+
+```metall
+{
+    fun takes_sync(f sync fun() void) void {}
+    let x = 42
+    takes_sync(unsync fun[x]() void { _ = x })
+}
+```
+
+```error
+test.met:4:23: type mismatch: expected sync fun() void, got fun() void
+        let x = 42
+        takes_sync(unsync fun[x]() void { _ = x })
+                          ^^^^^^^^^^^^^^^^^^^^^^^
+    }
+```
+
+**A binding may declare `unsync fun` and take a plain function**
+
+```metall
+{
+    fun is_sync(x Int) void { _ = x }
+    mut x unsync fun(Int) void = is_sync
+    _ = x
+}
+```
+
+```error
+```
+
+**struct with unsync field is not sync**
+
+```metall module
+unsync struct Inner { x Int }
+struct Outer { i Inner }
+fun is_sync(f sync fun() void) void {}
+fun main() void {
+    let o = Outer(Inner(1))
+    is_sync(fun[o]() void { _ = o })
+}
+```
+
+```error
+test.met:6:13: type mismatch: expected sync fun() void, got fun() void
+        let o = Outer(Inner(1))
+        is_sync(fun[o]() void { _ = o })
+                ^^^^^^^^^^^^^^^^^^^^^^^
+    }
+```
+
+## Modules
+
+A case with `module.<name>` fences checks against those modules alongside it,
+the way a program is checked against the modules it imports.
+
+**the modules every case below imports**
+
+```metall
+```
+
+```module.std.ffi
+pub unsync struct Ptr<T> {}
+pub unsync struct PtrMut<T> {}
+```
+
+```module.generic
+pub struct Pair<A, B> { pub first A pub second B }
+pub fun identity<T>(x T) T { x }
+```
+
+```module.broken
+pub fun scale(factor Nope) Int { 1 }
+```
+
+```module.lib
+pub struct Point { pub x Int pub y Int }
+pub struct Secret { hidden Int }
+struct Priv { pub n Int }
+pub fun make_priv() Priv { Priv(7) }
+pub struct RefHolder { pub r &mut Int }
+pub fun make_mixed() Mixed { Mixed(1, 2) }
+pub struct Mixed { pub visible Int internal Int }
+pub fun get_lib() Int { 42 }
+pub fun Point.sum(p Point) Int { p.x + p.y }
+pub fun Point.origin() Point { Point(0, 0) }
+fun Point.secret(p Point) Int { p.x }
+fun internal_helper() Int { 99 }
+pub let public_const = 42
+let private_const = 99
+pub enum IOErr U8 = not_found | denied
+pub union Either = Int | Str
+```
+
+```module.lib_test
+use lib
+pub fun test_internal() Int { lib.internal_helper() }
+```
+
+```module.geo
+struct Meter { pub n Int }
+```
+
+```module.geo_test
+use geo.Meter
+
+pub fun Meter.double(m Meter) Int { m.n * 2 }
+```
+
+```module.extra
+pub fun Str.bytes_len(s Str) Int { 2 }
+pub let Int.answer = 42
+```
+
+```module.local.hello
+pub fun get_hello() Str { "hello" }
+```
+
+```module.priv
+fun secret() Int { 7 }
+pub fun ok() Int { 1 }
+```
+
+```module.priv_test
+pub use priv.secret
+```
+
+```module.reexport
+pub use lib.Point
+pub use lib.get_lib
+use lib.Secret
+pub use generic.identity
+```
+
+```module.errs_a
+pub enum IOErr Err = not_found | denied
+```
+
+```module.errs_b
+pub enum IOErr Err = not_found | timed_out
+```
+
+```module.shapes
+pub shape Showable {
+    pub fun Showable.show(self Showable) Int
+}
+pub fun show<T Showable>(x T) Int { x.show() }
+pub fun show_twice<T Showable>(x T) Int { show<T>(x) + show<T>(x) }
+```
+
+**A module may be imported and not used**
+
+```metall module
+use lib
+fun main() void {}
+```
+
+```error
+```
+
+**A `local.` module may be imported and not used**
+
+```metall module
+use local.hello
+fun main() void {}
+```
+
+```error
+```
+
+**A function is called through the module name**
+
+```metall module
+use lib
+fun main() void { _ = lib.get_lib() }
+```
+
+```error
+```
+
+**A call through the module name has the declared return type**
+
+```metall module
+use lib
+fun main() void { let x = lib.get_lib() }
+```
+
+```error
+```
+
+**An imported struct is constructed and read through the module name**
+
+```metall module
+use lib
+fun main() void { let p = lib.Point(1, 2) _ = p.x _ = p.y }
+```
+
+```error
+```
+
+**A method on an imported struct is called on the value**
+
+```metall module
+use lib
+fun main() void { let p = lib.Point(1, 2) _ = p.sum() }
+```
+
+```error
+```
+
+**A method on an imported struct may be called by naming its owner**
+
+```metall module
+use lib
+fun main() void { let p = lib.Point(1, 2) _ = lib.Point.sum(p) }
+```
+
+```error
+```
+
+**An imported function may be bound to a name**
+
+```metall module
+use lib
+fun main() void { let f = lib.get_lib _ = f() }
+```
+
+```error
+```
+
+**A `local.` module's function is called through its last name**
+
+```metall module
+use local.hello
+fun main() void { let s = hello.get_hello() }
+```
+
+```error
+```
+
+**A module may be imported under another name**
+
+```metall module
+use l = lib
+fun main() void { _ = l.get_lib() }
+```
+
+```error
+```
+
+**An imported generic function may be called with a type argument**
+
+```metall module
+use generic
+fun main() void { let x = generic.identity<Int>(42) }
+```
+
+```error
+```
+
+**An imported generic function takes its type argument from the argument**
+
+```metall module
+use generic
+fun main() void { let x = generic.identity(42) }
+```
+
+```error
+```
+
+**An imported generic struct is constructed with its type arguments**
+
+```metall module
+use generic
+fun main() void {
+    let p = generic.Pair<Int, Str>(1, "hi")
+    _ = p.first
+    _ = p.second
+}
+```
+
+```error
+```
+
+**A type here satisfies a shape declared in another module**
+
+```metall module
+use shapes
+
+pub struct Widget { pub value Int }
+pub fun Widget.show(w Widget) Int { w.value }
+
+fun main() void {
+    let w = Widget(42)
+    let r = shapes.show_twice(w)
+}
+```
+
+```error
+```
+
+**`use lib.Point` brings the name in**
+
+```metall module
+use lib.Point
+fun main() void {
+    let p = Point(1, 2)
+    _ = p.x
+}
+```
+
+```error
+```
+
+**A symbol may be imported under another name**
+
+```metall module
+use Pt = lib.Point
+fun main() void {
+    let p Pt = Pt(1, 2)
+    _ = p.sum()
+    _ = Pt.sum(p)
+}
+```
+
+```error
+```
+
+**A function may be imported by name**
+
+```metall module
+use lib.get_lib
+fun main() void {
+    _ = get_lib()
+}
+```
+
+```error
+```
+
+**A constant may be imported by name**
+
+```metall module
+use lib.public_const
+fun main() void {
+    let x = public_const
+}
+```
+
+```error
+```
+
+**An enum may be imported by name**
+
+```metall module
+use lib.IOErr
+fun main() void {
+    let e IOErr = IOErr.not_found
+    _ = IOErr.denied.tag
+}
+```
+
+```error
+```
+
+**an enum variant through a module-qualified type**
+
+```metall module
+use lib
+fun main() void {
+    let e lib.IOErr = lib.IOErr.denied
+}
+```
+
+```error
+```
+
+**A union may be imported by name, and a value wraps into it**
+
+```metall module
+use lib.Either
+fun main() void {
+    let u Either = 5
+}
+```
+
+```error
+```
+
+**An imported type's methods are reached on the value and by name**
+
+```metall module
+use lib.Point
+fun main() void {
+    let p = Point(1, 2)
+    _ = p.sum()
+    _ = Point.sum(p)
+    let o Point = Point.origin()
+}
+```
+
+```error
+```
+
+**A `pub use` symbol is reachable through the re-exporting module**
+
+```metall module
+use reexport
+fun main() void {
+    let p = reexport.Point(1, 2)
+    _ = reexport.get_lib()
+}
+```
+
+```error
+```
+
+**A re-exported symbol may itself be imported by name**
+
+```metall module
+use reexport.Point
+fun main() void {
+    let p = Point(1, 2)
+}
+```
+
+```error
+```
+
+**A re-exported generic function may be called**
+
+```metall module
+use reexport
+fun main() void {
+    let x = reexport.identity(5)
+}
+```
+
+```error
+```
+
+**A generic struct may be imported by name**
+
+```metall module
+use generic.Pair
+fun main() void {
+    let p = Pair<Int, Str>(1, "hi")
+    _ = p.first
+}
+```
+
+```error
+```
+
+**An imported shape may bound a type parameter**
+
+```metall module
+use shapes.Showable
+pub struct Widget { pub v Int }
+pub fun Widget.show(w Widget) Int { w.v }
+fun render<T Showable>(x T) Int { x.show() }
+fun main() void {
+    _ = render(Widget(1))
+}
+```
+
+```error
+```
+
+**imported type in field, param, and return positions**
+
+```metall module
+use lib.Point
+struct Holder { pub p Point }
+fun mid(a Point) Point { a }
+fun main() void {
+    let h = Holder(mid(Point(1, 2)))
+    _ = h.p.x
+}
+```
+
+```error
+```
+
+**match on an imported enum**
+
+```metall module
+use lib.IOErr
+fun classify(e IOErr) Int {
+    match e {
+        case IOErr.not_found: 1
+        case IOErr.denied: 2
+    }
+}
+fun main() void {
+    _ = classify(IOErr.not_found)
+}
+```
+
+```error
+```
+
+**match on an imported union**
+
+```metall module
+use lib.Either
+fun first(u Either) Int {
+    match u {
+        case Int n: n
+        case Str s: 0
+    }
+}
+fun main() void {
+    _ = first(5)
+}
+```
+
+```error
+```
+
+**A method may be named through the re-exporting module**
+
+```metall module
+use reexport
+fun main() void {
+    let p = reexport.Point(1, 2)
+    _ = reexport.Point.sum(p)
+}
+```
+
+```error
+```
+
+**a non-void call in statement position is held to the function's return type**
+
+```metall module
+use lib
+
+fun main() void { lib.get_lib() }
+```
+
+```error
+test.met:3:19: type mismatch: expected void, got Int
+    
+    fun main() void { lib.get_lib() }
+                      ^^^^^^^^^^^^^
+```
+
+**A method may not be declared on a type another module declares**
+
+`Point` is imported, not declared here, and importing a type does not make it
+this module's. `lib` declares it, so `lib` is the only place a member of it may
+be declared.
+
+```metall module
+use lib.Point
+
+fun Point.twice(p Point) Int { p.x * 2 }
+
+fun main() void {}
+```
+
+```error
+test.met:3:5: cannot declare a method on `Point`: module lib declares it
+    
+    fun Point.twice(p Point) Int { p.x * 2 }
+        ^^^^^^^^^^^
+```
+
+**A `_test` companion may not declare a method on the types it tests**
+
+A companion sees the private declarations of the module it tests, which is what
+lets `geo_test` name `geo`'s private `Meter` at all. Seeing a type is not
+declaring it: `geo` declares `Meter`, so `geo` is where every member of it is
+declared.
+
+```metall module
+use geo_test
+
+fun main() void {}
+```
+
+```error
+lib/geo_test.met:3:9: cannot declare a method on `Meter`: module geo declares it
+    
+    pub fun Meter.double(m Meter) Int { m.n * 2 }
+            ^^^^^^^^^^^^
+```
+
+**A module may not declare a member on a type the prelude declares**
+
+The prelude's types belong to the prelude, whether the member written on one is
+a method or a constant. `Str` already has a `bytes_len`, and a second one
+declared here would take the name from it for every module in the program.
+
+```metall module
+use extra
+
+fun main() void {}
+```
+
+```error
+lib/extra.met:1:9: cannot declare a method on `Str`: the prelude declares it
+    pub fun Str.bytes_len(s Str) Int { 2 }
+            ^^^^^^^^^^^^^
+    pub let Int.answer = 42
+
+lib/extra.met:2:9: cannot declare a constant on `Int`: the prelude declares it
+    pub fun Str.bytes_len(s Str) Int { 2 }
+    pub let Int.answer = 42
+            ^^^^^^^^^^
+    
+```
+
+**A program may not declare a method on a type the prelude declares**
+
+```metall module
+fun Str.bytes_len(s Str) Int { 2 }
+
+fun main() void {}
+```
+
+```error
+test.met:1:5: cannot declare a method on `Str`: the prelude declares it
+    fun Str.bytes_len(s Str) Int { 2 }
+        ^^^^^^^^^^^^^
+    
+```
+
+**A type parameter may be bound by a shape named through its module**
+
+```metall module
+use shapes
+
+pub struct Widget { pub value Int }
+pub fun Widget.show(w Widget) Int { w.value }
+
+fun show_here<T shapes.Showable>(x T) Int { x.show() }
+
+fun main() void {
+    let w = Widget(42)
+    let r = show_here<Widget>(w)
+}
+```
+
+```error
+```
+
+**A module path must name a symbol the module declares**
+
+```metall module
+use lib
+fun main() void { lib.unknown() }
+```
+
+```error
+test.met:2:19: symbol not defined in lib: unknown
+    use lib
+    fun main() void { lib.unknown() }
+                      ^^^^^^^^^^^
+```
+
+**An imported function is held to its parameter count**
+
+```metall module
+use lib
+fun main() void { lib.get_lib("oops") }
+```
+
+```error
+test.met:2:19: expected at most 0 arguments, got 1
+    use lib
+    fun main() void { lib.get_lib("oops") }
+                      ^^^^^^^^^^^^^^^^^^^
+```
+
+**An imported generic struct needs an argument for every type parameter**
+
+```metall module
+use generic
+fun main() void { generic.Pair<Int>(1) }
+```
+
+```error
+test.met:2:19: type argument count mismatch: expected 2, got 1
+    use generic
+    fun main() void { generic.Pair<Int>(1) }
+                      ^^^^^^^^^^^^^^^^^
+```
+
+**An imported generic function takes only the type parameters it declares**
+
+```metall module
+use generic
+fun main() void { generic.identity<Int, Str>(42) }
+```
+
+```error
+test.met:2:19: type argument count mismatch: expected 1, got 2
+    use generic
+    fun main() void { generic.identity<Int, Str>(42) }
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**test module can access non-pub symbols in its subject module**
+
+```metall module
+use lib_test
+fun main() void { _ = lib_test.test_internal() }
+```
+
+```error
+```
+
+**A function that is not pub cannot be called from another module**
+
+```metall module
+use lib
+fun main() void { _ = lib.internal_helper() }
+```
+
+```error
+test.met:2:23: lib::internal_helper is not public
+    use lib
+    fun main() void { _ = lib.internal_helper() }
+                          ^^^^^^^^^^^^^^^^^^^
+```
+
+**A struct with a non-pub field cannot be constructed from another module**
+
+```metall module
+use lib
+fun main() void {
+    let s = lib.Secret(1)
+}
+```
+
+```error
+test.met:3:13: cannot construct lib.Secret from outside its module: field hidden is not public
+    fun main() void {
+        let s = lib.Secret(1)
+                ^^^^^^^^^^^^^
+    }
+```
+
+**a pub function may return a non-pub type**
+
+`lib.Priv` cannot be named from here, but a value of it flows out of
+`make_priv` all the same, and its pub field reads like any other.
+
+```metall module
+use lib
+fun main() void {
+    let p = lib.make_priv()
+    _ = p.n
+}
+```
+
+```error
+```
+
+**A pub constant may be read from another module**
+
+```metall module
+use lib
+fun main() void { _ = lib.public_const }
+```
+
+```error
+```
+
+**A pub `&mut` field may be written through from another module**
+
+```metall module
+use lib
+
+fun main() void {
+    mut x = 42
+    let h = lib.RefHolder(&mut x)
+    h.r.* = 99
+}
+```
+
+```error
+```
+
+**A pub field of a mut binding may be assigned from another module**
+
+```metall module
+use lib
+
+fun main() void {
+    mut x = 42
+    mut y = 99
+    mut h = lib.RefHolder(&mut x)
+    h.r = &mut y
+}
+```
+
+```error
+```
+
+**A field that is not pub cannot be reached from another module**
+
+```metall module
+use lib
+
+fun main() void {
+    mut m = lib.make_mixed()
+    m.internal = 99
+}
+```
+
+```error
+test.met:5:7: field lib.Mixed.internal is not public
+        mut m = lib.make_mixed()
+        m.internal = 99
+          ^^^^^^^^
+    }
+```
+
+**cannot re-export a module**
+
+```metall module
+pub use lib
+fun main() void {}
+```
+
+```error
+test.met:1:5: cannot re-export a module; only symbols can be re-exported
+    pub use lib
+        ^^^^^^^
+    fun main() void {}
+```
+
+**An import must name a symbol the module declares**
+
+```metall module
+use lib.Nope
+fun main() void {}
+```
+
+```error
+test.met:1:1: symbol not defined in lib: Nope
+    use lib.Nope
+    ^^^^^^^^^^^^
+    fun main() void {}
+```
+
+**A symbol that is not pub cannot be imported**
+
+```metall module
+use lib.internal_helper
+fun main() void {}
+```
+
+```error
+test.met:1:1: lib::internal_helper is not public
+    use lib.internal_helper
+    ^^^^^^^^^^^^^^^^^^^^^^^
+    fun main() void {}
+```
+
+**A `use` without `pub` does not re-export the symbol**
+
+```metall module
+use reexport
+fun main() void {
+    _ = reexport.Secret(1)
+}
+```
+
+```error
+test.met:3:9: reexport::Secret is not public
+    fun main() void {
+        _ = reexport.Secret(1)
+            ^^^^^^^^^^^^^^^
+    }
+```
+
+**a non-pub type cannot be named in a signature**
+
+A value of the type may cross the boundary, but the name may not: nothing
+outside `lib` can write `lib.Priv` down.
+
+```metall module
+use lib
+fun show(p lib.Priv) void {}
+fun main() void {}
+```
+
+```error
+test.met:2:12: lib::Priv is not public
+    use lib
+    fun show(p lib.Priv) void {}
+               ^^^^^^^^
+    fun main() void {}
+```
+
+**a call on a value respects method visibility**
+
+```metall module
+use lib
+fun main() void {
+    let p = lib.Point(1, 2)
+    _ = p.secret()
+}
+```
+
+```error
+test.met:4:11: method lib.Point.secret is not public
+        let p = lib.Point(1, 2)
+        _ = p.secret()
+              ^^^^^^
+    }
+```
+
+**static call through an import respects method visibility**
+
+```metall module
+use lib.Point
+fun main() void {
+    let p = Point(1, 2)
+    _ = Point.secret(p)
+}
+```
+
+```error
+test.met:4:15: method lib.Point.secret is not public
+        let p = Point(1, 2)
+        _ = Point.secret(p)
+                  ^^^^^^
+    }
+```
+
+**A type must be imported under a capitalized name**
+
+```metall module
+use point = lib.Point
+fun main() void {}
+```
+
+```error
+test.met:1:1: a type imported as `point` must be capitalized
+    use point = lib.Point
+    ^^^^^^^^^^^^^^^^^^^^^
+    fun main() void {}
+```
+
+**A value must be imported under a name that is not capitalized**
+
+```metall module
+use Get = lib.get_lib
+fun main() void {}
+```
+
+```error
+test.met:1:1: a value imported as `Get` must not be capitalized
+    use Get = lib.get_lib
+    ^^^^^^^^^^^^^^^^^^^^^
+    fun main() void {}
+```
+
+**import name collides with a local declaration**
+
+```metall module
+use lib.Point
+struct Point { x Int }
+fun main() void {}
+```
+
+```error
+test.met:2:8: symbol already defined: Point
+    use lib.Point
+    struct Point { x Int }
+           ^^^^^
+    fun main() void {}
+```
+
+**A whole-module rename must stay lowercase**
+
+```metall module
+use M = lib
+fun main() void {}
+```
+
+```error
+test.met:1:1: a module imported as `M` must not be capitalized
+    use M = lib
+    ^^^^^^^^^^^
+    fun main() void {}
+```
+
+**a _test companion cannot re-export a private symbol**
+
+```metall module
+use priv_test
+fun main() void {}
+```
+
+```error
+lib/priv_test.met:1:5: priv::secret is not public
+    pub use priv.secret
+        ^^^^^^^^^^^^^^^
+```
+
+**two modules may each add a variant of the same name to one open enum**
+
+`errs_a` and `errs_b` both extend `Err` with an enum they both call `IOErr`,
+and both call one of its variants `not_found`. They are two different
+variants, so an arm for each covers something the other does not.
+
+```metall module
+use errs_a
+use errs_b
+
+fun classify(e Err) Int {
+    match e {
+        case errs_a.IOErr.not_found: 1
+        case errs_b.IOErr.not_found: 2
+        else: 0
+    }
+}
+```
+
+```error
+```
+
+## Exports
+
+An `export` names a Metall function under a C symbol, so the rule is what a C
+caller can be handed: the target must be one Metall function of this module
+and every type in its signature must have a C spelling.
+
+**A function taking and returning Int may be exported**
+
+```metall module
+fun add(a Int, b Int) Int { a + b }
+export metall_add = add
+```
+
+```error
+```
+
+**A function returning void may be exported**
+
+```metall module
+fun do_nothing() void { }
+export metall_noop = do_nothing
+```
+
+```error
+```
+
+**One C symbol may be exported once**
+
+```metall module
+fun first(a Int) Int { a }
+fun second(a Int) Int { a }
+export metall_dup = first
+export metall_dup = second
+```
+
+```error
+test.met:3:8: export name already used: metall_dup
+    fun second(a Int) Int { a }
+    export metall_dup = first
+           ^^^^^^^^^^
+    export metall_dup = second
+
+test.met:4:8: export name already used: metall_dup
+    export metall_dup = first
+    export metall_dup = second
+           ^^^^^^^^^^
+```
+
+**An export's target must be a function**
+
+```metall module
+let value = 42
+export metall_value = value
+```
+
+```error
+test.met:2:23: export target must be a function
+    let value = 42
+    export metall_value = value
+                          ^^^^^
+```
+
+**An export's target is read whatever the export's own rules say**
+
+Two things are wrong and neither depends on the other: `no_such_name` does not
+exist, and `memory` is a name an export may not claim because the wasm module
+already has one.
+
+```metall module
+export memory = no_such_name
+
+fun main() void {
+}
+```
+
+```error
+test.met:1:17: symbol not defined: no_such_name
+    export memory = no_such_name
+                    ^^^^^^^^^^^^
+    
+
+test.met:1:8: export name "memory" is reserved because it collides with the wasm module's built-in exports
+    export memory = no_such_name
+           ^^^^^^
+```
+
+**An export reports nothing about a parameter whose type does not exist**
+
+Whether C can be handed a value is settled by its type, and `factor` has none
+because `Nope` does not exist. That parameter waits for the typo to be fixed
+rather than naming a C rule about nothing.
+
+```metall module
+fun scale(factor Nope) Int { 1 }
+export metall_scale = scale
+```
+
+```error
+test.met:1:18: unknown type: Nope
+    fun scale(factor Nope) Int { 1 }
+                     ^^^^
+    export metall_scale = scale
+```
+
+**An export still turns down a parameter C cannot take beside an unknown one**
+
+Every parameter names a type of its own, and whether C can take it is settled
+by that type alone. `name` is a `Str` whatever `tag` turned out to be, and a
+`Str` has no C spelling, so the export is reported now.
+
+```metall module
+fun greet(name Str, tag Nope) void {}
+export metall_greet = greet
+```
+
+```error
+test.met:1:25: unknown type: Nope
+    fun greet(name Str, tag Nope) void {}
+                            ^^^^
+    export metall_greet = greet
+
+test.met:1:11: parameter type 'Str' is not exportable to C
+    fun greet(name Str, tag Nope) void {}
+              ^^^^^^^^
+    export metall_greet = greet
+```
+
+**The export rules that read the declaration outlive an unknown type in it**
+
+Being `extern` and having type parameters are written on the declaration
+itself rather than in its types, so a typo in the signature hides neither.
+`abs` is extern and `id` is generic, and both exports are reported for that.
+
+```metall module
+extern fun abs(x Nope) Int
+
+fun id<T>(x T, y Nope) T {
+    x
+}
+
+export metall_abs = abs
+export metall_id = id
+```
+
+```error
+test.met:1:18: unknown type: Nope
+    extern fun abs(x Nope) Int
+                     ^^^^
+    
+
+test.met:3:18: unknown type: Nope
+    
+    fun id<T>(x T, y Nope) T {
+                     ^^^^
+        x
+
+test.met:7:21: cannot export a builtin or extern function
+    
+    export metall_abs = abs
+                        ^^^
+    export metall_id = id
+
+test.met:8:20: cannot export a generic function
+    export metall_abs = abs
+    export metall_id = id
+                       ^^
+    
+```
+
+**Only the module that declares a function may export it, whatever its signature**
+
+The symbol an export claims belongs to the whole linked program, so only the
+module that declares the function may claim one. Which module `scale` was
+declared in reads the same however its parameter types turned out, so
+importing it changes nothing.
+
+```metall module
+use broken.scale
+
+export metall_scale = scale
+
+fun main() void {
+}
+```
+
+```error
+lib/broken.met:1:22: unknown type: Nope
+    pub fun scale(factor Nope) Int { 1 }
+                         ^^^^
+test.met:3:23: export target must be declared in the current main module
+    
+    export metall_scale = scale
+                          ^^^^^
+    
+```
+
+**A generic function has no single C signature to export**
+
+```metall module
+fun id<T>(x T) T { x }
+export metall_id = id
+```
+
+```error
+test.met:2:20: cannot export a generic function
+    fun id<T>(x T) T { x }
+    export metall_id = id
+                       ^^
+```
+
+**An extern function is not this module's to export**
+
+```metall module
+extern fun abs(x Int) Int
+export metall_abs = abs
+```
+
+```error
+test.met:2:21: cannot export a builtin or extern function
+    extern fun abs(x Int) Int
+    export metall_abs = abs
+                        ^^^
+```
+
+**A Str parameter has no C spelling**
+
+```metall module
+fun greet(s Str) void { }
+export metall_greet = greet
+```
+
+```error
+test.met:1:11: parameter type 'Str' is not exportable to C
+    fun greet(s Str) void { }
+              ^^^^^
+    export metall_greet = greet
+```
+
+**A Str return has no C spelling**
+
+```metall module
+fun get_name() Str { "hello" }
+export metall_get_name = get_name
+```
+
+```error
+test.met:1:16: return type 'Str' is not exportable to C
+    fun get_name() Str { "hello" }
+                   ^^^
+    export metall_get_name = get_name
+```
+
+**A void parameter has no C spelling**
+
+```metall module
+fun bad(v void) Int { 0 }
+export metall_bad = bad
+```
+
+```error
+test.met:1:9: parameter type 'void' is not exportable to C
+    fun bad(v void) Int { 0 }
+            ^^^^^^
+    export metall_bad = bad
+```
+**A reference has no C spelling whatever it refers to**
+
+C has no spelling for a Metall reference, and that reads off the parameter and
+the return type alone. `Nope` does not exist, which is reported at each mention
+and changes neither export rule. `a` is an `Int` and not a reference, which is
+reported as well.
+
+```metall module
+fun greet(name &Nope) void {
+}
+
+fun ok(a Int) &Nope {
+    a
+}
+
+export metall_greet = greet
+export metall_ok = ok
+```
+
+```error
+test.met:1:17: unknown type: Nope
+    fun greet(name &Nope) void {
+                    ^^^^
+    }
+
+test.met:4:16: unknown type: Nope
+    
+    fun ok(a Int) &Nope {
+                   ^^^^
+        a
+
+test.met:5:5: type mismatch: expected &Nope, got Int
+    fun ok(a Int) &Nope {
+        a
+        ^
+    }
+
+test.met:1:11: parameter type '&Nope' is not exportable to C
+    fun greet(name &Nope) void {
+              ^^^^^^^^^^
+    }
+
+test.met:4:15: return type '&Nope' is not exportable to C
+    
+    fun ok(a Int) &Nope {
+                  ^^^^^
+        a
+```
+
+**What an extern signature may carry**
+
+C has these, so they cross as themselves: the integers and floats by width, a
+`Bool`, an enum as its backing integer, a reference or an `ffi.Ptr` as a
+pointer.
+
+```metall module
+use std.ffi
+
+enum Level U8 = low
+
+extern fun c_scalars(a Int, b U8, c I32, d F32, e Bool, f Level) void
+
+extern fun c_pointers(a &Int, b &mut Int, c ffi.Ptr<U8>, d ffi.PtrMut<U8>) void
+
+fun main() void {
+}
+```
+
+```error
+```
+
+**What an extern signature may not carry**
+
+Each of these is a block of memory or several values travelling together, and
+C names no such argument. A `Str` and a slice are a pointer and a length, an
+array is its elements, a fun value is a code pointer and a context, and Metall
+fixes no C layout for a struct or a union.
+
+```metall module
+struct S {
+    x Int
+}
+
+union U = Int | Bool
+
+extern fun c_str(a Str) void
+
+extern fun c_struct(a S) void
+
+extern fun c_union(a U) void
+
+extern fun c_slice(a []U8) void
+
+extern fun c_array(a [3]Int) void
+
+extern fun c_fun(a fun(Int) Int) void
+
+fun main() void {
+}
+```
+
+```error
+test.met:7:18: extern function parameter type 'Str' cannot be passed by value across the C ABI: pass it by pointer (ffi.Ptr)
+    
+    extern fun c_str(a Str) void
+                     ^
+    
+
+test.met:9:21: extern function parameter type 'test.S' cannot be passed by value across the C ABI: pass it by pointer (ffi.Ptr)
+    
+    extern fun c_struct(a S) void
+                        ^
+    
+
+test.met:11:20: extern function parameter type 'test.U' cannot be passed by value across the C ABI: pass it by pointer (ffi.Ptr)
+    
+    extern fun c_union(a U) void
+                       ^
+    
+
+test.met:13:20: extern function parameter type '[]U8' cannot be passed by value across the C ABI: pass a pointer (ffi.Ptr) and the length beside it
+    
+    extern fun c_slice(a []U8) void
+                       ^
+    
+
+test.met:15:20: extern function parameter type '[3]Int' cannot be passed by value across the C ABI: pass it by pointer (ffi.Ptr)
+    
+    extern fun c_array(a [3]Int) void
+                       ^
+    
+
+test.met:17:18: extern function parameter type 'fun(Int) Int' cannot be passed by value across the C ABI: pass a function pointer (ffi.fun_ptr)
+    
+    extern fun c_fun(a fun(Int) Int) void
+                     ^
+```
+
+**A type argument that cannot be read does not excuse the rule**
+
+`Box<Nope>` is a struct however `Nope` turns out, so what it is made of never
+comes into it. The name that does not exist and the declaration that cannot
+cross are two separate things to fix, and both are said.
+
+```metall module
+struct Box<T> {
+    v T
+}
+
+extern fun take(b Box<Nope>) Int
+
+fun main() void {
+}
+```
+
+```error
+test.met:5:23: unknown type: Nope
+    
+    extern fun take(b Box<Nope>) Int
+                          ^^^^
+    
+
+test.met:5:17: extern function parameter type 'test.Box<Nope>' cannot be passed by value across the C ABI: pass it by pointer (ffi.Ptr)
+    
+    extern fun take(b Box<Nope>) Int
+                    ^
+```
+
+**An extern cannot take a type parameter by value**
+
+```metall module
+extern("abs") fun myabs<T>(x T) T
+
+fun main() void {
+}
+```
+
+```error
+test.met:1:25: an extern function may only use T as ffi.Ptr<T> or ffi.PtrMut<T>
+    extern("abs") fun myabs<T>(x T) T
+                            ^
+    
+```
+
+**An extern method is held to its owner's type parameters**
+
+`get` writes no type parameters of its own and takes `Box`'s, so `T` decides
+the layout of what it returns just as surely as a `T` it declared itself. The
+underline is the method's name, there being no list to point at. `size` uses
+the same `T` only inside a pointer, which is one machine word whatever `T`
+turns out to be.
+
+```metall module
+use std.ffi
+
+struct Box<T> {
+    v T
+}
+
+extern("box_get") fun Box.get(b ffi.Ptr<Box>) T
+
+extern("box_size") fun Box.size(b ffi.Ptr<Box>) Int
+
+fun main() void {
+}
+```
+
+```error
+test.met:7:23: an extern function may only use T as ffi.Ptr<T> or ffi.PtrMut<T>
+    
+    extern("box_get") fun Box.get(b ffi.Ptr<Box>) T
+                          ^^^^^^^
+```
+
+**An extern cannot take a shape-constrained type parameter by value**
+
+```metall module
+shape Show {
+    fun Show.show(s Show) Int
+}
+
+extern("show_it") fun show_it<T Show>(x T) Int
+
+fun main() void {
+}
+```
+
+```error
+test.met:5:31: an extern function may only use T as ffi.Ptr<T> or ffi.PtrMut<T>
+    
+    extern("show_it") fun show_it<T Show>(x T) Int
+                                  ^
+    
+```
+
+**A whole list of type parameters is underlined as one**
+
+`Nope` does not exist, which is a mistake of its own and reported on its own.
+
+```metall module
+extern("convert") fun convert<From, To>(x Nope) To
+
+fun main() void {
+}
+```
+
+```error
+test.met:1:43: unknown type: Nope
+    extern("convert") fun convert<From, To>(x Nope) To
+                                              ^^^^
+    
+
+test.met:1:31: an extern function may only use To as ffi.Ptr<To> or ffi.PtrMut<To>
+    extern("convert") fun convert<From, To>(x Nope) To
+                                  ^^^^^^^^
+    
+```
+
+**An extern may use a type parameter through a pointer**
+
+A pointer is one machine word whatever it points at, so `free` is still one C
+function and `myfree` is a typed Metall face on it.
+
+```metall module
+use std.ffi
+
+extern("free") fun myfree<T>(p ffi.PtrMut<T>) void
+
+fun main() void {
+}
+```
+
+```error
+```
+
+**A type parameter may sit behind several pointers, and in the return**
+
+
+```metall module
+use std.ffi
+
+extern("swap") fun swap<A, B>(a ffi.Ptr<ffi.Ptr<A>>, b ffi.Ptr<B>) ffi.PtrMut<A>
+
+fun main() void {
+}
+```
+
+```error
+```
+
+**A type parameter used both through a pointer and by value is rejected**
+
+`p` is fine, `x` is not.
+
+```metall module
+use std.ffi
+
+extern("f") fun f<T>(p ffi.Ptr<T>, x T) void
+
+fun main() void {
+}
+```
+
+```error
+test.met:3:19: an extern function may only use T as ffi.Ptr<T> or ffi.PtrMut<T>
+    
+    extern("f") fun f<T>(p ffi.Ptr<T>, x T) void
+                      ^
+    
+```
+
+
+## Every expression is read
+
+Whatever a program gets wrong in one place, every other expression written in
+it is still read and still reports what is wrong inside it. Each case below
+puts a name that does not exist beside a construct that cannot stand, and
+expects both to be reported.
+
+**A type argument that does not provide the shape does not hide the call's arguments**
+
+`Showable` requires a `show` taking a `Nope`, which does not exist, so nothing
+about `Guitar` can be held to that requirement and the call cannot be resolved.
+The argument is an expression written at the call, so the name in it is
+reported.
+
+```metall module
+shape Showable {
+    fun Showable.show(self Nope) Str
+}
+
+struct Guitar {
+    name Str
+}
+
+fun Guitar.show(g Guitar) Str { g.name }
+
+fun display<T Showable>(t T) Str { t.show() }
+
+fun main() void {
+    _ = display<Guitar>(Guitar(no_such_name()))
+}
+```
+
+```error
+test.met:2:28: unknown type: Nope
+    shape Showable {
+        fun Showable.show(self Nope) Str
+                               ^^^^
+    }
+
+test.met:14:32: unknown identifier: no_such_name
+    fun main() void {
+        _ = display<Guitar>(Guitar(no_such_name()))
+                                   ^^^^^^^^^^^^
+    }
+```
+
+**A boxed closure must be a literal, and what was handed over instead is read**
+
+`@a.closure` relocates a closure's captures, which only a literal built at the
+call allows. `f` is not one, and the call to build it is read like any other
+expression.
+
+```metall module
+fun make(@a Arena) fun() Int {
+    @a.closure(no_such_name())
+}
+
+fun main() void {
+}
+```
+
+```error
+test.met:2:5: Arena.closure() requires a closure literal, e.g. fun[c]() Int { c.* }
+    fun make(@a Arena) fun() Int {
+        @a.closure(no_such_name())
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    }
+
+test.met:2:16: unknown identifier: no_such_name
+    fun make(@a Arena) fun() Int {
+        @a.closure(no_such_name())
+                   ^^^^^^^^^^^^
+    }
+```
+
+**A for-in over a range missing a bound still reads the bound that is there**
+
+A range needs both ends to iterate over, and only one is written. What is
+written is an expression like any other, so the name in it is reported too.
+
+```metall
+{
+    for i in no_such_name().. {
+    }
+}
+```
+
+```error
+test.met:2:14: for-in range requires both lower and upper bound
+    {
+        for i in no_such_name().. {
+                 ^^^^^^^^^^^^^^^^
+        }
+
+test.met:2:14: unknown identifier: no_such_name
+    {
+        for i in no_such_name().. {
+                 ^^^^^^^^^^^^
+        }
+```
+
+**A variant's associated value and a field's default are each read**
+
+Neither can stand: an enum with no params has nowhere to put a value, and an
+associated-data field takes no default. Each is written out here, so each also
+reports the name in it that does not exist. A value written on a declaration
+may name anything the program declares, wherever that stands, so the two names
+are looked up after the declarations themselves are read.
+
+```metall module
+enum Plain U8 = b(no_such_value)
+
+enum Field(n Int = no_such_default) U8 = c
+
+fun main() void {
+}
+```
+
+```error
+test.met:1:17: enum variant b has associated data but the enum declares no params
+    enum Plain U8 = b(no_such_value)
+                    ^^^^^^^^^^^^^^^^
+    
+
+test.met:3:20: associated-data field defaults are not supported; use ?T for an optional field
+    
+    enum Field(n Int = no_such_default) U8 = c
+                       ^^^^^^^^^^^^^^^
+    
+
+test.met:1:19: unknown identifier: no_such_value
+    enum Plain U8 = b(no_such_value)
+                      ^^^^^^^^^^^^^
+    
+
+test.met:3:20: unknown identifier: no_such_default
+    
+    enum Field(n Int = no_such_default) U8 = c
+                       ^^^^^^^^^^^^^^^
+```
+
+**Reading a binding whose type does not exist gives back that same type**
+
+`r` is a reference to something `Nope` was going to be, and a reference is
+never indexable however that turns out. The message names the type the way it
+was written, exactly as it does for a parameter declared `&Nope`.
+
+```metall module
+fun f() void {
+    let x Nope = 1
+    let r = &x
+    _ = r[0]
+}
+
+fun main() void {
+}
+```
+
+```error
+test.met:2:11: unknown type: Nope
+    fun f() void {
+        let x Nope = 1
+              ^^^^
+        let r = &x
+
+test.met:4:9: not an array or slice: &Nope
+        let r = &x
+        _ = r[0]
+            ^
+    }
+```
+
+**A local declaration a generic function cannot carry does not hide the block around it**
+
+A declaration written inside a generic function has to mean the same thing for
+every type the function is called with, and one that takes type parameters of
+its own does not. `bump` is written beside it and is read like any other
+declaration, so the type it names that does not exist and the name in its body
+that does not exist are both reported.
+
+```metall module
+fun describe<T>(x T) Int {
+    struct Local<U> { n U }
+    fun bump(t Tally) Int { no_such_name() }
+    1
+}
+
+fun main() void {
+    _ = describe<Int>(1)
+}
+```
+
+```error
+test.met:2:5: metallc checker does not support declarations inside generic functions yet
+    fun describe<T>(x T) Int {
+        struct Local<U> { n U }
+        ^^^^^^^^^^^^^^^^^^^^^^^
+        fun bump(t Tally) Int { no_such_name() }
+
+test.met:3:16: unknown type: Tally
+        struct Local<U> { n U }
+        fun bump(t Tally) Int { no_such_name() }
+                   ^^^^^
+        1
+
+test.met:3:29: unknown identifier: no_such_name
+        struct Local<U> { n U }
+        fun bump(t Tally) Int { no_such_name() }
+                                ^^^^^^^^^^^^
+        1
+```
+
+**A shape's fun takes no parameter default, and the value is read anyway**
+
+A shape says what a fun looks like to whoever calls it, and a default value a
+call leaves out is not part of that. The value is written beside the parameter
+like any other, so the name in it that does not exist is reported too.
+
+```metall
+{
+    shape Sh {
+        fun Sh.f(s Sh, a Int = no_such_default) Int
+    }
+}
+```
+
+```error
+test.met:3:24: metallc checker does not support shape fun parameter defaults yet
+        shape Sh {
+            fun Sh.f(s Sh, a Int = no_such_default) Int
+                           ^^^^^^^^^^^^^^^^^^^^^^^
+        }
+
+test.met:3:32: unknown identifier: no_such_default
+        shape Sh {
+            fun Sh.f(s Sh, a Int = no_such_default) Int
+                                   ^^^^^^^^^^^^^^^
+        }
+```
+
+**A shape's fun takes no type parameters**
+
+A shape says what a fun looks like to whoever calls it. A type parameter
+belonging to the fun itself is picked fresh at every call, so no shape can say
+what it will be. The signature is written in terms of `U` all the same, so
+each place that reads it reports too, and the call in `go` reaches a contract
+rather than a generic function.
+
+```metall
+{
+    shape Mapper {
+        fun Mapper.twice<U>(m Mapper, u U) U
+    }
+    struct Box { x Int }
+    fun Box.twice<U>(b Box, u U) U { u }
+    fun go<T Mapper>(t T) Int { t.twice(21) }
+}
+```
+
+```error
+test.met:3:26: a shape's fun cannot declare type parameters
+        shape Mapper {
+            fun Mapper.twice<U>(m Mapper, u U) U
+                             ^
+        }
+
+test.met:3:41: unknown type: U
+        shape Mapper {
+            fun Mapper.twice<U>(m Mapper, u U) U
+                                            ^
+        }
+
+test.met:3:44: unknown type: U
+        shape Mapper {
+            fun Mapper.twice<U>(m Mapper, u U) U
+                                               ^
+        }
+```
+
+**A name that is already taken still names its types**
+
+The second `Point` is not a type, and the second `y` is not a field of one.
+Both are still written out, so `Nope` is reported where it stands, exactly as
+it would be in a struct whose name and fields are all new.
+
+```metall module
+struct Point {
+    x Int
+}
+
+struct Point {
+    y Int
+    y Nope
+}
+
+fun main() void {
+}
+```
+
+```error
+test.met:5:8: symbol already defined: Point
+    
+    struct Point {
+           ^^^^^
+        y Int
+
+test.met:7:7: unknown type: Nope
+        y Int
+        y Nope
+          ^^^^
+    }
+
+test.met:7:5: duplicate field: y
+        y Int
+        y Nope
+        ^^^^^^
+    }
+```
+
+**A shape's second fun of a name still names its types**
+
+`S.f` is declared twice, so only the first one is part of what `S` requires.
+The second is written out with a parameter type of its own, and that type is
+read where it stands.
+
+```metall
+{
+    shape S {
+        fun S.f(s S) Int
+        fun S.f(s S, a Nope) Int
+    }
+}
+```
+
+```error
+test.met:4:24: unknown type: Nope
+            fun S.f(s S) Int
+            fun S.f(s S, a Nope) Int
+                           ^^^^
+        }
+
+test.met:4:13: symbol already defined: S.f
+            fun S.f(s S) Int
+            fun S.f(s S, a Nope) Int
+                ^^^
+        }
+```
+
+**Every type argument at a call names a type or is reported**
+
+Which type parameter each argument fills in is the position it stands in, so
+one that names nothing says nothing about the next. Both are reported, and the
+call is not resolved.
+
+```metall module
+fun pair<A, B>(a A, b B) void {
+}
+
+fun main() void {
+    pair<NopeA, NopeB>(1, 2)
+}
+```
+
+```error
+test.met:5:10: unknown type: NopeA
+    fun main() void {
+        pair<NopeA, NopeB>(1, 2)
+             ^^^^^
+    }
+
+test.met:5:17: unknown type: NopeB
+    fun main() void {
+        pair<NopeA, NopeB>(1, 2)
+                    ^^^^^
+    }
+```
+
+**A value written on a declaration may name a function declared below it**
+
+An enum's associated value and a shape fun's parameter default are values, and
+a value names whatever the program declares, in whatever order the file puts
+it. Neither slot may carry what it carries here, and that is all that is
+reported: `one` is a function and both mentions of it find it.
+
+```metall module
+enum E(n Int = one()) U8 = a(n = one())
+
+shape Sh {
+    fun Sh.f(s Sh, a Int = one()) Int
+}
+
+fun one() Int {
+    1
+}
+
+fun main() void {
+}
+```
+
+```error
+test.met:4:20: metallc checker does not support shape fun parameter defaults yet
+    shape Sh {
+        fun Sh.f(s Sh, a Int = one()) Int
+                       ^^^^^^^^^^^^^
+    }
+
+test.met:1:16: associated-data field defaults are not supported; use ?T for an optional field
+    enum E(n Int = one()) U8 = a(n = one())
+                   ^^^^^
+```

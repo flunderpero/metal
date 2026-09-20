@@ -9,11 +9,39 @@ type Source struct {
 	FileName string
 	Module   string
 	Main     bool
-	Content  []rune
+	// Prelude says which of the two prelude files this is, or that it is
+	// neither. A file name cannot say it: the name is whatever the author
+	// called their file, and a program may be called prelude.met.
+	Prelude PreludeKind
+	Content []rune
 }
 
+// PreludeKind names the two files the prelude is written in, so the rules
+// that hold only inside prelude code can tell them from a program.
+type PreludeKind int
+
+const (
+	// NotPrelude is every file a program is made of.
+	NotPrelude PreludeKind = iota
+	// MinPrelude is prelude_min.met, which declares the built-in types and
+	// the extern stubs the compiler implements itself.
+	MinPrelude
+	// StdPrelude is prelude.met, the Metall written on top of them.
+	StdPrelude
+)
+
 func NewSource(fileName string, module string, main bool, content []rune) *Source {
-	return &Source{FileName: fileName, Module: module, Main: main, Content: content}
+	return &Source{
+		FileName: fileName, Module: module, Main: main, Prelude: NotPrelude, Content: content,
+	}
+}
+
+// NewPreludeSource makes the source of a prelude file, which only the prelude
+// build does.
+func NewPreludeSource(fileName string, kind PreludeKind, content []rune) *Source {
+	return &Source{
+		FileName: fileName, Module: "", Main: false, Prelude: kind, Content: content,
+	}
 }
 
 type Span struct {
@@ -91,7 +119,7 @@ func (s Span) StringWithSource(surroundingLines int) string {
 	return sb.String()
 }
 
-func (s Span) DebugLine() string {
+func (s Span) BuildDebugLine() string {
 	loc := s.String()
 	if s.Source == nil || s.Source.Content == nil {
 		return loc
@@ -132,4 +160,20 @@ func (s Span) EndPos() (row, col int) {
 		}
 	}
 	return row, col
+}
+
+// NodeID identifies a parse-tree node.
+type NodeID uint64
+
+func (id NodeID) String() string {
+	return fmt.Sprintf("n%d", id)
+}
+
+// Origin records where a lowered node came from. Node is the authoritative
+// identity of the parse-tree node (spans are not identity, desugaring gives
+// many nodes the same span); Span is the render-ready location, so consumers
+// never need the parse tree to report diagnostics.
+type Origin struct {
+	Node NodeID
+	Span Span
 }

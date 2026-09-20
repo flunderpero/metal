@@ -76,11 +76,11 @@ fun main() void {
         -- While this thread holds the lock, a try_lock on another thread must
         -- miss, leaving the value untouched.
         try try sut.with_lock(fun[sut, @local](v) !void {
-            let t = try thread.spawn(@local, fun[sut]() !void {
+            let t = try thread.spawn(@local, @local.closure(fun[sut]() !void {
                 _ = try sut.with_try_lock(fun(c) {
                     c.* += 1
                 })
-            })
+            }))
             try t.join()
         })
         try test.eq(0, try sut.lock_and_copy_value())

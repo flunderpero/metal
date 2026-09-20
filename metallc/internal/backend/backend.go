@@ -39,8 +39,8 @@ const (
 	CodeGenAggressive = 3
 )
 
-// DefaultTriple returns the host's default target triple.
-func DefaultTriple() string {
+// ReadDefaultTriple returns the host's default target triple.
+func ReadDefaultTriple() string {
 	mu.Lock()
 	defer mu.Unlock()
 	c := C.metall_default_triple()
@@ -48,15 +48,15 @@ func DefaultTriple() string {
 	return C.GoString(c)
 }
 
-// LLVMMajor returns the major version of the linked LLVM (e.g. 22), which names
+// ReadLLVMMajor returns the major version of the linked LLVM (e.g. 22), which names
 // the clang resource dir (lib/clang/<major>). A stateless version read, so it
 // needs no serialization.
-func LLVMMajor() int {
+func ReadLLVMMajor() int {
 	return int(C.metall_llvm_major())
 }
 
-// DataLayout returns the LLVM data-layout string for a triple.
-func DataLayout(triple string) (string, error) {
+// ReadDataLayout returns the LLVM data-layout string for a triple.
+func ReadDataLayout(triple string) (string, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	ct := C.CString(triple)
@@ -70,9 +70,9 @@ func DataLayout(triple string) (string, error) {
 	return C.GoString(out), nil
 }
 
-// CPUValid reports whether cpu is a recognized processor for triple. cpu must
+// IsCPUValid reports whether cpu is a recognized processor for triple. cpu must
 // be a concrete name, not "" or "native".
-func CPUValid(triple, cpu string) bool {
+func IsCPUValid(triple, cpu string) bool {
 	mu.Lock()
 	defer mu.Unlock()
 	ct, cc := C.CString(triple), C.CString(cpu)
@@ -112,7 +112,7 @@ func LinkMachO(args []string) error {
 	if poisoned {
 		return errPoisoned
 	}
-	argv, free := cArgv(args)
+	argv, free := buildCArgv(args)
 	defer free()
 	var canRun C.int
 	// Hold ForkLock so no concurrent fork inherits lld's still-open output fd;
@@ -121,7 +121,7 @@ func LinkMachO(args []string) error {
 	syscall.ForkLock.RLock()
 	rc := C.metall_lld_macho(C.int(len(argv)), &argv[0], &canRun)
 	syscall.ForkLock.RUnlock()
-	return lldResult("mach-o", rc, canRun)
+	return checkLLDResult("mach-o", rc, canRun)
 }
 
 func LinkWasm(args []string) error {
@@ -130,11 +130,11 @@ func LinkWasm(args []string) error {
 	if poisoned {
 		return errPoisoned
 	}
-	argv, free := cArgv(args)
+	argv, free := buildCArgv(args)
 	defer free()
 	var canRun C.int
 	rc := C.metall_lld_wasm(C.int(len(argv)), &argv[0], &canRun)
-	return lldResult("wasm", rc, canRun)
+	return checkLLDResult("wasm", rc, canRun)
 }
 
 func LinkELF(args []string) error {
@@ -143,7 +143,7 @@ func LinkELF(args []string) error {
 	if poisoned {
 		return errPoisoned
 	}
-	argv, free := cArgv(args)
+	argv, free := buildCArgv(args)
 	defer free()
 	var canRun C.int
 	// Hold ForkLock so no concurrent fork inherits lld's still-open output fd;
@@ -152,13 +152,13 @@ func LinkELF(args []string) error {
 	syscall.ForkLock.RLock()
 	rc := C.metall_lld_elf(C.int(len(argv)), &argv[0], &canRun)
 	syscall.ForkLock.RUnlock()
-	return lldResult("elf", rc, canRun)
+	return checkLLDResult("elf", rc, canRun)
 }
 
-// lldResult maps an lld return into a Go error and updates the poison flag. The
+// checkLLDResult maps an lld return into a Go error and updates the poison flag. The
 // caller must hold mu. lld has already written any diagnostics to stderr, so the
 // error is just a short summary pointing there.
-func lldResult(kind string, rc, canRun C.int) error {
+func checkLLDResult(kind string, rc, canRun C.int) error {
 	if canRun == 0 {
 		poisoned = true
 	}
@@ -168,8 +168,8 @@ func lldResult(kind string, rc, canRun C.int) error {
 	return fmt.Errorf("%s link failed (lld exit %d); see the linker diagnostics above", kind, int(rc))
 }
 
-// cArgv builds a NULL-free C string array from args. args must be non-empty.
-func cArgv(args []string) ([]*C.char, func()) {
+// buildCArgv builds a NULL-free C string array from args. args must be non-empty.
+func buildCArgv(args []string) ([]*C.char, func()) {
 	argv := make([]*C.char, len(args))
 	for i, a := range args {
 		argv[i] = C.CString(a)

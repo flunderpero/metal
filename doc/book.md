@@ -66,7 +66,21 @@ test.met:4:9: reference escaping its allocation scope (via block result)
             @inner.new(5)
             ^^^^^^^^^^^^^
         }
+    trace:
+      test.met:3:22: arena created here
+                let @inner = Arena()
+                             ^^^^^^^
+      test.met:3:9: stored into `@inner` here
+                let @inner = Arena()
+                ^^^^^^^^^^^^^^^^^^^^
+      test.met:4:9: escapes here
+                @inner.new(5)
+                ^^^^^^^^^^^^^
 ```
+
+The trace under the message follows the reference from where it was borrowed
+to where it got away, which is what tells you which of the two scopes to
+change.
 
 The first allocations of an allocator are always on the stack. The size
 of that (cheap) stack page can be configured - the default is 1024 bytes.
@@ -278,7 +292,7 @@ fun main() void {
 ```
 
 ```error
-test.met:2:5: reference escaping its allocation scope (via block result)
+test.met:2:5: a closure cannot outlive the frame its captures live on (via block result): box it with Arena.closure()
     fun adder(base Int) fun(Int) Int {
         fun[base](n Int) Int { base + n }
         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -307,6 +321,202 @@ fun main() void {
 ```output
 15
 105
+```
+
+### A Closure Is A Struct And A Function
+
+A closure is nothing more than a struct holding the captures and a function
+that takes that struct as its first argument. The compiler writes both for
+you. This is `fun[base](n Int) Int { base + n }` by hand:
+
+```metall
+use std.io
+
+struct Env { base Int }
+
+fun body(env &Env, n Int) Int {
+    env.base + n
+}
+
+fun main() void {
+    let env = Env(10)
+    io.println(body(&env, 5))
+}
+```
+
+```output
+15
+```
+
+The struct lives on the frame of the function that wrote the closure, and the
+lifetime analysis treats the closure exactly like that struct. A capture by
+value is a copy inside the struct, and if the copy holds no reference, nothing
+in the struct can die before the frame does. A capture by reference is
+different: a struct holding a reference cannot outlive what the reference
+points at, and neither can the closure:
+
+```metall
+use std.io
+
+fun main() void {
+    mut bump fun() void = fun() void {
+        io.println("nobody")
+    }
+    {
+        mut count = 0
+        bump = fun[&mut count]() void {
+            count.* += 1
+            io.println(count.*)
+        }
+    }
+    bump()
+}
+```
+
+```error
+test.met:9:20: reference escaping its allocation scope (via mutation of outer variable)
+            mut count = 0
+            bump = fun[&mut count]() void {
+                       ^^^^^^^^^^
+                count.* += 1
+```
+
+`count` dies with the block, but `bump` lives on in `main`, so a struct holding
+`&mut count` cannot be stored into `bump`. The closure needs that reference,
+so the fix is to give `count` the lifetime the closure has:
+
+```metall
+use std.io
+
+fun main() void {
+    mut count = 0
+    mut bump fun() void = fun() void {
+        io.println("nobody")
+    }
+    {
+        bump = fun[&mut count]() void {
+            count.* += 1
+            io.println(count.*)
+        }
+    }
+    bump()
+    bump()
+}
+```
+
+```output
+1
+2
+```
+
+There is one struct per closure literal, not one per run. A loop runs the
+literal again and writes over the struct, so a closure built in a loop cannot be
+kept past the iteration that built it:
+
+```metall
+use std.io
+
+fun main() void {
+    mut fs = [3 of fun() Int { 0 }]
+    for i in 0..3 {
+        fs[i] = fun[i]() Int { i }
+    }
+    io.println(fs[0]())
+}
+```
+
+```error
+test.met:6:9: a closure cannot outlive the iteration its captures live in (via mutation of outer variable): box it with Arena.closure()
+        for i in 0..3 {
+            fs[i] = fun[i]() Int { i }
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        }
+```
+
+`@a.closure` puts the captures in the arena instead, which gives every run its
+own:
+
+```metall
+use std.io
+
+fun main() void {
+    let @a = Arena()
+    mut fs = [3 of fun() Int { 0 }]
+    for i in 0..3 {
+        fs[i] = @a.closure(fun[i]() Int { i })
+    }
+    io.println(fs[0]())
+    io.println(fs[1]())
+    io.println(fs[2]())
+}
+```
+
+```output
+0
+1
+2
+```
+
+### When The Lifetime Analysis Says No
+
+Treating the captures as one struct is what keeps the lifetime analysis
+simple, and now and then it rejects a program that would have been fine. It
+never leaves you stuck, though. A closure is a struct and a function, so you
+can write the function yourself. A function's parameters are looked at one by
+one, and a reference into a parameter points into the caller's storage, which
+the caller keeps alive.
+
+A by-value capture is a copy inside the closure, so a reference to it points
+into the closure's own struct, and that is never allowed out:
+
+```metall
+use std.io
+
+struct Point {
+    x Int
+    y Int
+}
+
+fun main() void {
+    let p = Point(1, 2)
+    let get_x = fun[p]() &Int {
+        &p.x
+    }
+    io.println(get_x().*)
+}
+```
+
+```error
+test.met:11:9: a closure must not hand back a reference into its own captures
+        let get_x = fun[p]() &Int {
+            &p.x
+            ^^^^
+        }
+```
+
+As a function, the reference points into the `p` of `main`, which is alive for
+as long as `main` runs:
+
+```metall
+use std.io
+
+struct Point {
+    x Int
+    y Int
+}
+
+fun x_of(p &Point) &Int {
+    &p.x
+}
+
+fun main() void {
+    let p = Point(1, 2)
+    io.println(x_of(&p).*)
+}
+```
+
+```output
+1
 ```
 
 ## Basic Types
@@ -999,8 +1209,9 @@ fun main() void {
 42
 ```
 
-`In Source` means that `In` satisfies `Source<In.Item>`. The slot name is part
-of the public shape API: renaming `Item` changes code that writes `In.Item`.
+`In Source` means that `In` satisfies `Source<In.Item>`. An associated type's
+name is part of the public shape API: renaming `Item` changes code that writes
+`In.Item`.
 
 Associated type projections can be used in generic data declarations too:
 
@@ -1049,7 +1260,7 @@ fun main() void {}
 ```
 
 ```error
-test.met:1:14: open shape slot: Item is not used by the shape contract
+test.met:1:14: unused associated type: Item is not used by the shape contract
     shape Marker<Item> {}
                  ^^^^
 ```

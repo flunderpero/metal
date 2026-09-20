@@ -7,10 +7,13 @@ import (
 //go:embed wasm_harness.ts
 var wasmHarnessTS string
 
-// WasmHarnessTS returns the embedded TypeScript harness. Node ≥ 23 strips
-// type annotations automatically when importing the file; the same source
-// doubles as the runtime harness (for `metallc run --target wasm*`) and the
-// file emitted by `--emit-typescript`.
-func WasmHarnessTS() string {
+// Return the embedded TypeScript harness, the JavaScript side of a wasm
+// build: it wires the `env` imports the module needs (write, clock, the math
+// externs a -nostdlib build cannot resolve) and calls `main`.
+//
+// The same source is both the run-time harness behind `run --target wasm32`
+// and the file `--emit-typescript` inlines into its bindings. Node 23 and
+// later strip the type annotations on import, so it needs no build step.
+func BuildWasmHarnessTS() string {
 	return wasmHarnessTS
 }

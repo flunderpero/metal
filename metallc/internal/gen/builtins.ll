@@ -7,6 +7,14 @@
 ; os.args() returns empty.
 @__os_args = internal global {ptr, i64} zeroinitializer
 
+; The []Str `std.os.args()` yields, read out of the global main's prologue
+; filled. []Str is an aggregate, so it comes back through an sret slot.
+define internal void @__os_args_get(ptr sret({ptr, i64}) %out) {
+    %v = load {ptr, i64}, ptr @__os_args
+    store {ptr, i64} %v, ptr %out
+    ret void
+}
+
 ; Thread-local, zero-initialized storage that std/errors.met overlays its ETrace
 ; on (16 KiB, must hold the ETrace). thread_local keeps concurrent error chains
 ; from colliding.
@@ -99,12 +107,7 @@ define internal void @DebugIntern.print_f32(float %n, i64 %fd, i1 %nl) {
 ; shortest formatting lives in the prelude) and emits it via @__print_str.
 define internal void @__print_float(i32 %fd, i1 %nl, double %x) {
     %buf = alloca [48 x i8], align 1
-    %slice = alloca {ptr, i64}, align 8
-    %sp = getelementptr {ptr, i64}, ptr %slice, i32 0, i32 0
-    store ptr %buf, ptr %sp
-    %lp = getelementptr {ptr, i64}, ptr %slice, i32 0, i32 1
-    store i64 48, ptr %lp
-    %len = call i64 @__snprintf_float(double %x, i64 6, i8 103, ptr byval({ptr, i64}) %slice)
+    %len = call i64 @__snprintf_float(double %x, i64 6, i8 103, ptr %buf, i64 48)
     call void @__print_str(i32 %fd, i1 %nl, ptr %buf, i64 %len)
     ret void
 }
@@ -532,7 +535,7 @@ define internal i32 @"Rune.to_u32"(i32 %v) alwaysinline {
 @str_misaligned_pointer = private constant %Str { { ptr, i64 } { ptr @str_misaligned_pointer.data, i64 18 } }
 
 ; __fun_ptr_ctx_copy copies a closure's capture context to the arena.
-; The context is prefixed by an i64 size (see emitClosureValue).
+; The context is prefixed by an i64 size (see genClosureMake).
 ; Returns null if data_ptr is null (non-capturing function).
 define internal ptr @__fun_ptr_ctx_copy(ptr %arena, ptr %data_ptr) alwaysinline {
     %is_null = icmp eq ptr %data_ptr, null

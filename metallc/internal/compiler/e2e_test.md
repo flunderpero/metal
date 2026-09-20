@@ -184,10 +184,14 @@ fun main() void { mut x = 123 DebugIntern.print_int(x) x = 456 DebugIntern.print
 
 **compound assignment**
 
-Exercises every compound operator family at runtime, signed `/=`, `%=`, and
-`>>=` (truncation toward zero, signed remainder, arithmetic shift), a compound
-write to a struct field, and that the place is evaluated exactly once (`bump`
-runs a single time even though `arr[bump(...)]` is both read and written).
+`x op= e` applies the operator and stores the result back into the same place.
+Signed `/=` truncates toward zero, `%=` takes the sign of the left operand, and
+`>>=` shifts arithmetically. The place is evaluated once, and before the
+right-hand side: `arr[bump(&mut counter)] += 100` runs `bump` a single time
+even though the element is both read and written, and `counter` ends at 1. The
+same holds when the right-hand side is what moves the target, so
+`xs[i] += bump(&mut i)` adds to the element `i` named when the statement
+started, leaving the next one alone.
 
 ```metall
 fun bump(c &mut Int) Int { c.* += 1 c.* }
@@ -212,6 +216,11 @@ fun main() void {
     arr[bump(&mut counter)] += 100
     DebugIntern.print_int(counter)
     DebugIntern.print_int(arr[1])
+    mut xs = [0, 0, 0]
+    mut i = 0
+    xs[i] += bump(&mut i)
+    DebugIntern.print_int(xs[0])
+    DebugIntern.print_int(xs[1])
     mut sd = -8
     sd /= 3
     DebugIntern.print_int(sd)
@@ -224,6 +233,12 @@ fun main() void {
     mut w U8 = 250
     w +%= 10
     DebugIntern.print_uint(w.to_u64())
+    mut wd U8 = 4
+    wd -%= 10
+    DebugIntern.print_uint(wd.to_u64())
+    mut wm I8 = 100
+    wm *%= 3
+    DebugIntern.print_int(wm.to_int())
 }
 ```
 
@@ -232,10 +247,14 @@ fun main() void {
 3
 1
 100
+1
+0
 -2
 -1
 -8
 4
+250
+44
 ```
 
 **void is a value**
@@ -262,7 +281,12 @@ fun main() void {
 ok
 ```
 
-**closure inside nested generic materialization**
+**a closure built two generic calls deep and never called**
+
+`invoke<T>` captures its parameter `f` in `inner` and never calls `inner`, so
+the function literal `main` passes in never runs and nothing is printed. The
+captured `f` has the type `wrapper` handed to `invoke` as a type argument, two
+generic calls away from where the literal was written.
 
 ```metall
 fun invoke<T>(f fun() T) void {
@@ -754,9 +778,10 @@ fun main() void {
 
 **branches unify mutable and immutable slices**
 
-One program covers all constructs that join branch values in a phi: `if` in
-both branch orders, `when`, and `match`. Each picks between a `[]U8` and a
-`[]mut U8` at runtime, and lengths differ per case so a wrong pick shows.
+A branch that yields `[]U8` in one arm and `[]mut U8` in the other has type
+`[]U8`, since a mutable slice is usable wherever an immutable one is. `if`,
+`when` and `match` join their arms the same way, and the two slices have
+different lengths so taking the wrong arm shows up in the printed length.
 
 ```metall
 fun main() void {
@@ -793,12 +818,12 @@ fun main() void {
 7
 ```
 
-**if yields the live value for every kind of diverging branch**
+**an if with a diverging branch yields the other branch's value**
 
-One program exercises all four diversions (`return`, `panic`, `break`, `continue`),
-since codegen treats them identically (each is `never`, so the PHI drops it).
-Prints: `via_return(true)`, `via_return(false)`, `via_panic(true)`, `via_break`,
-`via_continue`.
+`return`, `panic`, `break` and `continue` have type `never`, so an `if` with
+one of them in a branch has the type and the value of the other branch. Each
+function binds `x` from such an `if`, and control reaches the binding only when
+the diverging branch is not taken.
 
 ```metall
 fun via_return(ok Bool) Int {
@@ -996,9 +1021,9 @@ bye
 
 **&mut of a temporary aggregate copies it**
 
-`&mut { b }` materializes a fresh mutable slot holding a copy of the aggregate.
-`bump` mutates that copy (it returns 99), and the immutable `b` is left untouched
-(still 1).
+`&mut { b }` points at a fresh mutable copy of the aggregate, never at `b`
+itself. `bump` writes 99 through that reference and returns it, and `b` still
+reads 1 afterwards.
 
 ```metall
 struct Box {
@@ -1552,9 +1577,10 @@ fun main() void {
 
 **allocator unwrapped from option and result**
 
-A `try` on `?Arena` / `!Arena` materializes the allocator through a match arm.
-The unwrapped arena must reach `arena_alloc` as the loaded pointer, not the
-stack slot it was bound into.
+`try` on a `?Arena` or an `!Arena` binds the arena it holds, so `@x.new<Int>(v)`
+allocates from that arena and not from a copy of it. `a` and `b` are read after
+both functions have returned, which works only because the storage belongs to
+`@owned`.
 
 ```metall
 fun via_option(@maybe ?Arena, v Int) &mut Int {
@@ -2001,11 +2027,13 @@ fun main() void {
 2.5
 ```
 
-**const array literal promotes; runtime array literal is local**
+**an array literal of constants outlives the function it appears in**
 
-A const array literal is promoted to a shared global, so a slice into it survives
-the function return. A const nocopy array literal promotes too (the values are not
-copied), readable by field and by reference. A runtime-valued literal is a local.
+`lut` returns a slice into `[10, 20, 30]` and the caller still reads it, because
+an array literal whose elements are all constants is not a local. A `nocopy`
+element type changes nothing: `[Handle(7), Handle(9)]` is the same kind of
+literal, read by field and by reference without copying. `[x, x]` depends on a
+runtime value and is an ordinary local.
 
 ```metall
 fun lut() []Int { [10, 20, 30][..] }
@@ -2210,7 +2238,7 @@ fun main() void {
 60
 ```
 
-**empty slice resets slice**
+**assigning `[]` empties a slice**
 
 ```metall
 fun main() void {
@@ -2397,6 +2425,40 @@ false
 4
 ```
 
+**a range yields nothing once its start reaches its end**
+
+`start` is inclusive and `end` exclusive, so a range whose start is at or past
+its end yields nothing. `10..0` runs zero times rather than counting away from
+its end, and `3..3` runs zero times as well.
+
+```metall
+fun main() void {
+    DebugIntern.print_str("reversed")
+    for i in 10..0 {
+        DebugIntern.print_int(i)
+    }
+
+    DebugIntern.print_str("empty")
+    for i in 3..3 {
+        DebugIntern.print_int(i)
+    }
+
+    DebugIntern.print_str("normal")
+    for i in 1..4 {
+        DebugIntern.print_int(i)
+    }
+}
+```
+
+```output
+reversed
+empty
+normal
+1
+2
+3
+```
+
 **subslice exclusive range**
 
 ```metall
@@ -2571,8 +2633,9 @@ fun main() void {
 
 **unary minus and glued subtraction**
 
-`-x` negates; `-` glued to a digit after a value (`a-1`) is subtraction, not a
-negative literal. Unary minus binds tighter than binary operators.
+`-x` negates. A `-` written against a digit after a value, as in `a-1`, is
+subtraction and not a negative literal, and unary minus binds tighter than any
+binary operator, so `a - -b` is 7 and `a-1*b` is 3.
 
 ```metall
 fun main() void {
@@ -2724,8 +2787,8 @@ test.met:3:9: integer overflow
 
 **compound assign overflow panics**
 
-The compound path reuses the same overflow check as the binary operator, with
-the panic located at the assignment.
+`x += 10` checks for overflow exactly as `x + 10` does. `x` is a `U8` holding
+250, so the add overflows and the panic is reported at the assignment.
 
 ```metall !fast
 fun main() void {
@@ -2836,8 +2899,9 @@ test.met:2:9: integer overflow
 
 **left shift out of range panics**
 
-Shifting by at least the type's bit width is undefined, so a checked build traps
-instead of yielding a masked result.
+A shift count must be below the width of the type being shifted. `Int` is 64
+bits wide and `amount` is 70, so the shift panics instead of masking the count
+or yielding zero.
 
 ```metall !fast
 fun main() void {
@@ -2878,10 +2942,11 @@ fun main() void {
 32
 ```
 
-**INT_MIN / -1 panics**
+**dividing Int min by -1 panics**
 
-The one signed division that overflows; left unchecked it SIGFPEs on x86 and
-yields INT_MIN on arm64.
+Int min has no positive counterpart, so `min / -1` is the one signed division
+whose result does not fit. It overflows and panics like any other arithmetic
+that leaves the range of its type.
 
 ```metall !fast
 fun main() void {
@@ -2894,7 +2959,7 @@ fun main() void {
 test.met:3:9: integer overflow
 ```
 
-**INT_MIN % -1 panics**
+**taking Int min modulo -1 panics**
 
 ```metall !fast
 fun main() void {
@@ -2922,8 +2987,9 @@ fun main() void {
 
 **inclusive range to Int max panics**
 
-The hidden `+1` of an inclusive range `lo ..= hi` is a checked add, so an upper bound at
-Int max traps at the range itself instead of silently wrapping the end to Int min.
+An inclusive range `lo ..= hi` ends one past `hi`, and that add is checked, so a
+range ending at Int max panics at the range itself rather than wrapping its end
+round to Int min and running forever.
 
 ```metall !fast
 fun main() void {
@@ -3749,20 +3815,6 @@ fun main() void {
 42
 ```
 
-**method call on Int**
-
-```metall
-fun Int.double(self Int) Int { self + self }
-fun main() void {
-    let x = 21
-    DebugIntern.print_int(x.double())
-}
-```
-
-```output
-42
-```
-
 **method receiver auto-ref**
 
 ```metall
@@ -3829,8 +3881,9 @@ Telecaster
 
 **receiver-less shape method through a type parameter**
 
-`T.zero()` dispatches to each concrete type's static factory, so the right one
-runs per instantiation.
+The shape `HasZero` requires a `zero()` that takes no receiver, so `T.zero()`
+inside `mk` names the function of whatever type `T` stands for: `mk(P(1))` runs
+`P.zero` and `mk(Q(1))` runs `Q.zero`.
 
 ```metall
 shape HasZero {
@@ -4244,10 +4297,11 @@ fun main() void {
 
 **fill, zero, uninit, struct fill, and multidim**
 
-`[N of v]` fills every element with a copy of `v`; `unsafe [N uninit T]` leaves
-the storage uninitialized for later assignment. The element type is inferred
-from the fill value (so `7` is a `U8` here), and a multidim array fills with a
-row value.
+`[N of v]` fills every element with a copy of `v` and takes its element type
+from `v`, so `[4 of U8(7)]` is an array of `U8`. `unsafe [3 uninit Int]` leaves
+the elements unwritten until they are assigned, which is why it needs `unsafe`.
+A fill value can itself be an array, which is how `[2 of [3 of Int(5)]]` builds
+a grid.
 
 ```metall
 struct Pt { pub x Int pub y Int }
@@ -4288,9 +4342,9 @@ fun main() void {
 
 **large aggregates copy by value**
 
-A struct holding a big nested array is copied whole on return and on assignment.
-The element count is deliberately large: a value copy must lower to one bulk copy
-that does not grow with the array size.
+`Big.make` returns a `Big` by value and `let b = a` copies one, all 1024 `Cell`s
+and their arrays included. Writing `a.data[500].tag = 999` afterwards leaves `b`
+reading 7, so the two are independent values however large the struct is.
 
 ```metall
 struct Cell {
@@ -4379,14 +4433,14 @@ hi
 
 ## Match On References
 
-**match on a reference projects, binds references, and mutates in place**
+**a match on a reference binds references into the variant**
 
-A `&mut`/`&` matched value binds references into the variant. Mutating through a
-`&mut` binding persists. Reading through a `&` binding reaches scalar and
-aggregate fields and enum associated data. A value match whose variant type is
-itself a reference still loads the stored reference (no projection). A value
-binding (no `&`) is an independent copy, so reassigning the scrutinee to another
-variant afterward leaves the binding unchanged.
+Matching a `&mut` or `&` value binds a reference into the variant rather than a
+copy, so `x.v = x.v + 100` through a `&mut` binding is seen by the caller and a
+`&` binding reads fields, nested fields and enum associated data in place. When
+the variant type is itself a reference, as in `?&mut Int`, the binding is that
+stored reference. A binding written without `&` is an independent copy:
+assigning a `B` to `w` while `p` is bound leaves `p` reading 7.
 
 ```metall
 struct Inner { n Int }
@@ -4702,10 +4756,13 @@ ok
 test.UnicodeErr.surrogate
 ```
 
-**union auto-wrap deeply nested showcase**
+**a variant value wraps into the union however deeply it is nested**
 
-Tests auto-wrap across if/else, match, nested blocks, explicit return,
-implicit return, let bindings, function calls, and generic unions.
+A value whose type is one variant of the union needs no construction: it wraps
+wherever the union type is expected, through nested blocks, `if` branches,
+`match` arms, explicit and implicit returns, arguments, `let` bindings and
+assignment. `Outcome<T>` shows the same for a generic union, where the variant
+is the type argument.
 
 ```metall
 fun main() void {
@@ -4814,11 +4871,12 @@ fun main() void {
 hello
 ```
 
-**union with struct payload and complex branching**
+**a union payload keeps the whole struct the branch stored**
 
-Regression test: a union with a multi-field struct payload (> 8 bytes) returned from
-multiple `when` branches that perform inline computation can cause LLVM's SROA to
-decompose stores into byte-level operations.
+`Cursor.next` returns `?Pos`, and `Pos` has two fields, more than fits in a
+single scalar. Every `when` arm computes a different `Pos` and wraps it in the
+option, and the caller must read back exactly the one its arm stored: `'h'` is
+104, which takes the first arm.
 
 ```metall
 struct Pos { a U32 b Int }
@@ -4874,13 +4932,13 @@ fun main() void {
 104
 ```
 
-**union with Int variant and pointer-containing struct variant preserves 64-bit value**
+**every variant of a union is stored at its own full width**
 
-Regression test for wasm32: a union whose largest variant is a struct containing a
-pointer (e.g. `Result<Int>` where `Err` holds a `Str`) has internal padding on
-wasm32 between the pointer (4 bytes) and the following i64 (8 bytes). If the
-payload slot is typed as that struct, SROA splits a store of the 8-byte `Int`
-variant into the 4-byte ptr sub-slot, truncating the high 32 bits.
+`IntOrStr` holds either a 64-bit `Int` or a `Str`, which is a pointer and a
+length. The variants share one payload, so storing an `Int` writes all 64 bits
+of it whatever shape the other variant has. Int max and its negation come back
+out of the `match` unchanged, not cut down to the width of the pointer that
+shares the space.
 
 ```metall
 union IntOrStr = Int | Str
@@ -5167,11 +5225,12 @@ fun main() void {
 
 ## Default Parameters
 
-**default arg used at multiple call sites**
+**a default argument is built at every call that omits it**
 
-Regression: a default is a single shared AST node, and codegen once emitted its
-setup at only the first call site, so a second call in a sibling branch read
-uninitialized memory. Both calls must return the value.
+`use_default()` appears twice, once in each branch of the same `if`, and
+neither call passes `p`. The default `Point(1234, 5678)` is built afresh for
+whichever call runs, so the branch taken prints 1234 rather than reading
+whatever the other branch would have left.
 
 ```metall
 struct Point { x Int y Int }
@@ -5194,9 +5253,10 @@ fun main() void {
 
 **named arguments**
 
-Covers reordering, positional-then-named, defaults filled by name, struct
-construction reorder, a method, a generic function, and named enum associated
-data, all in one program.
+An argument written `name = value` binds to that parameter whatever position it
+is written in, and parameters left unnamed keep their defaults. The same form
+works for struct construction, methods, generic functions and enum associated
+data.
 
 ```metall
 struct Point { x Int y Int }
@@ -5524,7 +5584,58 @@ none
 test.UnicodeErr.malformed_utf8
 ```
 
-## Try
+**An empty branch or arm yields the void variant of a union return**
+
+```metall
+union Blank = void | Int
+
+fun with_else(c Bool) !void {
+    if c {
+    } else {
+        DebugIntern.print_str("else ran")
+    }
+}
+
+fun no_else(c Bool) !void {
+    if c {
+    }
+}
+
+fun empty_arm(v Blank) !void {
+    match v {
+        case void:
+        case Int: DebugIntern.print_str("int arm ran")
+    }
+}
+
+fun main() void {
+    match with_else(false) {
+        case void: DebugIntern.print_str("with_else void")
+        case Err: DebugIntern.print_str("with_else err")
+    }
+    match no_else(true) {
+        case void: DebugIntern.print_str("no_else void")
+        case Err: DebugIntern.print_str("no_else err")
+    }
+    match empty_arm(void) {
+        case void: DebugIntern.print_str("empty_arm void")
+        case Err: DebugIntern.print_str("empty_arm err")
+    }
+    match empty_arm(5) {
+        case void: DebugIntern.print_str("int_arm void")
+        case Err: DebugIntern.print_str("int_arm err")
+    }
+}
+```
+
+```output
+else ran
+with_else void
+no_else void
+empty_arm void
+int arm ran
+int_arm void
+```
 
 **try expression**
 
@@ -5587,6 +5698,93 @@ test.UnicodeErr.malformed_utf8
 test.UnicodeErr.truncated
 test.UnicodeErr.surrogate
 no binding
+```
+
+## Generic Unions
+
+**a type argument that repeats a variant leaves a single variant**
+
+`Pair<Int>` is `Int | Int`, which is the single variant `Int`, so one arm
+covers `a` with no `else`. `Pair<Str>` has two variants and needs an arm for
+each, and both unions still match to the value that was put in.
+
+`wrap` and `tell` are written for any `T`, where `Pair<T>` always has two
+variants. Which variant a value is built as, and which one an arm takes, is
+therefore whatever the instance turns out to have: at `T = Int` they are the
+one variant it has left, at `T = Str` two different ones. `tell`'s `else` is
+needed for the general `T` and unreachable at `T = Int`.
+
+```metall
+union Pair<T> = Int | T
+
+fun wrap<T>(v T) Pair<T> {
+    v
+}
+
+fun tell<T>(p Pair<T>) Int {
+    match p {
+        case Int i: i
+        else v: 0
+    }
+}
+
+fun main() void {
+    let a Pair<Int> = 42
+    match a {
+        case Int i: DebugIntern.print_int(i)
+    }
+
+    let b Pair<Str> = "hi"
+    match b {
+        case Int i: DebugIntern.print_int(i)
+        case Str s: DebugIntern.print_str(s)
+    }
+
+    DebugIntern.print_int(tell<Int>(wrap<Int>(7)))
+    DebugIntern.print_int(tell<Str>(wrap<Str>("x")))
+}
+```
+
+```output
+42
+hi
+7
+0
+```
+
+## Never
+
+**never as a struct field, a union variant and a type argument**
+
+No value has type `never`, so `Impossible` can never be built and a `MaybeInt`
+can only ever hold its `Int`, which is why the `else` arm does not print.
+`?never` is an `Option` whose `Some` cannot exist, leaving `None`.
+
+```metall
+struct Impossible {
+    x never
+}
+
+union MaybeInt = Int | never
+
+fun main() void {
+    let u MaybeInt = 42
+    match u {
+        case Int i: DebugIntern.print_int(i)
+        else: DebugIntern.print_str("unreachable")
+    }
+
+    let n ?never = None()
+    match n {
+        case None: DebugIntern.print_str("none")
+        else v: DebugIntern.print_str("some")
+    }
+}
+```
+
+```output
+42
+none
 ```
 
 ## Panic
@@ -5757,7 +5955,7 @@ fun main() void {
 test.met:4:15: slice out of bounds
 ```
 
-### Panic (i.e. unreachable) in all places
+### Panic in every kind of branch, in a loop body, and as a function's result
 
 **panic in if then branch**
 
@@ -6100,6 +6298,46 @@ fun main() void {
 true
 ```
 
+## Modules
+
+**cross-module generic functions and types instantiate**
+
+A generic function imported from another module instantiates at the caller
+(inferred and explicit type args), and an imported generic struct works in
+type position, construction, and as another imported function's return.
+
+```metall
+use local.gmod
+
+fun main() void {
+    DebugIntern.print_int(gmod.identity(5))
+    DebugIntern.print_int(gmod.identity<Int>(7))
+    let b gmod.Box<Int> = gmod.mk_box(41)
+    DebugIntern.print_int(b.v)
+    let p = gmod.Pair<Int, Str>(1, "hi")
+    DebugIntern.print_int(p.first)
+    DebugIntern.print_str(p.second)
+}
+```
+
+```module.gmod
+pub fun identity<T>(x T) T { x }
+
+pub struct Box<T> { pub v T }
+
+pub fun mk_box<T>(v T) Box<T> { Box<T>(v) }
+
+pub struct Pair<A, B> { pub first A pub second B }
+```
+
+```output
+5
+7
+41
+1
+hi
+```
+
 ## Module Constants
 
 **module-level let with all allowed types**
@@ -6251,22 +6489,7 @@ fun main() void {
 42
 ```
 
-## Slice Methods
-
-**slice method**
-
-```metall
-fun Slice.first(s []T) T { s[0] }
-
-fun main() void {
-    let x = [10, 20, 30]
-    DebugIntern.print_int(x[..].first())
-}
-```
-
-```output
-10
-```
+## Slices
 
 **module-level let with subslice**
 
@@ -6334,6 +6557,31 @@ fun main() void {
 
 ```output
 1
+```
+
+**ref to a length**
+
+A length is a value, not storage inside the array or slice, so `&xs.len`
+borrows a copy of it. Reading through the reference afterwards still sees the
+length that was taken.
+
+```metall
+fun main() void {
+    let xs = [1, 2, 3, 4]
+    let n = &xs.len
+    DebugIntern.print_int(n.*)
+    mut sl = xs[1..]
+    let m = &mut sl.len
+    m.* = m.* + 10
+    DebugIntern.print_int(m.*)
+    DebugIntern.print_int(sl.len)
+}
+```
+
+```output
+4
+13
+3
 ```
 
 **ref to int literal, passed by ref**
@@ -6419,7 +6667,7 @@ lambda
 captured
 ```
 
-**fun_ptr_alloc survives outside its creating scope**
+**a fun pointer survives outside its creating scope when the closure is boxed**
 
 ```metall
 use std.ffi
@@ -6430,12 +6678,12 @@ fun hello() void {
 
 fun make_fun_ptr(@a Arena) ffi.FunPtr {
     let msg = "from arena"
-    ffi.fun_ptr_alloc(@a, fun[msg]() void { DebugIntern.print_str(msg) })
+    ffi.fun_ptr(@a.closure(fun[msg]() void { DebugIntern.print_str(msg) }))
 }
 
 fun main() void {
     let @a = Arena()
-    let fp1 = ffi.fun_ptr_alloc(@a, hello)
+    let fp1 = ffi.fun_ptr(hello)
     fp1.call()
     let fp2 = make_fun_ptr(@a)
     fp2.call()
@@ -6683,9 +6931,44 @@ fun main() void {
 99
 ```
 
+**the pointer intrinsics read, write, reinterpret, and test for null**
+
+`Ptr` and `PtrMut` are addresses with no lifetime of their own. A pointer
+built from a reference is never null and a null one always is, casting back
+to a reference reaches the same storage the address names, and a cast to
+another element type reinterprets without moving anything.
+
+```metall
+use std.ffi
+
+fun main() void {
+    mut n = 7
+    let p = ffi.ref_ptr(&n)
+    DebugIntern.print_bool(p.is_null())
+    DebugIntern.print_bool(ffi.Ptr.null<Int>().is_null())
+    DebugIntern.print_bool(ffi.PtrMut.null<Int>().is_null())
+    DebugIntern.print_int((unsafe p.cast()).*)
+    let bytes = unsafe p.cast_ptr<U8>()
+    DebugIntern.print_int((unsafe bytes.read()).to_int())
+    mut m = 3
+    let q = ffi.ref_ptr_mut(&mut m)
+    (unsafe q.cast()).* = 9
+    DebugIntern.print_int(m)
+}
+```
+
+```output
+false
+true
+true
+7
+7
+9
+```
+
 ## Sanitizers
 
-**alignment sanitizer traps a misaligned read**
+**reading a U64 through a misaligned pointer panics**
 
 ```metall
 use std.ffi
@@ -6891,6 +7174,106 @@ enum_shapes.IOErr.broken_pipe
 enum_shapes.IOErr.broken_pipe
 ```
 
+**subset discriminants do not depend on `use` order**
+
+Two modules and the program each subset the open root `palette.Base`, and all
+three call the subset `Shade`, so the name alone does not say which is which.
+The whole-program pool numbers them by the module that declares them: `cool`
+gets 0 and 1, the program 2 and 3, `warm` 4 and 5. The case after this one is
+the same program with its two `use` lines swapped, and prints the same numbers.
+
+```metall
+use local.palette
+use local.warm
+use local.cool
+
+enum Shade palette.Base = noon | dawn
+
+fun show(e palette.Base) void {
+    DebugIntern.print_str(e.debug_name)
+    DebugIntern.print_int(e.tag.to_int())
+}
+
+fun main() void {
+    show(warm.Shade.ember)
+    show(warm.Shade.rust)
+    show(cool.Shade.frost)
+    show(cool.Shade.slate)
+    show(Shade.noon)
+    show(Shade.dawn)
+}
+```
+
+```module.palette
+pub enum Base U8
+```
+
+```module.warm
+use local.palette
+
+pub enum Shade palette.Base = ember | rust
+```
+
+```module.cool
+use local.palette
+
+pub enum Shade palette.Base = frost | slate
+```
+
+```output
+warm.Shade.ember
+4
+warm.Shade.rust
+5
+cool.Shade.frost
+0
+cool.Shade.slate
+1
+test.Shade.noon
+2
+test.Shade.dawn
+3
+```
+
+**the same subsets, imported the other way round**
+
+```metall
+use local.palette
+use local.cool
+use local.warm
+
+enum Shade palette.Base = noon | dawn
+
+fun show(e palette.Base) void {
+    DebugIntern.print_str(e.debug_name)
+    DebugIntern.print_int(e.tag.to_int())
+}
+
+fun main() void {
+    show(warm.Shade.ember)
+    show(warm.Shade.rust)
+    show(cool.Shade.frost)
+    show(cool.Shade.slate)
+    show(Shade.noon)
+    show(Shade.dawn)
+}
+```
+
+```output
+warm.Shade.ember
+4
+warm.Shade.rust
+5
+cool.Shade.frost
+0
+cool.Shade.slate
+1
+test.Shade.noon
+2
+test.Shade.dawn
+3
+```
+
 **associated data and the Enum constraint**
 
 ```metall
@@ -6954,6 +7337,46 @@ OK
 Missing
 ```
 
+**a variant constant is the same value however it is spelled**
+
+One variant, three spellings, one value: read directly through the module
+qualifier and through the imported symbol, written as an associated value in
+either spelling, and filled in as a parameter default, every road ends at the
+same variant.
+
+```metall
+use local.kinds
+use local.kinds.Kind
+
+enum Color(k Kind) U8 = red(kinds.Kind.a) | blue(Kind.b)
+
+fun pick(k Kind = kinds.Kind.a) Kind {
+    k
+}
+
+fun main() void {
+    DebugIntern.print_str(kinds.Kind.a.debug_name)
+    DebugIntern.print_str(Kind.a.debug_name)
+    DebugIntern.print_str(Color.red.k.debug_name)
+    DebugIntern.print_str(Color.blue.k.debug_name)
+    DebugIntern.print_str(pick().debug_name)
+    DebugIntern.print_str(pick(Kind.b).debug_name)
+}
+```
+
+```module.kinds
+pub enum Kind U8 = a | b
+```
+
+```output
+a
+a
+a
+b
+a
+b
+```
+
 **match guards (a guarded arm proves nothing, just like a union)**
 
 ```metall
@@ -6999,7 +7422,7 @@ pipe
 test.IOErr.broken_pipe
 ```
 
-**try narrows an open enum to a subset, else propagates the error**
+**try narrows an open enum to a subset, else returns the value unchanged**
 
 ```metall
 enum AppErr U32
@@ -7040,7 +7463,7 @@ fun main() void {
 penny
 ```
 
-**a module constant can read enum associated data (filled before consts)**
+**a module constant can read enum associated data**
 
 ```metall
 enum Level(weight Int) U8 = low(1) | high(9)

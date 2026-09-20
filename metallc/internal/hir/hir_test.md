@@ -1,0 +1,557 @@
+# HIR Lowering Tests
+
+Each case lowers surface Metall into HIR and asserts one or both dumps: `hir`
+is the structural tree, `desugared` renders the HIR back as Metall source and
+shows what the sugar became. The default parses a single statement. A `module`
+tag parses a whole module.
+
+## Imports
+
+**A `use` keeps the path it was written with**
+
+The segments of a path are carried through as they stand. Whether the last one
+names a module or a symbol inside one is settled when the modules are
+resolved, so nothing here tells `std.ffi` and `std.ffi.Ptr` apart. `use Name =
+path` renames the import, and `pub use` hands it on to whoever imports this
+module.
+
+```metall module
+use std.ffi
+pub use RawPtr = std.ffi.Ptr
+
+fun main() void {
+}
+```
+
+```hir
+Module(fileName="test.met",name="test",main=true)
+  decls[0]=Import(segments=["std" "ffi"])
+  decls[1]=Import(alias="RawPtr",segments=["std" "ffi" "Ptr"],pub=true)
+  decls[2]=Fun(name="main")
+    return=NamedType(name="void")
+    body=Block()
+```
+
+## Loops
+
+**An infinite loop stays a plain loop**
+
+```metall
+for {
+    tick()
+}
+```
+
+```desugared
+for {
+    tick()
+}
+```
+
+**A conditional loop becomes loop plus if/break**
+
+```metall
+for x > 0 {
+    x -= 1
+}
+```
+
+```desugared
+for {
+    if x > 0 {
+        x -= 1
+    } else {
+        break
+    }
+}
+```
+
+**A for-in loop is carried through whole, with its `&mut` and its index name**
+
+A `for` with a condition expands here, but `for &mut x, i in xs` cannot: how
+`xs` is iterated depends on its type, which is resolved later. The loop is
+carried through with `x` still `&mut` and `i` still the index, so nothing the
+source wrote is lost before it expands.
+
+```metall
+for &mut x, i in xs {
+    x.bump(i)
+}
+```
+
+```hir
+ForIn(binding="x",ref=true,mut=true,index="i")
+  iter=Ident(name="xs")
+  body=Block()
+    exprs[0]=Call()
+      callee=FieldAccess(name="bump")
+        subject=Ident(name="x")
+      args[0]=Arg()
+        value=Ident(name="i")
+```
+
+```desugared
+for &mut x, i in xs {
+    x.bump(i)
+}
+```
+
+## When
+
+**when becomes ifs, each case nested in the previous else block**
+
+Metall has no `else if`: an `else` is always followed by `{`. So the second
+case goes inside the first case's else block, and the `when`'s own else block
+ends up innermost. Writing the nesting out by hand means the same thing.
+
+```metall
+when {
+    case a > 1: big()
+    case a > 0: small()
+    else: none()
+}
+```
+
+```desugared
+if a > 1 {
+    big()
+} else {
+    if a > 0 {
+        small()
+    } else {
+        none()
+    }
+}
+```
+
+**A when with no else leaves the last if without one**
+
+Nothing runs when no case matches, and that is an `if` with no else at the
+bottom of the nesting.
+
+```metall
+when {
+    case a: one()
+    case b: two()
+}
+```
+
+```desugared
+if a {
+    one()
+} else {
+    if b {
+        two()
+    }
+}
+```
+
+## If
+
+**A local fun and its name mean the same in either branch of an if**
+
+Both branches of an `if` are blocks, so a `fun` with a name inside one is a
+declaration there and naming it afterwards is a reference to it, in the `if`
+branch and the `else` branch alike.
+
+```metall
+if c {
+    fun a() Int {
+        1
+    }
+    a
+} else {
+    fun b() Int {
+        2
+    }
+    b
+}
+```
+
+```desugared
+if c {
+    fun a() Int {
+        1
+    }
+    a
+} else {
+    fun b() Int {
+        2
+    }
+    b
+}
+```
+
+## Compound assignment
+
+**A compound assignment keeps its target and its operator**
+
+```metall
+xs[next_index()] += weight(x)
+```
+
+```hir
+Assign(op="+")
+  place=Index()
+    subject=Ident(name="xs")
+    index=Call()
+      callee=Ident(name="next_index")
+  value=Call()
+    callee=Ident(name="weight")
+    args[0]=Arg()
+      value=Ident(name="x")
+```
+
+```desugared
+xs[next_index()] += weight(x)
+```
+
+**A nested target keeps its shape too**
+
+```metall
+m[row()][col()] <<= 1
+```
+
+```desugared
+m[row()][col()] <<= 1
+```
+
+## Closures
+
+**A fun literal is a closure that keeps each capture and its mode**
+
+`fun[a, &b, &mut c]` captures `a` by value, `b` by `&`, and `c` by `&mut`. The
+closure holds the three in the written order with the mode on each, and prints
+back as the same literal, so no capture changes how it is taken.
+
+```metall
+let f = fun[a, &b, &mut c](x Int) Int {
+    a + b + c + x
+}
+```
+
+```hir
+Let(name="f")
+  value=Closure()
+    fun=Fun(name="__fun_lit_0")
+      params[0]=Param(name="x")
+        type=NamedType(name="Int")
+      return=NamedType(name="Int")
+      body=Block()
+        exprs[0]=Binary(op="+")
+          lhs=Binary(op="+")
+            lhs=Binary(op="+")
+              lhs=Ident(name="a")
+              rhs=Ident(name="b")
+            rhs=Ident(name="c")
+          rhs=Ident(name="x")
+    captures[0]=Capture(name="a")
+    captures[1]=Capture(name="b",mode=&)
+    captures[2]=Capture(name="c",mode=&mut)
+```
+
+```desugared
+let f = fun[a, &b, &mut c](x Int) Int {
+    a + b + c + x
+}
+```
+
+## Local declarations
+
+**A named fun or struct inside a body is a declaration, not a value**
+
+`struct Point` and `fun double` are written in the body of `main` and stay
+declarations there. A `fun` with a name is not a fun literal, so `double`
+captures nothing and binds no variable, and both names are in scope for the
+call below them.
+
+```metall module
+fun main() void {
+    struct Point {
+        x Int
+    }
+    fun double(a Int) Int {
+        a + a
+    }
+    double(Point(1).x)
+}
+```
+
+```hir
+Module(fileName="test.met",name="test",main=true)
+  decls[0]=Fun(name="main")
+    return=NamedType(name="void")
+    body=Block()
+      exprs[0]=DeclStmt()
+        decl=Struct(name="Point")
+          fields[0]=Field(name="x")
+            type=NamedType(name="Int")
+      exprs[1]=DeclStmt()
+        decl=Fun(name="double")
+          params[0]=Param(name="a")
+            type=NamedType(name="Int")
+          return=NamedType(name="Int")
+          body=Block()
+            exprs[0]=Binary(op="+")
+              lhs=Ident(name="a")
+              rhs=Ident(name="a")
+      exprs[2]=Call()
+        callee=Ident(name="double")
+        args[0]=Arg()
+          value=FieldAccess(name="x")
+            subject=Construct()
+              type=NamedType(name="Point")
+              args[0]=Arg()
+                value=IntLit(value=1)
+```
+
+```desugared
+fun main() void {
+    struct Point {
+        x Int
+    }
+    fun double(a Int) Int {
+        a + a
+    }
+    double(Point(1).x)
+}
+```
+
+**A block that declares a fun and yields it stays a block**
+
+A two-statement block holding a fun declaration and its name is not a fun
+literal in disguise: it lowers as written, the declaration inside a block and
+the name a reference to it.
+
+```metall
+let g = {
+    fun f(n Int) Int {
+        if n <= 1 { 1 } else { n * f(n - 1) }
+    }
+    f
+}
+```
+
+```hir
+Let(name="g")
+  value=Block()
+    exprs[0]=DeclStmt()
+      decl=Fun(name="f")
+        params[0]=Param(name="n")
+          type=NamedType(name="Int")
+        return=NamedType(name="Int")
+        body=Block()
+          exprs[0]=If()
+            cond=Binary(op="<=")
+              lhs=Ident(name="n")
+              rhs=IntLit(value=1)
+            then=Block()
+              exprs[0]=IntLit(value=1)
+            else=Block()
+              exprs[0]=Binary(op="*")
+                lhs=Ident(name="n")
+                rhs=Call()
+                  callee=Ident(name="f")
+                  args[0]=Arg()
+                    value=Binary(op="-")
+                      lhs=Ident(name="n")
+                      rhs=IntLit(value=1)
+    exprs[1]=Ident(name="f")
+```
+
+```desugared
+let g = {
+    fun f(n Int) Int {
+        if n <= 1 {
+            1
+        } else {
+            n * f(n - 1)
+        }
+    }
+    f
+}
+```
+
+**An array sliced into a `mut` binding is marked mutable**
+
+`xs` holds the array itself, so writing `xs[0]` writes the array. `ys` and
+`zs` do not: `ys` is handed a copy of the array, and the slice `zs` holds is
+taken after the array already landed somewhere else. A written slice type
+says which it is: `ws` can be pointed at another slice but never written
+through, so its array is untouched, while `vs` is written through like `xs`.
+
+```metall module
+fun main() void {
+    mut xs = [1, 2, 3][..]
+    mut ys = [4, 5, 6]
+    let zs = [7, 8, 9][..]
+    mut ws []Int = [7, 7, 7][..]
+    mut vs []mut Int = [8, 8, 8][..]
+    xs[0] = 0
+}
+```
+
+```hir
+Module(fileName="test.met",name="test",main=true)
+  decls[0]=Fun(name="main")
+    return=NamedType(name="void")
+    body=Block()
+      exprs[0]=Let(name="xs",mut=true)
+        value=SubSlice()
+          subject=ArrayLit(mut=true)
+            elems[0]=IntLit(value=1)
+            elems[1]=IntLit(value=2)
+            elems[2]=IntLit(value=3)
+          range=RangeLit()
+      exprs[1]=Let(name="ys",mut=true)
+        value=ArrayLit()
+          elems[0]=IntLit(value=4)
+          elems[1]=IntLit(value=5)
+          elems[2]=IntLit(value=6)
+      exprs[2]=Let(name="zs")
+        value=SubSlice()
+          subject=ArrayLit()
+            elems[0]=IntLit(value=7)
+            elems[1]=IntLit(value=8)
+            elems[2]=IntLit(value=9)
+          range=RangeLit()
+      exprs[3]=Let(name="ws",mut=true)
+        type=SliceType()
+          elem=NamedType(name="Int")
+        value=SubSlice()
+          subject=ArrayLit()
+            elems[0]=IntLit(value=7)
+            elems[1]=IntLit(value=7)
+            elems[2]=IntLit(value=7)
+          range=RangeLit()
+      exprs[4]=Let(name="vs",mut=true)
+        type=SliceType(mut=true)
+          elem=NamedType(name="Int")
+        value=SubSlice()
+          subject=ArrayLit(mut=true)
+            elems[0]=IntLit(value=8)
+            elems[1]=IntLit(value=8)
+            elems[2]=IntLit(value=8)
+          range=RangeLit()
+      exprs[5]=Assign()
+        place=Index()
+          subject=Ident(name="xs")
+          index=IntLit(value=0)
+        value=IntLit(value=0)
+```
+
+## Value positions
+
+**An if in value position keeps its block form**
+
+```metall
+let x = if c {
+    1
+} else {
+    2
+}
+```
+
+```desugared
+let x = if c {
+    1
+} else {
+    2
+}
+```
+
+## Match
+
+**Or-patterns, bindings, and guards round-trip**
+
+```metall module
+fun classify(x Shape) Int {
+    match x {
+        case Circle or Dot c: 1
+        case Rect r if r.wide(): 2
+        else: 0
+    }
+}
+```
+
+```desugared
+fun classify(x Shape) Int {
+    match x {
+        case Circle or Dot c:
+            1
+        case Rect r if r.wide():
+            2
+        else:
+            0
+    }
+}
+```
+
+## Try
+
+**`try` survives as written**
+
+Like a for-in loop, a `try` cannot expand here: which variant is its success
+case depends on the type of `open`'s result, which is resolved later. It is
+carried through whole, the `else` arm with its binding included.
+
+```metall module
+fun read(p Path) !Str {
+    let content = try open(p) else e {
+        return e
+    }
+    content.to_str()
+}
+```
+
+```desugared
+fun read(p Path) !Str {
+    let content = try open(p) else e {
+        return e
+    }
+    content.to_str()
+}
+```
+
+**A `try` without else holds just its subject**
+
+`forwards` has no `else`, so an error out of `open` leaves through the `try`
+and is only passed along; nothing of that failure path exists yet, because it
+expands only once types are known. `fresh` raises its error through a plain
+`return` of a local, however that local is spelled.
+
+```metall module
+fun forwards(p Path) !Str {
+    try open(p)
+}
+
+fun fresh(e Err) !Str {
+    let __try_e = e
+    return __try_e
+}
+```
+
+```hir
+Module(fileName="test.met",name="test",main=true)
+  decls[0]=Fun(name="forwards")
+    params[0]=Param(name="p")
+      type=NamedType(name="Path")
+    return=NamedType(name="Result")
+      typeArgs[0]=NamedType(name="Str")
+    body=Block()
+      exprs[0]=Try()
+        subject=Call()
+          callee=Ident(name="open")
+          args[0]=Arg()
+            value=Ident(name="p")
+  decls[1]=Fun(name="fresh")
+    params[0]=Param(name="e")
+      type=NamedType(name="Err")
+    return=NamedType(name="Result")
+      typeArgs[0]=NamedType(name="Str")
+    body=Block()
+      exprs[0]=Let(name="__try_e")
+        value=Ident(name="e")
+      exprs[1]=Return()
+        value=Ident(name="__try_e")
+```

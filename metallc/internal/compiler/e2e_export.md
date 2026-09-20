@@ -8,7 +8,11 @@ running the resulting program.
 
 ## Exports
 
-**add two Ints**
+**an export is callable under the name the `export` line gives it**
+
+`export metall_add = add` publishes `add` as `metall_add`, and that is the name
+both drivers call. `Int` crosses as a 64-bit integer, `long long` in the C
+driver and `bigint` in the TypeScript one.
 
 ```metall
 fun add(a Int, b Int) Int {
@@ -38,7 +42,11 @@ console.log(api.metall_add(3n, 4n).toString())
 7
 ```
 
-**Bool round-trip**
+**`Bool` crosses as a C `bool` and a TypeScript boolean**
+
+Both drivers print 0 for false and 1 for true. `is_even(7)` is false and
+`is_even(8)` is true, and `toggle` returns the negation of what it was given,
+so a `Bool` keeps its value in both directions.
 
 ```metall
 fun is_even(n Int) Bool {
@@ -77,7 +85,11 @@ console.log(`${b(api.metall_toggle(true))} ${b(api.metall_toggle(false))}`)
 0 1
 ```
 
-**narrow ints**
+**a narrow int keeps its own width across the boundary**
+
+`add_i16` and `add_u8` use the wrapping `+%`, so 100 +% 27 is 127 in an `I16`
+and 250 +% 10 wraps to 4 in a `U8`. The wrap to 4 is what shows that the
+argument and the result stayed 8 bits wide on the way across.
 
 ```metall
 fun add_i16(a I16, b I16) I16 {
@@ -115,7 +127,11 @@ console.log(api.add_u8(250, 10).toString())
 4
 ```
 
-**void return**
+**a `void` export is called for its effect and returns nothing**
+
+`greet` returns `void`, which is a `void` function in the C header and a call
+with no useful result in TypeScript. The `io.println` in its body writes to
+stdout, so each driver prints the line once.
 
 ```metall
 use std.io
@@ -145,7 +161,11 @@ api.metall_greet()
 hello from metall
 ```
 
-**non-trivial: recursive fibonacci**
+**an exported function runs real Metall code, calls included**
+
+`fib` calls itself twice per step, so the export is an entry point into ordinary
+Metall code rather than a leaf that only converts arguments. The driver calls it
+ten times and gets the sequence.
 
 ```metall
 fun fib(n Int) Int {
@@ -184,6 +204,10 @@ console.log(parts.join(" "))
 ```
 
 **generated header shape**
+
+The header is what a C caller compiles against. It declares one prototype per
+`export` and nothing else, `Int` as `int64_t` and `Bool` as `bool`, inside an
+include guard and an `extern "C"` block so a C++ translation unit can use it.
 
 ```metall
 fun inc(x Int) Int {
@@ -234,7 +258,11 @@ bool flip(bool b);
 #endif // EXPORT_E2E_EXPORT_TESTS_EXPORTS_6_GENERATED_HEADER_SHAPE_MET_H
 ```
 
-**floats round-trip**
+**`Float` crosses as a double and `F32` as a single**
+
+`double_it` takes and returns `Float`, which the C driver reads as `double`.
+`f32_id` hands back the `F32` it was given, so 2.5 survives the narrower type
+rather than coming back as a rounded double.
 
 ```metall
 fun double_it(x Float) Float {
@@ -272,12 +300,13 @@ console.log(api.metall_f32_id(2.5))
 2.5
 ```
 
-**unsigned returns round-trip**
+**an unsigned return above the signed range stays unsigned**
 
-An unsigned return above the signed range must come back unsigned on both targets.
-WASM returns ints sign-extended, so the TS bindings reinterpret them as unsigned
-(`>>> 0` up to 32 bits, `BigInt.asUintN` for 64); the C header already types them
-`uint*`, so both agree.
+`u32_max` and `u64_max` return values whose top bit is set, and both targets
+print them as the large positive numbers they are, never as -1. The C header
+types them `uint32_t` and `uint64_t`. Wasm returns integers sign-extended, so
+the TypeScript bindings read them back unsigned (`>>> 0` up to 32 bits,
+`BigInt.asUintN` for 64).
 
 ```metall
 fun u32_big() U32 {
@@ -324,9 +353,55 @@ console.log(api.u64_max().toString())
 18446744073709551615
 ```
 
+**a buffer reaches C as a pointer and a length**
+
+The other direction: `c_sum_bytes` is written in the C driver and declared
+`extern` here. C takes a pointer and a length, which is what the two
+arguments are, so nothing has to agree about a struct layout.
+
+```metall
+use std.ffi
+
+extern fun c_sum_bytes(p ffi.Ptr<U8>, len Int) Int
+
+fun sum_bytes(a U8, b U8, c U8) Int {
+    let bytes = [a, b, c][..]
+    unsafe c_sum_bytes(ffi.slice_ptr(bytes), bytes.len)
+}
+
+export metall_sum_bytes = sum_bytes
+```
+
+```c
+#include <stdio.h>
+#include <stdint.h>
+
+int64_t c_sum_bytes(const unsigned char *p, int64_t len) {
+    int64_t total = 0;
+    for (int64_t i = 0; i < len; i++) {
+        total += p[i];
+    }
+    return total;
+}
+
+int main(void) {
+    printf("%lld\n", (long long)metall_sum_bytes(10, 20, 30));
+    return 0;
+}
+```
+
+```output
+60
+```
+
+
 ## Errors
 
 **not exportable: Str parameter**
+
+`Str` is a pointer and a length owned by Metall, and C has no type for that
+pair, so it cannot stand in the signature of an exported function. The error
+points at the parameter, where the type is written, not at the `export` line.
 
 ```metall
 fun ok(s Str) Int { 0 }
@@ -363,13 +438,17 @@ export id = id
 ```
 
 ```error
-export_E2E_Export_Tests_Errors_3_not_exportable_generic_function.met:3:13: type argument count mismatch: expected 1, got 0
+export_E2E_Export_Tests_Errors_3_not_exportable_generic_function.met:3:13: cannot export a generic function
     
     export id = id
                 ^^
 ```
 
 **not exportable: extern function**
+
+`malloc` is an `extern` declaration, a name that already lives in C, and a
+builtin has no Metall body either. `export` publishes a Metall function, so
+neither can be its target.
 
 ```metall
 pub extern fun malloc(n Int) Int
@@ -378,13 +457,17 @@ export malloc = malloc
 ```
 
 ```error
-export_E2E_Export_Tests_Errors_4_not_exportable_extern_function.met:3:17: export target must be a Metall function declared in the current module
+export_E2E_Export_Tests_Errors_4_not_exportable_extern_function.met:3:17: cannot export a builtin or extern function
     
     export malloc = malloc
                     ^^^^^^
 ```
 
 **duplicate export name**
+
+An export name is the symbol a C or TypeScript caller links against, so two
+`export` lines cannot claim `dup`. Both lines are reported, so the author sees
+the pair rather than only the second one.
 
 ```metall
 fun a() Int { 1 }
@@ -407,10 +490,27 @@ export_E2E_Export_Tests_Errors_5_duplicate_export_name.met:5:8: export name alre
            ^^^
 ```
 
+**extern slice by value is rejected**
+
+A slice is a pointer and a length together, and no C function takes that as
+one argument: a C signature would have to name a struct nobody declared.
+Passing the two apart is what C does anyway.
+
+```metall
+extern fun c_sum(bytes []U8) Int
+```
+
+```error
+export_E2E_Export_Tests_Errors_6_extern_slice_by_value_is_rejected.met:1:18: extern function parameter type '[]U8' cannot be passed by value across the C ABI: pass a pointer (ffi.Ptr) and the length beside it
+    extern fun c_sum(bytes []U8) Int
+                     ^^^^^
+```
+
 **extern struct by value is rejected**
 
-A struct passed or returned by value across an `extern` boundary is rejected: pass it
-by pointer instead.
+Metall does not fix a C ABI layout for a `struct`, so `Point` cannot be a
+by-value parameter or return type of an `extern` function. Pass it as an
+`ffi.Ptr` instead.
 
 ```metall
 struct Point { pub x I32 pub y I32 }
@@ -419,13 +519,16 @@ extern fun make_point() Point
 ```
 
 ```error
-export_E2E_Export_Tests_Errors_6_extern_struct_by_value_is_rejected.met:3:25: extern function return type 'export_E2E_Export_Tests_Errors_6_extern_struct_by_value_is_rejected.Point' cannot be passed by value across the C ABI: pass a struct or union by pointer (ffi.Ptr)
+export_E2E_Export_Tests_Errors_7_extern_struct_by_value_is_rejected.met:3:25: extern function return type 'export_E2E_Export_Tests_Errors_7_extern_struct_by_value_is_rejected.Point' cannot be passed by value across the C ABI: pass it by pointer (ffi.Ptr)
     
     extern fun make_point() Point
                             ^^^^^
 ```
 
 **extern union by value is rejected**
+
+The same holds for a `union` and for the parameter side, so `Tag` reaches
+`classify` by pointer or not at all.
 
 ```metall
 union Tag = Int | Bool
@@ -434,7 +537,7 @@ extern fun classify(t Tag) void
 ```
 
 ```error
-export_E2E_Export_Tests_Errors_7_extern_union_by_value_is_rejected.met:3:21: extern function parameter type 'export_E2E_Export_Tests_Errors_7_extern_union_by_value_is_rejected.Tag' cannot be passed by value across the C ABI: pass a struct or union by pointer (ffi.Ptr)
+export_E2E_Export_Tests_Errors_8_extern_union_by_value_is_rejected.met:3:21: extern function parameter type 'export_E2E_Export_Tests_Errors_8_extern_union_by_value_is_rejected.Tag' cannot be passed by value across the C ABI: pass it by pointer (ffi.Ptr)
     
     extern fun classify(t Tag) void
                         ^
@@ -453,7 +556,7 @@ export memory = f
 ```
 
 ```error
-export_E2E_Export_Tests_Errors_8_reserved_export_name_memory.met:3:8: export name "memory" is reserved because it collides with the wasm module's built-in exports
+export_E2E_Export_Tests_Errors_9_reserved_export_name_memory.met:3:8: export name "memory" is reserved because it collides with the wasm module's built-in exports
     
     export memory = f
            ^^^^^^
@@ -468,7 +571,7 @@ export main = f
 ```
 
 ```error
-export_E2E_Export_Tests_Errors_9_reserved_export_name_main.met:3:8: export name "main" is reserved because it collides with the wasm module's built-in exports
+export_E2E_Export_Tests_Errors_10_reserved_export_name_main.met:3:8: export name "main" is reserved because it collides with the wasm module's built-in exports
     
     export main = f
            ^^^^

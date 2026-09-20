@@ -9,3 +9,4 @@
 /examples/*.h
 /examples/*.wasm
 /examples/*.ts
+/.tmp

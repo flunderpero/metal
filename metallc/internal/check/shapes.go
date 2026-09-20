@@ -1,0 +1,878 @@
+package check
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/flunderpero/metall/metallc/internal/base"
+	"github.com/flunderpero/metall/metallc/internal/hir"
+	"github.com/flunderpero/metall/metallc/internal/types"
+)
+
+// This file enforces shape constraints. A constraint is checked wherever a
+// type argument binds a constrained param: at a generic call (explicit or
+// inferred args) and at a generic type instantiation. A concrete argument
+// must provide every fun the shape declares (checkSatisfies), and a type-param
+// argument must carry a constraint that covers the required shape
+// (isTypeParamSatisfying), because the concrete type is not known while the
+// enclosing generic body checks. Inside a generic body, member access
+// through a constrained param resolves against the constraint's declared
+// signatures (findShapeMemberBinding), and MIR lowering later resolves each
+// instance's concrete member.
+//
+// The built-in `Enum` shape (declared in the prelude, no funs) is special:
+// any enum type satisfies it, and it provides the associated type `T.Item`,
+// the enum's backing integer (typeParamProjection).
+
+// checkConstraints verifies resolved type arguments against their params'
+// shape constraints, in order, stopping at the first failure. Every argument
+// enters the substitution map first, so a constraint mentioning another param
+// of the same declaration (`I Iter<A>`) is checked with A's argument in place.
+// from skips the leading params without checking them, which is how a shape
+// member's owner params are passed for substitution but not re-verified.
+func (c *Checker) checkConstraints(
+	params []*types.Type, args []*types.Type, from int, at hir.Node,
+) (map[*types.Type]*types.Type, bool) {
+	m := make(map[*types.Type]*types.Type, len(params))
+	for i, p := range params {
+		m[p] = args[i]
+	}
+	for i := from; i < len(params); i++ {
+		tp := base.Cast[types.TypeParamType](params[i].Kind)
+		if isError(args[i]) {
+			// The argument could not be read where it was written, so there is
+			// no type to hold to anything. The params beside it were read and
+			// are still checked.
+			continue
+		}
+		// A `sync` param promises that whatever binds it is safe to share
+		// across threads, and the declaration's body relies on the promise.
+		if tp.Sync && !c.isSync(args[i]) {
+			c.errorf(at, "type argument %s must be sync, got %s", tp.Name, args[i])
+			return nil, false
+		}
+		if tp.Shape == nil {
+			continue
+		}
+		if !c.checkSatisfies(args[i], c.reg.Substitute(tp.Shape, m), at) {
+			return nil, false
+		}
+	}
+	return m, true
+}
+
+// checkSatisfies reports whether one type argument satisfies a shape
+// constraint, and diagnoses why it does not.
+//
+// The one verdict it reaches silently is a shape one of whose signatures
+// could not be read where it was written: nothing can be held to that
+// signature, so nothing was, and the name that does not exist is reported at
+// the shape's own declaration. Everything reading this has to go on reporting
+// for itself all the same, because the reader is told only that.
+func (c *Checker) checkSatisfies(arg *types.Type, constraint *types.Type, at hir.Node) bool {
+	if isError(arg) || isError(constraint) {
+		// One side could not be read at all where it was written: either the
+		// type that is supposed to provide the contract, or the contract
+		// itself. There is nothing left to hold anything to, and reporting
+		// "does not satisfy" would sink every use of the declaration for a
+		// mistake already reported elsewhere. A side with an unknown type in
+		// one CORNER of it (`Show<Nope>`, `Box<Nope>`) is not that: which
+		// methods a shape declares and which ones a type has are both settled
+		// by their declarations, and only the comparisons that would have to
+		// read the unknown corner stand down, one slot at a time.
+		return true
+	}
+	if tp, isParam := arg.Kind.(types.TypeParamType); isParam {
+		return c.isTypeParamSatisfying(tp, arg, constraint, at)
+	}
+	baseType, args, _ := c.resolveConstraintBaseType(constraint)
+	if c.isEnumShape(baseType) {
+		return c.satisfiesEnum(arg, at)
+	}
+	// Methods live on the underlying type, not its ref form.
+	lookup := arg
+	if ref, isRef := lookup.Kind.(types.RefType); isRef {
+		lookup = ref.Elem
+	}
+	decl := base.Cast[*hir.Shape](c.typeDecls[baseType])
+	// associated carries shape-param values inferred from one member's
+	// signature into the next, so every member must agree on them.
+	associated := map[*types.Type]*types.Type{}
+	rejected := false
+	for _, f := range decl.Funs {
+		satisfied, unreadable := c.satisfiesFun(arg, lookup, baseType, args, f, associated, at)
+		if unreadable {
+			// This signature could not be read where it was written, so
+			// nothing beyond what satisfiesFun already checked without it
+			// can be held against the type. The other funs are separate
+			// requirements and are still checked.
+			rejected = true
+			continue
+		}
+		if !satisfied {
+			return false
+		}
+	}
+	// What this type's methods implied belongs to the type: it reads the same
+	// wherever the type turns up, so it is recorded here, where it was found,
+	// rather than at whichever use site reached it first.
+	for assoc, value := range associated {
+		c.reg.UpdateAssocValue(lookup, assoc, value)
+	}
+	// A shape may constrain its own associated type (`shape Holder<Inner
+	// Cell>`), and nothing else ever checks that: the use site writes
+	// `H.Inner.Value` and never names the type Inner came out as. Checking it
+	// here also records what THAT type fixes its own associated types to,
+	// which is what the rest of a chained projection resolves through.
+	for _, p := range c.shapeParams[baseType] {
+		value, inferred := associated[p]
+		constraint, isConstrained := resolveConstraint(p)
+		if !inferred || !isConstrained {
+			continue
+		}
+		key := [2]*types.Type{value, constraint}
+		if c.satisfying[key] {
+			continue // already in progress further up, assume it holds
+		}
+		c.satisfying[key] = true
+		ok := c.checkSatisfies(value, constraint, at)
+		delete(c.satisfying, key)
+		if !ok {
+			return false
+		}
+	}
+	// A skipped fun is a requirement nothing was checked against, and it may
+	// have been the one that fixes an associated type. Reporting the shape as
+	// satisfied would hand every use of that projection a type parameter no
+	// argument ever replaces, so it does not satisfy, and the reason was
+	// reported where the signature was written.
+	return !rejected
+}
+
+// satisfiesFun verifies that lookup provides one fun the shape declares.
+// arg is the original argument (only its display differs from lookup, which
+// has any ref stripped).
+//
+// unreadable is true when a signature could not be read where it was written,
+// on either side, which leaves every rule below it with nothing to check. The
+// rules above it read the two declarations rather than their types, so they
+// are applied and reported first: whether the type has a method by this name
+// at all, and whether the two agree about being public.
+func (c *Checker) satisfiesFun( //nolint:gocognit,funlen // linear per-rule checks
+	arg *types.Type, lookup *types.Type, baseType *types.Type, args []*types.Type,
+	f *hir.Fun, associated map[*types.Type]*types.Type, at hir.Node,
+) (satisfied bool, unreadable bool) {
+	shapeName := base.Cast[types.ShapeType](baseType.Kind).DeclName
+	member, hasMember := c.info.FindMember(c.reg, lookup, f.Name.Name)
+	var memberFun *hir.Fun
+	if hasMember {
+		memberFun, _ = member.Decl.(*hir.Fun)
+	}
+	if memberFun == nil {
+		c.errorf(at, "type %s does not satisfy shape %s: missing method %s", c.qualify(arg), shapeName, f.Name)
+		return false, false
+	}
+	if f.Pub != memberFun.Pub {
+		requirement := "must be public"
+		if !f.Pub {
+			requirement = "must not be public"
+		}
+		c.errorf(at, "type %s does not satisfy shape %s: method %s %s", c.qualify(arg), shapeName, f.Name, requirement)
+		return false, false
+	}
+	declared := buildShapeFunType(baseType, f.Name.Name)
+	memberType := c.resolveConcreteMemberType(memberFun, member.Type, lookup)
+	if holdsError(declared) || holdsError(memberType) {
+		// One of the two signatures could not be read where it was written,
+		// so there is nothing to compare, and nothing this member could have
+		// fixed the shape's params to can be read off it either.
+		return false, true
+	}
+	// Infer the shape's params from the concrete signature (self bound to
+	// lookup, params left open), so an instance argument the concrete type
+	// contradicts reports as a whole-shape mismatch rather than a
+	// method-signature diff.
+	inferred := map[*types.Type]*types.Type{}
+	maps.Copy(inferred, associated)
+	raw := c.reg.Substitute(declared, c.buildShapeSubst(baseType, nil, lookup))
+	unifyTypeArg(c.reg, raw, memberType, inferred)
+	params := c.shapeParams[baseType]
+	for i, p := range params {
+		if i >= len(args) {
+			break
+		}
+		if _, isParam := args[i].Kind.(types.TypeParamType); isParam {
+			continue // an unbound associated type constrains nothing
+		}
+		if holdsError(args[i]) {
+			continue // nothing to contradict, and the contradiction would name it back
+		}
+		bound, isBound := inferred[p]
+		if isBound && bound != args[i] {
+			c.errorf(at, "type mismatch: expected %s, got %s",
+				c.qualify(c.reg.Instance(baseType, args, baseType.Origin)),
+				c.formatShapeInferred(baseType, args, inferred))
+			return false, false
+		}
+	}
+	maps.Copy(associated, inferred)
+	// The full expected signature: self bound to lookup, params bound to the
+	// instance arguments (or to what the members so far inferred for an
+	// unbound one). Types are interned, so a match is pointer equality.
+	m := c.buildShapeSubst(baseType, args, lookup)
+	for _, p := range params {
+		if _, mapped := m[p]; !mapped {
+			if bound, isBound := associated[p]; isBound {
+				m[p] = bound
+			}
+		}
+	}
+	expected := c.reg.Substitute(declared, m)
+	if holdsError(expected) {
+		// The instance's own type argument could not be read, and it is what
+		// the contract puts into this signature. A fun of the contract that
+		// never mentions that param is unaffected and is still compared.
+		return false, true
+	}
+	if !c.isShapeSignatureProviding(expected, memberType) && !c.isGenericMemberProviding(memberFun, expected) {
+		// Both sides are shown as they apply to THIS type, so the only thing
+		// that differs between them is the thing that is wrong. Rendering the
+		// contract with the shape as its own self type would show a second
+		// difference the reader has to learn to ignore, and so would `sync`,
+		// which is inferred and which a member is free to have when the
+		// contract does not ask for it.
+		c.errorf(at, "type %s does not satisfy shape %s: method %s has signature %s, expected %s",
+			c.qualify(arg), shapeName, f.Name,
+			c.qualify(c.resolveAsContractShows(memberType, expected)), c.qualify(expected))
+		return false, false
+	}
+	// A reference type argument is itself the receiver at a dispatched call:
+	// the value passes through as it stands, so what the member takes of the
+	// receiver is what the reference has to give. A `&Sut` cannot serve a
+	// `&mut Sut` receiver, exactly as it cannot where the method is called on
+	// the type itself.
+	if argRef, argIsRef := arg.Kind.(types.RefType); argIsRef && !argRef.Mut {
+		want := base.Cast[types.FunType](expected.Kind)
+		if len(want.Params) > 0 {
+			if self, isRef := want.Params[0].Kind.(types.RefType); isRef && self.Mut && self.Elem == lookup {
+				c.errorf(at, "%s.%s requires a mutable receiver, and %s is not one",
+					memberFun.Owner, memberFun.Name, c.qualify(arg))
+				return false, false
+			}
+		}
+	}
+	// A member with type params of its own stands in with them bound to what
+	// the shape fun demands, so its own constraints must hold for those
+	// arguments: `fun Slice.eq<U HasEq>(s []U, other []U) Bool` provides eq
+	// for `[]Rune` only when Rune has an eq of its own. The owner's params
+	// lead the list and are not re-verified, the receiver's instance already
+	// checked them.
+	if own := len(memberFun.TypeParams); own > 0 {
+		memberParams := c.info.FunTypeParams[memberFun]
+		memberArgs, unpinned := c.info.BuildShapeMemberTypeArgs(c.reg, memberFun, expected)
+		if unpinned != nil {
+			c.errorf(at, "type %s does not satisfy shape %s: method %s has a type parameter %s "+
+				"the contract does not determine",
+				c.qualify(arg), shapeName, f.Name, types.Display(unpinned))
+			return false, false
+		}
+		if _, ok := c.checkConstraints(memberParams, memberArgs, len(memberParams)-own, at); !ok {
+			return false, false
+		}
+	}
+	c.demandPreludeBody(memberFun)
+	return true, false
+}
+
+// resolveAsContractShows drops the modifiers a member may carry that the contract
+// does not ask for, so a signature comparison shows only what is wrong.
+// `sync` is inferred, and a sync member satisfies a contract that does not
+// demand sync, so printing it next to a contract without it invents a
+// difference.
+func (c *Checker) resolveAsContractShows(member *types.Type, contract *types.Type) *types.Type {
+	mk, isFun := member.Kind.(types.FunType)
+	ck, contractIsFun := contract.Kind.(types.FunType)
+	if !isFun || !contractIsFun || !mk.Sync || ck.Sync {
+		return member
+	}
+	mk.Sync = false
+	return c.reg.Fun(mk, member.Origin)
+}
+
+// resolveConcreteMemberType is a member's signature as it applies to one receiver
+// type.
+//
+// A method of a generic owner is declared once with the owner's params open
+// (`fun IterToPipeIter.next(it &mut IterToPipeIter) PipeIterVal<A>`). Read
+// off a receiver of type `IterToPipeIter<Int, R>` those params take the
+// receiver's arguments. Satisfaction compares against that reading, not
+// against the open declaration. A method with type params of its own that
+// the receiver does not determine keeps them open, which is what
+// isGenericMemberProviding then resolves.
+func (c *Checker) resolveConcreteMemberType(member *hir.Fun, memberType *types.Type, lookup *types.Type) *types.Type {
+	if len(c.info.FunTypeParams[member]) == 0 {
+		return memberType
+	}
+	sig, isFun := memberType.Kind.(types.FunType)
+	if !isFun || len(sig.Params) == 0 {
+		return memberType
+	}
+	bindings := map[*types.Type]*types.Type{}
+	if !unifyTypeArg(c.reg, sig.Params[0], coerceReceiver(c.reg, sig.Params[0], lookup), bindings) {
+		return memberType
+	}
+	return c.reg.Substitute(memberType, bindings)
+}
+
+// isShapeSignatureProviding reports whether a concrete method signature can
+// stand in for the signature a shape fun demands.
+//
+// The two need not be identical. Every parameter the shape promises to pass
+// must be usable where the method's parameter stands, which is what lets
+// `fun Slice.eq(s []Int, other []Int) Bool` satisfy an eq demanded of
+// `[]mut Int`. A method may also take a parameter by reference where the
+// shape spelled a plain value, which is how a method declared on `&Sut`
+// satisfies `fun Sut.yes(s Sut) void`. The return type must match exactly:
+// the caller reads the result at the type the shape declares. `sync` is
+// directional like everywhere else: a shape asking for it needs a method
+// promising it, a shape not asking takes either.
+func (c *Checker) isShapeSignatureProviding(expected *types.Type, member *types.Type) bool {
+	if expected == member {
+		return true
+	}
+	want, expectedIsFun := expected.Kind.(types.FunType)
+	got, memberIsFun := member.Kind.(types.FunType)
+	if !expectedIsFun || !memberIsFun {
+		return false
+	}
+	if len(want.Params) != len(got.Params) || !c.isSameType(want.Return, got.Return) {
+		return false
+	}
+	if (want.Sync && !got.Sync) || want.Unsafe != got.Unsafe {
+		return false
+	}
+	for i, promised := range want.Params {
+		accepts := got.Params[i]
+		if c.isAssignable(accepts, promised) {
+			continue
+		}
+		if ref, isRef := accepts.Kind.(types.RefType); isRef && c.isAssignable(ref.Elem, promised) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// isGenericMemberProviding reports whether a generic member can stand in for a
+// shape fun of the given concrete signature.
+//
+// `fun Slice.fmt<U HasFmt>(s []U, sw &mut StrWriter) void` provides
+// `HasFmt.fmt` for `[]mut Int` with U bound to Int, so satisfaction cannot
+// compare the signatures for equality. Every type param of the member must
+// come out bound, and the self parameter may differ by the coercions a
+// method call performs. MIR lowering redoes this binding per instantiation
+// (Info.ShapeMemberTypeArgs) to pick the concrete instance.
+func (c *Checker) isGenericMemberProviding(member *hir.Fun, expected *types.Type) bool {
+	params := c.info.FunTypeParams[member]
+	if len(params) == 0 {
+		return false
+	}
+	bindings := buildShapeMemberBindings(c.reg, c.info.Funs[member], expected)
+	if bindings == nil {
+		return false
+	}
+	for _, p := range params {
+		if _, bound := bindings[p]; !bound {
+			return false
+		}
+	}
+	// Binding is deliberately permissive about the ref and mut differences a
+	// call site smooths over, so the substituted signature still has to
+	// provide what the shape demands.
+	return c.isShapeSignatureProviding(expected, c.reg.Substitute(c.info.Funs[member], bindings))
+}
+
+// buildShapeMemberBindings unifies a member's declared signature against the
+// signature a shape fun demands, returning the member's type-param bindings
+// or nil when the two cannot match.
+//
+// Every parameter is first coerced the way a call site would coerce an
+// argument to that parameter, because satisfaction tolerates the same
+// differences: `fun Slice.eq(s []U, other []U) Bool` must bind U to Int for
+// an eq demanded of `[]mut Int`, and a method taking `&Sut` must bind
+// against a shape fun spelled on a plain `Sut`.
+func buildShapeMemberBindings(
+	reg *types.Registry,
+	member *types.Type,
+	expected *types.Type,
+) map[*types.Type]*types.Type {
+	want, isFun := expected.Kind.(types.FunType)
+	got, memberIsFun := member.Kind.(types.FunType)
+	if !isFun || !memberIsFun || len(want.Params) != len(got.Params) || len(want.Params) == 0 {
+		return nil
+	}
+	bindings := map[*types.Type]*types.Type{}
+	for i, param := range got.Params {
+		if !unifyTypeArg(reg, param, coerceReceiver(reg, param, want.Params[i]), bindings) {
+			return nil
+		}
+	}
+	if !unifyTypeArg(reg, got.Return, want.Return, bindings) {
+		return nil
+	}
+	return bindings
+}
+
+// BuildShapeMemberTypeArgs resolves the type arguments of a generic member that
+// implements a shape fun for one concrete type.
+//
+// MIR lowering calls this once per instantiation, with `required` the shape
+// fun's signature after the instance's substitution, so it can intern the
+// member instance the call must reach. Satisfaction already verified that the
+// member provides the shape fun (isGenericMemberProviding).
+//
+// The second result names a param the required signature does not pin, which
+// happens for a method whose param appears nowhere in its own signature. That
+// program is reported during checking, so only the checker ever sees one.
+func (i *Info) BuildShapeMemberTypeArgs(
+	reg *types.Registry, member *hir.Fun, required *types.Type,
+) ([]*types.Type, *types.Type) {
+	params := i.FunTypeParams[member]
+	if len(params) == 0 {
+		return nil, nil
+	}
+	bindings := buildShapeMemberBindings(reg, i.Funs[member], required)
+	args := make([]*types.Type, 0, len(params))
+	for _, p := range params {
+		bound, ok := bindings[p]
+		if !ok {
+			return nil, p
+		}
+		args = append(args, bound)
+	}
+	return args, nil
+}
+
+// BuildMemberTypeArgs resolves the type arguments a generic member is
+// instantiated with for one concrete receiver type, in the order of
+// FunTypeParams.
+//
+// A method of a generic declaration is declared once with the owner's params
+// open (`fun SliceIter.next(it &mut SliceIter) ?T`), and the receiver pins
+// them: read off a `SliceIter<Int>` receiver the tuple is [Int]. nil when
+// the member declares no type params, or when the receiver leaves one of
+// them open.
+func (i *Info) BuildMemberTypeArgs(reg *types.Registry, member *hir.Fun, recv *types.Type) []*types.Type {
+	params := i.FunTypeParams[member]
+	if len(params) == 0 {
+		return nil
+	}
+	sig, isFun := i.Funs[member].Kind.(types.FunType)
+	if !isFun || len(sig.Params) == 0 {
+		return nil
+	}
+	bindings := map[*types.Type]*types.Type{}
+	if !unifyTypeArg(reg, sig.Params[0], coerceReceiver(reg, sig.Params[0], recv), bindings) {
+		return nil
+	}
+	args := make([]*types.Type, 0, len(params))
+	for _, p := range params {
+		arg, bound := bindings[p]
+		if !bound {
+			return nil
+		}
+		args = append(args, arg)
+	}
+	return args
+}
+
+// satisfiesEnum implements the built-in Enum constraint: the argument must
+// be an enum type (through one ref level, like method lookup).
+func (c *Checker) satisfiesEnum(arg *types.Type, at hir.Node) bool {
+	t := arg
+	if ref, isRef := t.Kind.(types.RefType); isRef {
+		t = ref.Elem
+	}
+	if _, isEnum := t.Kind.(types.EnumType); isEnum {
+		return true
+	}
+	c.errorf(at, "type %s does not satisfy Enum: not an enum type", c.qualify(arg))
+	return false
+}
+
+// isTypeParamSatisfying checks a type-param argument against a shape
+// constraint: with no concrete type to inspect, the argument's own constraint
+// must cover the required shape. The body is checked once rather than per
+// instantiation, so an unconstrained (or insufficiently constrained) param is
+// reported at the forwarding call even when the callee never uses the
+// constraint.
+func (c *Checker) isTypeParamSatisfying(
+	tp types.TypeParamType, arg *types.Type, constraint *types.Type, at hir.Node,
+) bool {
+	if tp.Shape == nil {
+		c.errorf(at, "type parameter %s without a constraint does not satisfy shape %s",
+			types.Display(arg), c.qualify(constraint))
+		return false
+	}
+	if isError(tp.Shape) {
+		// The param's own constraint could not be read where it was written.
+		// Coverage comes from comparing the two contracts, and one of them
+		// is missing.
+		return false
+	}
+	if tp.Shape == constraint {
+		return true
+	}
+	reqBaseType, _, _ := c.resolveConstraintBaseType(constraint)
+	if c.isEnumShape(reqBaseType) {
+		haveBaseType, _, _ := c.resolveConstraintBaseType(tp.Shape)
+		if haveBaseType == reqBaseType {
+			return true
+		}
+		c.errorf(at, "type parameter %s with constraint %s does not satisfy shape %s",
+			types.Display(arg), c.qualify(tp.Shape), c.qualify(constraint))
+		return false
+	}
+	covering, unreadable := c.isShapeCovering(tp.Shape, constraint)
+	if covering {
+		return true
+	}
+	if unreadable {
+		// Every demand the two declarations settle holds, and what is left to
+		// compare is a signature that could not be read where it was declared.
+		// The reason was reported there, and the constraint the argument
+		// carries is not what is wrong.
+		return false
+	}
+	// Same method names but a visibility or type-argument conflict reads
+	// better as "type mismatch" than the longer "does not satisfy" wording.
+	if c.areShapeNamesCovering(tp.Shape, constraint) {
+		// Both contracts declare the same methods, so what they disagree
+		// about is an argument, and a required argument that could not be
+		// read is one nothing can be held against.
+		if !holdsError(constraint) && !holdsError(tp.Shape) {
+			c.errorf(at, "type mismatch: expected %s, got %s",
+				types.Display(constraint), types.Display(tp.Shape))
+		}
+		return false
+	}
+	c.errorf(at, "type parameter %s with constraint %s does not satisfy shape %s",
+		types.Display(arg), c.qualify(tp.Shape), c.qualify(constraint))
+	return false
+}
+
+// isShapeCovering reports whether constraint `have` guarantees everything shape
+// `required` demands.
+//
+// Coverage is structural: shapes are contracts, so which declaration a shape
+// came from and what it is called never matter. `have` covers
+// `required` when, for every fun `required` declares, `have` declares one of
+// the same name and visibility whose signature matches with the shapes' own
+// type params standing in for whatever no argument pinned. Two shapes
+// declared under different names or in different modules therefore cover
+// each other whenever their funs agree.
+//
+//	shape Reader { fun Reader.read(r &Reader) Int }
+//	shape Source { fun Source.read(r &Source) Int }   -- covers Reader
+//
+// Matching runs in both directions because unification lets only the pattern
+// side's associated types take the other's concrete types, and one left
+// unbound on either side is equally unpinned.
+//
+// unreadable is true when a signature could not be read where it was
+// declared, on either side, which leaves the two contracts uncomparable.
+func (c *Checker) isShapeCovering(have *types.Type, required *types.Type) (covering bool, unreadable bool) {
+	haveBaseType, haveArgs, haveIsInstance := c.resolveConstraintBaseType(have)
+	reqBaseType, reqArgs, reqIsInstance := c.resolveConstraintBaseType(required)
+	if haveBaseType == reqBaseType {
+		// One shape against itself: only the arguments can disagree, which is
+		// cheaper to compare directly than through the signatures.
+		if !haveIsInstance || !reqIsInstance {
+			return true, false // a bare mention leaves every associated type unbound
+		}
+		for i := range haveArgs {
+			if haveArgs[i] == reqArgs[i] {
+				continue
+			}
+			_, haveOpen := haveArgs[i].Kind.(types.TypeParamType)
+			_, reqOpen := reqArgs[i].Kind.(types.TypeParamType)
+			if !haveOpen && !reqOpen {
+				return false, false
+			}
+		}
+		return true, false
+	}
+	matching, unreadable := c.areShapeFunsMatching(haveBaseType, haveArgs, reqBaseType, reqArgs, false)
+	if matching {
+		return true, false
+	}
+	reversed, reversedUnreadable := c.areShapeFunsMatching(haveBaseType, haveArgs, reqBaseType, reqArgs, true)
+	return reversed, unreadable || reversedUnreadable
+}
+
+// areShapeFunsMatching checks every fun `required` declares against `have`'s
+// fun of that name. reqLeads picks which side's unbound associated types may
+// take the other's types. isShapeCovering tries both.
+//
+// Which funs each contract declares, and which of them are public, is read off
+// the two declarations, so those two demands are applied first and hold
+// whatever became of the signatures. A pair of signatures that could not be
+// read is what unreadable reports: there is nothing to compare, so the
+// contracts do not cover each other and nothing beyond that can be told.
+func (c *Checker) areShapeFunsMatching(
+	haveBaseType *types.Type, haveArgs []*types.Type,
+	reqBaseType *types.Type, reqArgs []*types.Type,
+	reqLeads bool,
+) (matching bool, unreadable bool) {
+	haveDecl := base.Cast[*hir.Shape](c.typeDecls[haveBaseType])
+	reqDecl := base.Cast[*hir.Shape](c.typeDecls[reqBaseType])
+	haveFuns := map[string]*hir.Fun{}
+	for _, f := range haveDecl.Funs {
+		haveFuns[f.Name.Name] = f
+	}
+	bindings := map[*types.Type]*types.Type{}
+	for _, reqFun := range reqDecl.Funs {
+		haveFun, present := haveFuns[reqFun.Name.Name]
+		if !present || haveFun.Pub != reqFun.Pub {
+			return false, false
+		}
+		// Both selves map to have's base type so only the contract's own
+		// types matter. The receiver params are skipped, they are the selves.
+		reqType := c.reg.Substitute(
+			buildShapeFunType(reqBaseType, reqFun.Name.Name), c.buildShapeSubst(reqBaseType, reqArgs, haveBaseType))
+		haveType := c.reg.Substitute(
+			buildShapeFunType(haveBaseType, haveFun.Name.Name), c.buildShapeSubst(haveBaseType, haveArgs, haveBaseType))
+		if holdsError(reqType) || holdsError(haveType) {
+			unreadable = true
+			continue
+		}
+		reqSig := base.Cast[types.FunType](reqType.Kind)
+		haveSig := base.Cast[types.FunType](haveType.Kind)
+		if len(reqSig.Params) != len(haveSig.Params) {
+			return false, false
+		}
+		pattern, against := haveSig, reqSig
+		if reqLeads {
+			pattern, against = reqSig, haveSig
+		}
+		for i := 1; i < len(pattern.Params); i++ {
+			if !unifyTypeArg(c.reg, pattern.Params[i], against.Params[i], bindings) {
+				return false, false
+			}
+		}
+		if !unifyTypeArg(c.reg, pattern.Return, against.Return, bindings) {
+			return false, false
+		}
+	}
+	return !unreadable, unreadable
+}
+
+// areShapeNamesCovering reports whether `have` declares every fun name `required`
+// declares, the trigger for the terser "type mismatch" wording.
+func (c *Checker) areShapeNamesCovering(have *types.Type, required *types.Type) bool {
+	haveBaseType, _, _ := c.resolveConstraintBaseType(have)
+	reqBaseType, _, _ := c.resolveConstraintBaseType(required)
+	haveDecl := base.Cast[*hir.Shape](c.typeDecls[haveBaseType])
+	reqDecl := base.Cast[*hir.Shape](c.typeDecls[reqBaseType])
+	names := map[string]bool{}
+	for _, f := range haveDecl.Funs {
+		names[f.Name.Name] = true
+	}
+	for _, f := range reqDecl.Funs {
+		if !names[f.Name.Name] {
+			return false
+		}
+	}
+	return true
+}
+
+// findShapeMemberBinding resolves member access through a type param's shape
+// constraint (`t.first()`, `T.zero()` under `T Shape`): the member's
+// signature comes from the constraint, with the param itself as the self
+// type. The binding's Decl is the shape's fun declaration, and MIR lowering
+// resolves each instance's concrete member from it. A signature with a part
+// that could not be read comes back like any other: what the contract wrote
+// around that part still holds a call to account.
+func (c *Checker) findShapeMemberBinding(param *types.Type, name string, at hir.Node) (*Binding, bool) {
+	constraint, isConstrained := resolveConstraint(param)
+	if !isConstrained {
+		c.errorf(at, "unconstrained type parameter has no fields or methods: %s", param)
+		return nil, false
+	}
+	if isError(constraint) {
+		// The constraint could not be read where it was written, and it is
+		// the only thing that states what this param has.
+		return nil, false
+	}
+	sig, found := c.resolveShapeFun(constraint, param, name)
+	if !found {
+		baseType, _, _ := c.resolveConstraintBaseType(constraint)
+		decl := base.Cast[*hir.Shape](c.typeDecls[baseType])
+		available := make([]string, 0, len(decl.Funs))
+		for _, f := range decl.Funs {
+			available = append(available, f.Name.Name)
+		}
+		c.errorf(at, "shape %s (constraint on %s) has no member %s; available: %v",
+			c.formatConstraint(constraint), param, name, available)
+		return nil, false
+	}
+	baseType, _, _ := c.resolveConstraintBaseType(constraint)
+	decl := base.Cast[*hir.Shape](c.typeDecls[baseType])
+	for _, f := range decl.Funs {
+		if f.Name.Name == name {
+			return &Binding{Name: name, Type: sig, Decl: f, Mut: false, Module: c.module, Shape: param}, true
+		}
+	}
+	panic(base.Errorf("shape %s resolved fun %s without a declaration", c.formatConstraint(constraint), name))
+}
+
+// resolveTypeParamProjection resolves `T.Name` in type position: one associated
+// type of T's shape constraint. Writing the constraint out binds it directly
+// (`T Source<Str>` makes T.Item mean Str); otherwise it stays a projection
+// until the concrete type that satisfies the shape fixes it, which is what
+// shape satisfaction records.
+func (c *Checker) resolveTypeParamProjection(param *types.Type, name string, at hir.Node) (*types.Type, bool) {
+	constraint, isConstrained := resolveConstraint(param)
+	if !isConstrained {
+		c.errorf(at, "type parameter %s is unconstrained: cannot project %s", types.Display(param), name)
+		return c.reg.Error, false
+	}
+	if isError(constraint) {
+		// The constraint could not be read where it was written, and an
+		// associated type is something a contract declares.
+		return c.reg.Error, false
+	}
+	baseType, args, isInstance := c.resolveConstraintBaseType(constraint)
+	idx := -1
+	for i, p := range c.shapeParams[baseType] {
+		if base.Cast[types.TypeParamType](p.Kind).Name == name {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		c.errorf(at, "unknown associated type: %s.%s", types.Display(param), name)
+		return c.reg.Error, false
+	}
+	if isInstance {
+		return args[idx], true
+	}
+	return c.reg.Assoc(param, c.shapeParams[baseType][idx], at.Origin()), true
+}
+
+// resolveConstraint is the shape constraint a type that is not yet known carries:
+// a type param's own, and for an associated type the constraint its shape
+// declared on it (`shape Holder<Inner Cell>` constrains Inner by Cell). That
+// second one is what lets a projection be projected through again.
+func resolveConstraint(t *types.Type) (*types.Type, bool) {
+	var shape *types.Type
+	switch k := t.Kind.(type) {
+	case types.TypeParamType:
+		shape = k.Shape
+	case types.AssocType:
+		shape = base.Cast[types.TypeParamType](k.Assoc.Kind).Shape
+	}
+	return shape, shape != nil
+}
+
+// resolveConstraintBaseType splits a constraint into the shape's base type
+// and the instance arguments, isInstance false (and args nil) for a bare
+// mention.
+func (c *Checker) resolveConstraintBaseType(
+	constraint *types.Type,
+) (baseType *types.Type, args []*types.Type, isInstance bool) {
+	baseType, args, isInstance = c.reg.InstanceArgs(constraint)
+	if !isInstance {
+		baseType = constraint
+	}
+	return baseType, args, isInstance
+}
+
+// isEnumShape reports whether the base type is the prelude's built-in `Enum`
+// shape, identified by its declaration like every other prelude special.
+// A shape a program declares under that name is an ordinary shape, so the
+// test is where the declaration came from, not merely that it is nameless
+// to the module table (a shape declared inside a block is too).
+func (c *Checker) isEnumShape(baseType *types.Type) bool {
+	decl, isShape := c.typeDecls[baseType].(*hir.Shape)
+	return isShape && decl.Name.Name == "Enum" && isInPrelude(decl)
+}
+
+// buildShapeFunType is the shape's declared signature for one fun name.
+// Callers take the name out of the shape's declaration, and completeShape
+// recorded a signature for every name written there, so the lookup cannot
+// miss. The result is the error type where the signature could not be read at
+// the shape's declaration.
+func buildShapeFunType(baseType *types.Type, name string) *types.Type {
+	for _, f := range base.Cast[types.ShapeType](baseType.Kind).Funs {
+		if f.Name == name {
+			return f.Type
+		}
+	}
+	panic(base.Errorf("shape %s has no fun %s", types.Display(baseType), name))
+}
+
+// hasRejectedFun reports whether any of the shape's declared funs has a
+// signature that could not be read, which leaves that much of the contract
+// unreadable. It counts wherever in the signature it sits, because that is
+// the part a comparison would have to read.
+func hasRejectedFun(baseType *types.Type) bool {
+	return slices.ContainsFunc(base.Cast[types.ShapeType](baseType.Kind).Funs,
+		func(f types.StructField) bool { return holdsError(f.Type) })
+}
+
+// qualify renders a type with its declaring module prefix (`test.Silent`),
+// the form satisfaction diagnostics use. Prelude and block-local declarations
+// stay bare.
+func (c *Checker) qualify(t *types.Type) string {
+	return types.DisplayWith(t, func(t *types.Type) string {
+		if mod := c.findStructModule(t); mod != "" {
+			return mod + "."
+		}
+		return ""
+	})
+}
+
+// formatConstraint renders a constraint for diagnostics: an instance shows
+// its arguments (`test.Source<Int>`), a bare generic shape its declared
+// param names (`Enum<Item>`).
+func (c *Checker) formatConstraint(constraint *types.Type) string {
+	baseType, _, isInstance := c.resolveConstraintBaseType(constraint)
+	if isInstance {
+		return c.qualify(constraint)
+	}
+	name := c.qualify(baseType)
+	params := c.shapeParams[baseType]
+	if len(params) == 0 {
+		return name
+	}
+	names := make([]string, 0, len(params))
+	for _, p := range params {
+		names = append(names, base.Cast[types.TypeParamType](p.Kind).Name)
+	}
+	return name + "<" + strings.Join(names, ", ") + ">"
+}
+
+// formatShapeInferred renders a shape instance with what the concrete
+// type's members implied for each associated type, the "got" side of a
+// whole-shape mismatch (`Source<Str>` against an expected `Source<Int>`).
+func (c *Checker) formatShapeInferred(
+	baseType *types.Type, args []*types.Type, inferred map[*types.Type]*types.Type,
+) string {
+	parts := make([]string, 0, len(args))
+	for i, p := range c.shapeParams[baseType] {
+		assoc := args[i]
+		if bound, isBound := inferred[p]; isBound {
+			assoc = bound
+		}
+		parts = append(parts, types.Display(assoc))
+	}
+	name := base.Cast[types.ShapeType](baseType.Kind).DeclName
+	if len(parts) == 0 {
+		return name
+	}
+	return fmt.Sprintf("%s<%s>", name, strings.Join(parts, ", "))
+}

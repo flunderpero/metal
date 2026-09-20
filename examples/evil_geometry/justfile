@@ -15,15 +15,20 @@ flags := "-I src -I ../../lib --opt fast" + macos_target + " --link '" + link + 
 
 default: run
 
-run:
-    {{metallc}} run {{flags}} --timing src/main.met
+# Vendor SDL3 if it is not already staged (the recipe exits early when it is).
+sdl3:
+    just -f sdl3.justfile
 
-build:
+# Run the game. Extra arguments go to the game, e.g. `just run --demo 5`.
+run *args: sdl3
+    {{metallc}} run {{flags}} --timing src/main.met {{args}}
+
+build: sdl3
     {{metallc}} build {{flags}} -o main src/main.met
 
-# Launch headless (dummy video/audio) and quit after `seconds`. Used by CI.
+# Play headless (dummy video/audio) and quit after `seconds`. Used by CI.
 demo seconds="5":
-    SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./main --demo {{seconds}}
+    SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy just run --demo {{seconds}}
 
 # Serve the color palette designer (reads src/sprite.met) and open it.
 palette-editor:

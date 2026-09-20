@@ -185,19 +185,19 @@ function defaultImports(
             return 0
         },
         // Thin snprintf/strtod equivalents; the prelude does the looping,
-        // classification, and rendering. The slice argument arrives as a pointer
-        // to a { ptr, i64 len } struct (byval); a bigint means a 64-bit pointer
-        // (wasm64), a number means 32-bit (wasm32).
-        __snprintf_float: (v: number, prec: number | bigint, mode: number, slicePtr: number | bigint): bigint => {
-            const {ptr, len} = readSlice(view(), slicePtr)
+        // classification, and rendering. The buffer arrives as a pointer and a
+        // length, the two apart: a bigint means a 64-bit pointer (wasm64), a
+        // number means 32-bit (wasm32).
+        __snprintf_float: (
+            v: number, prec: number | bigint, mode: number, dst: number | bigint, cap: number | bigint,
+        ): bigint => {
             const enc = new TextEncoder().encode(snprintfFloat(v, Number(prec), mode))
-            const m = Math.min(enc.length, len)
-            new Uint8Array(getMemory().buffer, ptr, m).set(enc.subarray(0, m))
+            const m = Math.min(enc.length, Number(cap))
+            new Uint8Array(getMemory().buffer, Number(dst), m).set(enc.subarray(0, m))
             return BigInt(enc.length)
         },
-        __strtod: (slicePtr: number | bigint, consumedPtr: number | bigint): number => {
-            const {ptr, len} = readSlice(view(), slicePtr)
-            const s = decoder.decode(new Uint8Array(getMemory().buffer, ptr, len))
+        __strtod: (data: number | bigint, len: number | bigint, consumedPtr: number | bigint): number => {
+            const s = decoder.decode(new Uint8Array(getMemory().buffer, Number(data), Number(len)))
             const [v, consumed] = strtodLike(s)
             view().setBigInt64(Number(consumedPtr), BigInt(consumed), true)
             return v
@@ -236,15 +236,6 @@ function defaultImports(
         roundf: (n: number) => Math.sign(n) * Math.round(Math.abs(n)),
     }
     return {imports: {env}}
-}
-
-/** Read a Metall slice ({ ptr, i64 len }) from the struct the byval call left in
- * linear memory. len is always at offset 8 (the i64 is 8-aligned on both wasm32
- * and wasm64); the pointer is 4 bytes on wasm32 (number arg) or 8 on wasm64. */
-function readSlice(v: DataView, slicePtr: number | bigint): {ptr: number; len: number} {
-    const sp = Number(slicePtr)
-    const ptr = typeof slicePtr === "bigint" ? Number(v.getBigUint64(sp, true)) : v.getUint32(sp, true)
-    return {ptr, len: Number(v.getBigUint64(sp + 8, true))}
 }
 
 /** snprintf("%.{prec}{mode}", v) with mode 101='e', 102='f', 103='g', matching

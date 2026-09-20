@@ -3,25 +3,25 @@ package comptime
 import (
 	"testing"
 
-	"github.com/flunderpero/metall/metallc/internal/ast"
 	"github.com/flunderpero/metall/metallc/internal/base"
+	"github.com/flunderpero/metall/metallc/internal/parsetree"
 	"github.com/flunderpero/metall/metallc/internal/token"
 )
 
-func parse(t *testing.T, src string) (*ast.AST, ast.NodeID) {
+func parse(t *testing.T, src string) (*parsetree.Tree, parsetree.NodeID) {
 	t.Helper()
 	source := base.NewSource("test.met", "test", true, []rune(src))
 	tokens := token.Lex(source)
-	parser := ast.NewParser(tokens, ast.NewAST(1))
+	parser := parsetree.NewParser(tokens, parsetree.NewTree(1))
 	root, ok := parser.ParseModule()
 	if !ok || len(parser.Diagnostics) > 0 {
 		t.Fatalf("parse failed: %s", parser.Diagnostics)
 	}
-	return parser.AST, root
+	return parser.Tree, root
 }
 
-func moduleDecls(a *ast.AST, root ast.NodeID) []ast.NodeID {
-	return base.Cast[ast.Module](a.Node(root).Kind).Decls
+func moduleDecls(a *parsetree.Tree, root parsetree.NodeID) []parsetree.NodeID {
+	return base.Cast[parsetree.Module](a.Node(root).Kind).Decls
 }
 
 func TestCompTime(t *testing.T) {
@@ -41,7 +41,7 @@ func TestCompTime(t *testing.T) {
 		assert.Equal(0, len(diags), "diagnostics: %s", diags)
 		decls := moduleDecls(a, root)
 		assert.Equal(1, len(decls), "expected 1 decl (inlined fun)")
-		_, isFun := a.Node(decls[0]).Kind.(ast.Fun)
+		_, isFun := a.Node(decls[0]).Kind.(parsetree.Fun)
 		assert.Equal(true, isFun, "expected Fun node")
 	})
 

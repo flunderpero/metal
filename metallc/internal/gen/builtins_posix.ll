@@ -78,11 +78,7 @@ declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 
 ; Parse a NUL-terminated copy of buf as a double, writing the number of bytes
 ; consumed (so the prelude can spot trailing junk). strtod is correctly rounded.
-define double @__strtod(ptr byval({ptr, i64}) %buf, ptr %consumed) {
-    %dp = getelementptr {ptr, i64}, ptr %buf, i32 0, i32 0
-    %data = load ptr, ptr %dp
-    %lp = getelementptr {ptr, i64}, ptr %buf, i32 0, i32 1
-    %len = load i64, ptr %lp
+define double @__strtod(ptr %data, i64 %len, ptr %consumed) {
     %sz = add i64 %len, 1
     %c = call ptr @malloc(i64 %sz)
     call void @llvm.memcpy.p0.p0.i64(ptr %c, ptr %data, i64 %len, i1 false)
@@ -101,11 +97,7 @@ define double @__strtod(ptr byval({ptr, i64}) %buf, ptr %consumed) {
 
 ; snprintf("%.{prec}{mode}", v) into buf, where mode is 'e', 'f', or 'g'.
 ; Returns the full length; a length > cap means it did not fit.
-define i64 @__snprintf_float(double %v, i64 %prec, i8 %mode, ptr byval({ptr, i64}) %buf) {
-    %dp = getelementptr {ptr, i64}, ptr %buf, i32 0, i32 0
-    %dst = load ptr, ptr %dp
-    %cp = getelementptr {ptr, i64}, ptr %buf, i32 0, i32 1
-    %cap = load i64, ptr %cp
+define i64 @__snprintf_float(double %v, i64 %prec, i8 %mode, ptr %dst, i64 %cap) {
     %prec32 = trunc i64 %prec to i32
     %is_e = icmp eq i8 %mode, 101
     %fmt0 = select i1 %is_e, ptr @__fmt_star_e, ptr @__fmt_star_g

@@ -5,20 +5,20 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/flunderpero/metall/metallc/internal/ast"
 	"github.com/flunderpero/metall/metallc/internal/base"
+	"github.com/flunderpero/metall/metallc/internal/parsetree"
 	"github.com/flunderpero/metall/metallc/internal/token"
 )
 
-func parseModule(src string, name string, main bool) (*ast.AST, ast.NodeID) {
+func parseModule(src string, name string, main bool) (*parsetree.Tree, parsetree.NodeID) {
 	source := base.NewSource(name+".met", name, main, []rune(src))
 	tokens := token.Lex(source)
-	parser := ast.NewParser(tokens, ast.NewAST(1))
+	parser := parsetree.NewParser(tokens, parsetree.NewTree(1))
 	id, ok := parser.ParseModule()
 	if !ok || len(parser.Diagnostics) > 0 {
 		panic(fmt.Sprintf("failed to parse module %s: %s", name, parser.Diagnostics))
 	}
-	return parser.AST, id
+	return parser.Tree, id
 }
 
 func memFS(files map[string]string) ReadFileFn {
@@ -169,17 +169,17 @@ func TestResolveModules(t *testing.T) {
 				dep, ok := res.ImportFor(mainID, wantName)
 				assert.Equal(true, ok, "import %q not found", wantName)
 				if ok {
-					depMod := base.Cast[ast.Module](res.AST.Node(dep.Module).Kind)
+					depMod := base.Cast[parsetree.Module](res.Tree.Node(dep.Module).Kind)
 					assert.Equal(wantPath, depMod.Name)
 				}
 			}
-			moduleNames := make([]string, 0, len(res.AST.Roots))
-			for _, root := range res.AST.Roots {
-				mod := base.Cast[ast.Module](res.AST.Node(root).Kind)
+			moduleNames := make([]string, 0, len(res.Tree.Roots))
+			for _, root := range res.Tree.Roots {
+				mod := base.Cast[parsetree.Module](res.Tree.Node(root).Kind)
 				moduleNames = append(moduleNames, mod.Name)
 			}
 			for _, want := range tt.wantModules {
-				assert.Contains(moduleNames, want, "module %q not in AST roots", want)
+				assert.Contains(moduleNames, want, "module %q not in tree roots", want)
 			}
 			assert.Equal(len(tt.wantModules), len(moduleNames), "module count")
 		})

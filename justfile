@@ -24,8 +24,12 @@ lint:
 lint-fixme:
     ! git --no-pager grep -i -n --untracked "fixme" -- :^.golangci.yaml :^.spell :^justfile :^AGENTS.md ':(exclude,glob)**/vendor/**'
 
+# `!only` runs one case and skips its neighbours, so a marker left behind
+# silently stops testing everything around it. The md harness implements
+# the marker and metallc/doc writes about it, neither of which is a suite
+# skipping its own cases.
 lint-no-excluded-tests:
-    ! git --no-pager grep -i -n --untracked "!only" -- :^justfile :^AGENTS.md :^metallc/internal/test/
+    ! git --no-pager grep -i -n --untracked "!only" -- :^justfile :^AGENTS.md :^metallc/internal/test/ :^metallc/doc/
 
 fmt:
     go tool golangci-lint fmt ./metallc/...
@@ -131,14 +135,29 @@ examples opt="none" target="native":
         go run ./metallc/... run --opt {{opt}} --target {{target}} "$file"
     done
 
+# Run the compiler.
 metallc *args:
     go run ./metallc/... {{args}}
 
 linux-aarch64 *args:
-    METALL_ARCH=arm64 just -f justfile.linux {{args}}
+    METALL_ARCH=arm64 just -f linux.justfile {{args}}
 
 linux-x86_64 *args:
-    METALL_ARCH=amd64 just -f justfile.linux {{args}}
+    METALL_ARCH=amd64 just -f linux.justfile {{args}}
+
+# Run `just <args>` for x86_64 macOS. The compiler is cross-built and runs
+# under Rosetta, so `just darwin-x86_64 test` is the whole suite on that arch.
+darwin-x86_64 *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export GOARCH=amd64 CGO_ENABLED=1
+    just llvm genflags
+    just {{args}}
+
+# Run one E2E case on every supported target (see smoke.justfile). Takes the
+# filter that picks the case, defaulting to one that covers the pipeline.
+smoke *args:
+    just -f smoke.justfile all {{args}}
 
 
 # Run an LLVM toolchain recipe (build, genflags) from llvm.justfile.
