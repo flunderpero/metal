@@ -638,14 +638,20 @@ func (f *funGen) text() string {
 	// unblocking register promotion and vectorization of hot loops.
 	// arena_realloc gets no such attribute: its in-place-extend path returns
 	// its own input pointer, so a noalias return would be a false promise.
+	// noinline keeps the promise reachable. LLVM carries a noalias *argument*
+	// into an inlined body as scoped-noalias metadata, but a noalias return has
+	// no such carrier and is simply lost, leaving the caller unable to tell the
+	// fresh block from the memory it points at.
+	attrs := ""
 	if f.fun.Name == "runtime$arena.arena_alloc" {
 		retIR = "noalias " + retIR
+		attrs = " noinline"
 	}
 	linkage := "internal "
 	if f.fun.Main {
 		linkage = ""
 	}
-	fmt.Fprintf(&sb, "\ndefine %s%s @%s(%s) {\n", linkage, retIR, name, strings.Join(params, ", "))
+	fmt.Fprintf(&sb, "\ndefine %s%s @%s(%s)%s {\n", linkage, retIR, name, strings.Join(params, ", "), attrs)
 	sb.WriteString("entry:\n")
 	sb.WriteString(f.entry.String())
 	sb.WriteString(f.sb.String())
