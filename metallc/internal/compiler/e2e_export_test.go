@@ -101,6 +101,13 @@ func runNativeExport(
 		sdk, sdkErr := exec.CommandContext(t.Context(), "xcrun", "--show-sdk-path").Output()
 		assert.NoError(sdkErr, "xcrun --show-sdk-path")
 		cmdline = append(cmdline, "-isysroot", strings.TrimSpace(string(sdk)))
+		// Xcode's clang may ship without an x86_64 slice, and then it targets
+		// arm64 even when this test runs under Rosetta.
+		arch := "arm64"
+		if runtime.GOARCH == "amd64" {
+			arch = "x86_64"
+		}
+		cmdline = append(cmdline, "-arch", arch)
 	}
 	linkOut, linkErr := exec.CommandContext(t.Context(), cmdline[0], cmdline[1:]...).CombinedOutput() //nolint:gosec
 	if linkErr != nil {
