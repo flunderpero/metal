@@ -91,6 +91,10 @@ func buildOrRun(args []string, run bool) { //nolint:funlen // one line per CLI f
 	arch := fs.String("arch", "", "cross-compile the native target to this architecture: x86_64, aarch64")
 	macosVersion := fs.String("macos-version", "", "minimum macOS version the native binary requires")
 	errorLimit := fs.Int("error-limit", 1, "maximum number of diagnostics to print, 0 for no limit")
+	arenaDebug := fs.Bool("arena-debug", false, "print arena allocations to stdout")
+	arenaStack := fs.Int("arena-stack", 0, "arena inline stack buffer size, 0 for the default")
+	arenaMin := fs.Int("arena-min", 0, "arena min overflow page size, 0 for the default")
+	arenaMax := fs.Int("arena-max", 0, "arena max overflow page size, 0 for the default")
 	var tags stringList
 	fs.Var(&tags, "tag", "define a compile-time tag that #if tag.NAME tests (repeatable)")
 	var includeArgs stringList
@@ -141,6 +145,10 @@ func buildOrRun(args []string, run bool) { //nolint:funlen // one line per CLI f
 	opts.TargetCPU = *cpu
 	opts.TargetArch = *arch
 	opts.MacOSDeploymentTarget = *macosVersion
+	opts.DebugArenaAllocator = *arenaDebug
+	opts.ArenaStackBufSize = *arenaStack
+	opts.ArenaPageMinSize = *arenaMin
+	opts.ArenaPageMaxSize = *arenaMax
 	opts.ProjectRoot = filepath.Dir(fs.Arg(0))
 	level, err := compiler.ParseOptLevel(*optLevel)
 	if err != nil {
