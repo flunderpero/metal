@@ -4,7 +4,7 @@
     shim live in `builtins_wasm.ll` so arena.met can alias
     `@runtime$wasmalloc.malloc` directly.
 
-    todo: POC; no reclaim, no alignment beyond 8 bytes.
+    todo: Memory is never freed.
 ---
 use std.ffi
 use std.ffi.Ptr
@@ -21,7 +21,7 @@ fun init(start PtrMut<U8>) void {
 }
 
 fun malloc(size Int) PtrMut<U8> {
-    let aligned = (size + 7) & (~7)
+    let aligned = (size + 15) & (~15)
     let result = unsafe __wasmalloc_bump_get()
     let new_bump = result.offset(aligned)
     -- Wasm pages are 64KiB; grow memory if bump crossed the end.

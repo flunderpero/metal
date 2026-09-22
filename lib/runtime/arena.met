@@ -16,7 +16,7 @@
 
     ## Implementation notes
 
-    For simplicity's sake, we always align all allocations to 8 bytes on all
+    For simplicity's sake, we always align all allocations to 16 bytes on all
     supported platforms.
 
     This module must not import other modules and has to comply with the minimal
@@ -40,7 +40,7 @@ struct ArenaAllocator {
     debug_enabled Bool
 }
 
-let alignment = 8
+let alignment = 16
 
 #if os.wasm
 
@@ -64,27 +64,12 @@ extern fun arena_debug_print(
 ) I32
 extern("llvm.memcpy.inline.p0.p0.i64") fun memcpy(dst PtrMut<U8>, src Ptr<U8>, n Int, volatile Bool) void
 
-let debug_create = [U8('c'), 'r', 'e', 'a', 't', 'e', '\n'][..]
-let debug_alloc = [U8('a'), 'l', 'l', 'o', 'c', ' ', 's', 'i', 'z', 'e', '=', '$', '1', '\n'][..]
-let debug_realloc = [
-    U8('r'), 'e', 'a', 'l', 'l', 'o', 'c', ' ',
-    'o', 'l', 'd', '_', 's', 'i', 'z', 'e', '=', '$', '1', ',', ' ',
-    'n', 'e', 'w', '_', 's', 'i', 'z', 'e', '=', '$', '2', '\n',
-][..]
-let debug_alloc_page = [
-    U8('a'), 'l', 'l', 'o', 'c', '_', 'p', 'a', 'g', 'e', ' ',
-    's', 'i', 'z', 'e', '=', '$', '1', ' ',
-    'p', 'r', 'e', 'v', '_', 'f', 'r', 'e', 'e', '=', '$', '2', '\n',
-][..]
-let debug_realloc_page = [
-    U8('r'), 'e', 'a', 'l', 'l', 'o', 'c', '_', 'p', 'a', 'g', 'e', ' ',
-    's', 'i', 'z', 'e', '=', '$', '1', ' ',
-    'i', 'n', '_', 'p', 'l', 'a', 'c', 'e', '=', '$', '2', '\n',
-][..]
-let debug_destroy = [
-    U8('d'), 'e', 's', 't', 'r', 'o', 'y', ' ',
-    'p', 'a', 'g', 'e', 's', '=', '$', '1', '\n',
-][..]
+let debug_create = b"create\n"
+let debug_alloc = b"alloc size=$1\n"
+let debug_realloc = b"realloc old_size=$1, new_size=$2\n"
+let debug_alloc_page = b"alloc_page size=$1 prev_free=$2\n"
+let debug_realloc_page = b"realloc_page size=$1 in_place=$2\n"
+let debug_destroy = b"destroy pages=$1\n"
 
 fun arena_create(
     a &mut ArenaAllocator,
@@ -115,7 +100,6 @@ fun init_page(a &mut ArenaAllocator, start_ptr PtrMut<U8>, size Int) void {
     unsafe ptr.write(a.page_start)
     a.page_start = start_ptr
     a.page_end = start_ptr.offset(size)
-    -- We treat everything as 8 aligned for now.
     a.bump = start_ptr.offset(alignment)
 }
 
@@ -123,8 +107,8 @@ fun arena_alloc(a &mut ArenaAllocator, requested_size Int) PtrMut<U8> {
     if requested_size < 0 {
         panic("requested_size must not be negative")
     }
-    -- Align the size to pointer size (8 bytes).
-    let size = (requested_size + 7) & (~7)
+    -- Align the size to `alignment`.
+    let size = (requested_size + (alignment - 1)) & (~ (alignment - 1))
     if a.debug_enabled {
         debug(a, debug_alloc, size, 0)
     }
@@ -164,8 +148,8 @@ fun arena_realloc(a &mut ArenaAllocator, p PtrMut<U8>, old_size Int, new_size In
     if new_size <= old_size {
         panic("realloc can only grow: new_size must be greater than old_size")
     }
-    let old_size = (old_size + 7) & (~7)
-    let new_size = (new_size + 7) & (~7)
+    let old_size = (old_size + (alignment - 1)) & (~(alignment - 1))
+    let new_size = (new_size + (alignment - 1)) & (~(alignment - 1))
     if a.debug_enabled {
         debug(a, debug_realloc, old_size, new_size)
     }

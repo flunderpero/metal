@@ -1187,8 +1187,11 @@ func (f *funGen) genStructMakeInto(e *mir.StructMake, ptr string) {
 func (f *funGen) genArenaCreate() string {
 	// The ArenaAllocator struct layout, hard coded; see lib/runtime/arena.met.
 	header := f.allocSlot(f.newLabel("arena"), "{ptr, ptr, ptr, ptr, i64, i64, i1}") //nolint:dupword
-	bufSize := f.g.opts.ArenaStackBufSize
-	buf := f.allocSlot(f.newLabel("arenabuf"), fmt.Sprintf("[%d x i8]", bufSize))
+	// Declared as i128 words rather than bytes so the buffer gets the 16-byte
+	// alignment the arena gives every allocation, the first page's included.
+	words := (f.g.opts.ArenaStackBufSize + 15) / 16
+	bufSize := words * 16
+	buf := f.allocSlot(f.newLabel("arenabuf"), fmt.Sprintf("[%d x i128]", words))
 	debug := 0
 	if f.g.opts.ArenaDebug {
 		debug = 1
