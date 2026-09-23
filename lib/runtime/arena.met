@@ -166,8 +166,10 @@ fun arena_realloc(a &mut ArenaAllocator, p PtrMut<U8>, old_size Int, new_size In
             return p
         } 
         -- No, we need to allocate.
-        -- Is `p` the only thing that lives in this page?
-        if p.as_u64() == a.page_start.as_u64() + alignment.to_u64_wrapping() {
+        -- Is `p` the only thing that lives in this page and we are not on the 
+        -- first page (which usually lies on the stack)?
+        if p.as_u64() == a.page_start.as_u64() + alignment.to_u64_wrapping() and
+            a.page_start.as_u64() != a.first_page.as_u64() {
             -- Yes, we can use realloc.
             let page_size = new_size + alignment
             let page_ptr = unsafe realloc(a.page_start, page_size)

@@ -181,6 +181,31 @@ fun main() void {
         try test.eq(a.bump.as_u64(), a.page_end.as_u64(), "bump should equal page_end since object fills the page")
     })
 
+    suite.test("arena_realloc on the first page", fun() !void {
+        -- If the first page (that is usually created on the stack) only has one allocation
+        -- and we try to realloc that allocation, a new page must be created instead of asking
+        -- the underlying memory allocation (malloc) to reallocate. That would crash the program
+        -- because we would be trying to realloc a stack pointer.
+        mut first_page_buf = [32 of U8(0)][..]
+        let null = PtrMut.null<U8>()
+        mut a = arena.ArenaAllocator(null, null, null, null, 0, 0, false)
+        arena.arena_create(&mut a, ffi.slice_ptr_mut<U8>(first_page_buf), first_page_buf.len, 32, 32, debug)
+
+        -- Allocate and verify it landed in the first page (that lives on the stack).
+        let first_page_addr = a.page_start.as_u64()
+        let p1 = arena.arena_alloc(&mut a, 8)
+        write(p1, 8)
+        try test.eq(first_page_addr + 16, p1.as_u64())
+
+        -- Realloc to a size that does not fit in the first page.
+        let p2 = arena.arena_realloc(&mut a, p1, 8, 24)
+        try verify(p2, 8)
+
+        -- A new page should have been allocated.
+        try test.neq(p1.as_u64(), p2.as_u64())
+        try test.neq(first_page_addr, a.page_start.as_u64())
+    })
+
     _ = suite.run()
 }
 
