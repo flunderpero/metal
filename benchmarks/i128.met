@@ -1,0 +1,45 @@
+use std.io
+use std.os
+
+--- 128-bit integer throughput.
+
+    Each loop feeds the accumulator back into the next operand so the chain
+    cannot be closed-formed or hoisted away. ---
+let add_n = 500000000
+let mul_n = 300000000
+let div_n = 5000000
+
+pub fun main() void {
+    let args = os.args()
+    let mode = if args.len > 1 { args[1] } else { "add" }
+    let result = when {
+    case mode.eq("add"):
+        mut acc = U128(0)
+        for i in 0..add_n {
+            let v = (acc.to_u64_wrapping() ^ i.to_u64_wrapping()).to_u128()
+            acc = acc +% ((v << U128(64)) | v)
+        }
+        acc
+    case mode.eq("mul"):
+        mut acc = U128(1)
+        for i in 0..mul_n {
+            let v = (acc.to_u64_wrapping() ^ i.to_u64_wrapping()).to_u128()
+            acc = acc *% (v | U128(1))
+        }
+        acc
+    case mode.eq("div"):
+        let big = (U128(0xFFFF_FFFF_FFFF_FFFF) << U128(64)) | U128(0xFFFF_FFFF_FFFF_FFFF)
+        mut acc = U128(0)
+        for i in 0..div_n {
+            let v = (acc.to_u64_wrapping() ^ i.to_u64_wrapping()).to_u128()
+            acc = acc +% (big / (v | U128(1)))
+        }
+        acc
+    else:
+        panic("unknown mode")
+    }
+    let @a = Arena()
+    let hi = (result >> U128(64)).to_u64_wrapping()
+    let lo = result.to_u64_wrapping()
+    io.println(f"{hi}:{lo}".build(@a))
+}

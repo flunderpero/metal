@@ -395,6 +395,119 @@ int main(void) {
 ```
 
 
+**128-bit values round-trip**
+
+A 128-bit value does not fit a wasm value type: each argument crosses as two
+64-bit halves and the result comes back through a pointer the module supplies.
+C sees it as `__int128`. Every value here needs more than 64 bits, so a wrapper
+that truncated to a single half would be caught.
+
+`mix` names parameters `v` and `e`: no parameter name may clash with the
+generated TypeScript.
+
+```metall
+fun add_u128(a U128, b U128) U128 {
+    a + b
+}
+
+fun neg_i128(a I128) I128 {
+    I128(0) -% a
+}
+
+fun mix(a Int, v U128, c U8, d I128, e Int, f Int, g U128, h Bool, i I128) I128 {
+    let wide = v.to_i128_wrapping() +% d +% g.to_i128_wrapping() +% i
+    let narrow = I128(a.to_i128()) *% I128(3) +% I128(c.to_i128()) +% I128(e.to_i128()) +% I128(f.to_i128())
+    if h { wide -% narrow } else { wide +% narrow }
+}
+
+export metall_add_u128 = add_u128
+export metall_neg_i128 = neg_i128
+export metall_mix = mix
+```
+
+```c
+#include <stdio.h>
+
+static void print_u128(unsigned __int128 v) {
+    printf("%llu:%llu\n", (unsigned long long)(v >> 64), (unsigned long long)v);
+}
+
+int main(void) {
+    unsigned __int128 max = ~(unsigned __int128)0;
+    print_u128(metall_add_u128(max, 0));
+    print_u128(metall_add_u128((unsigned __int128)1 << 64, (unsigned __int128)1 << 64));
+    print_u128(metall_add_u128(((unsigned __int128)1 << 64) - 1, 1));
+    print_u128((unsigned __int128)metall_neg_i128((__int128)1 << 126));
+    unsigned __int128 big = ((unsigned __int128)0x0123456789ABCDEFull << 64) | 0xFEDCBA9876543210ull;
+    __int128 negbig = -((__int128)1 << 100) - 12345;
+    print_u128((unsigned __int128)metall_neg_i128(negbig));
+    print_u128((unsigned __int128)metall_mix(-7, big, 200, negbig, 11, -13, big, true, -1));
+    print_u128((unsigned __int128)metall_mix(-7, big, 200, negbig, 11, -13, big, false, -1));
+    return 0;
+}
+```
+
+```ts
+import { loadMetall } from "./metall.ts"
+import * as fs from "node:fs"
+const api = await loadMetall(fs.readFileSync("./metall.wasm"))
+const show = (v: bigint) => console.log(`${BigInt.asUintN(128, v) >> 64n}:${BigInt.asUintN(64, v)}`)
+show(api.metall_add_u128((1n << 128n) - 1n, 0n))
+show(api.metall_add_u128(1n << 64n, 1n << 64n))
+show(api.metall_add_u128((1n << 64n) - 1n, 1n))
+show(api.metall_neg_i128(1n << 126n))
+const big = (0x0123456789ABCDEFn << 64n) | 0xFEDCBA9876543210n
+const negbig = -(1n << 100n) - 12345n
+show(api.metall_neg_i128(negbig))
+show(api.metall_mix(-7n, big, 200, negbig, 11n, -13n, big, true, -1n))
+show(api.metall_mix(-7n, big, 200, negbig, 11n, -13n, big, false, -1n))
+```
+
+```output
+18446744073709551615:18446744073709551615
+2:0
+1:0
+13835058055282163712:0
+68719476736:12345
+163970989713497055:18282773015276565301
+163970989713497055:18282773015276565655
+```
+
+**module constants are initialized before an export runs**
+
+An export can be the first thing a host calls, so whatever `main` would have
+set up has to be in place already.
+
+```metall
+let table = [Int(10), 20, 30]
+
+fun lookup(i Int) Int {
+    table[i]
+}
+
+export metall_lookup = lookup
+```
+
+```c
+#include <stdio.h>
+
+int main(void) {
+    printf("%lld %lld\n", (long long)metall_lookup(0), (long long)metall_lookup(2));
+    return 0;
+}
+```
+
+```ts
+import { loadMetall } from "./metall.ts"
+import * as fs from "node:fs"
+const api = await loadMetall(fs.readFileSync("./metall.wasm"))
+console.log(`${api.metall_lookup(0n)} ${api.metall_lookup(2n)}`)
+```
+
+```output
+10 30
+```
+
 ## Errors
 
 **not exportable: Str parameter**

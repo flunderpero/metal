@@ -1873,6 +1873,7 @@ pub fun Int.abs(i Int) Int { if i < 0 { -i } else { i } }
 pub fun I8.abs(i I8) I8 { if i < 0 { -i } else { i } }
 pub fun I16.abs(i I16) I16 { if i < 0 { -i } else { i } }
 pub fun I32.abs(i I32) I32 { if i < 0 { -i } else { i } }
+pub fun I128.abs(i I128) I128 { if i < 0 { -i } else { i } }
 pub fun Float.abs(f Float) Float { unsafe __llvm_fabs_f64(f) }
 pub fun F32.abs(f F32) F32 { unsafe __llvm_fabs_f32(f) }
 
@@ -1883,6 +1884,7 @@ pub fun Int.abs_clamped(i Int) Int {
 pub fun I8.abs_clamped(i I8) I8 { if i == -0x80 { I8.max_value } else { i.abs() } }
 pub fun I16.abs_clamped(i I16) I16 { if i == -0x8000 { I16.max_value } else { i.abs() } }
 pub fun I32.abs_clamped(i I32) I32 { if i == -0x8000_0000 { I32.max_value } else { i.abs() } }
+pub fun I128.abs_clamped(i I128) I128 { if i == I128.min_value { I128.max_value } else { i.abs() } }
 
 --- The exact magnitude as a U64, representable for every value including the minimum. ---
 pub fun Int.abs_unsigned(i Int) U64 {
@@ -1928,6 +1930,298 @@ pub fun F32.trunc(f F32) F32 { unsafe __llvm_trunc_f32(f) }
 pub fun Float.atan2(y Float, x Float) Float { unsafe __llvm_atan2_f64(y, x) }
 pub fun F32.atan2(y F32, x F32) F32 { unsafe __llvm_atan2_f32(y, x) }
 
+--- The 128-bit integer types.
+
+    todo: These carry copies of the 64-bit formatting and comparison code rather than
+          routing the 64-bit types through 128-bit arithmetic, which would make every
+          ordinary `Int` pay for a case almost nobody hits.
+          A `Number` shape would let these be written once and monomorphized
+          per numeric type, and most of this file would evaporate with them. ---
+pub fun U128.eq(u U128, other U128) Bool { u == other }
+pub fun I128.eq(i I128, other I128) Bool { i == other }
+
+pub fun U128.cmp(u U128, other U128) Ordering {
+    when { case u == other: Ordering.equal case u > other: Ordering.greater else: Ordering.less }
+}
+pub fun I128.cmp(i I128, other I128) Ordering {
+    when { case i == other: Ordering.equal case i > other: Ordering.greater else: Ordering.less }
+}
+
+pub fun U128.hash(u U128) U64 {
+    -- Different constants per half: one constant for both would make the hash
+    -- symmetric, so a packed pair of U64s would collide with its own swap.
+    (u >> U128(64)).to_u64_wrapping() *% 0x9E3779B97F4A7C15 ^ u.to_u64_wrapping() *% 0x517CC1B727220A95
+}
+pub fun I128.hash(i I128) U64 { i.to_u128_wrapping().hash() }
+
+--- The magnitude of the value as an unsigned integer.
+
+    Unlike `abs` this cannot overflow: the magnitude of `min_value` needs the
+    full unsigned range. ---
+pub fun I128.abs_unsigned(v I128) U128 {
+    if v < I128(0) { U128(0) -% v.to_u128_wrapping() } else { v.to_u128_wrapping() }
+}
+
+--- Format the integer value as a string and write it into `dst`.
+
+    Return `None()` if the stringified value wouldn't fit `dst`. ---
+pub fun U128.fmt_into(v U128, dst []mut U8, base Int = 10, upper Bool = false, width Int = 0, fill U8 = 32) ?Int {
+    if base != 2 and base != 8 and base != 10 and base != 16 {
+        panic("invalid base")
+    }
+    if v == U128(0) {
+        let len = if width > 1 { width } else { 1 }
+        if dst.len < len {
+            return None()
+        }
+        dst[len - 1] = '0'
+        for i in 0..len - 1 {
+            dst[i] = fill
+        }
+        return len
+    }
+    -- todo: Every digit costs 128-bit divisions, which makes this several times
+    --       slower per digit than `U64.fmt_into`.
+    let base = base.to_u64_wrapping().to_u128()
+    let len = {
+        mut x = v
+        mut len = 0
+        for x > U128(0) {
+            len += 1
+            x /= base
+        }
+        if len < width { width } else { len }
+    }
+    if len > dst.len {
+        return None()
+    }
+    let digits = if upper {
+        [U8(48), 49, 50, 51, 52, 53, 54, 55, 56, 57, 65, 66, 67, 68, 69, 70]
+    } else {
+        [U8(48), 49, 50, 51, 52, 53, 54, 55, 56, 57, 97, 98, 99, 100, 101, 102]
+    }
+    mut x = v
+    mut i = len - 1
+    for x > U128(0) {
+        dst[i] = digits[(x % base).to_int_wrapping()]
+        i -= 1
+        x /= base
+    }
+    for i >= 0 {
+        dst[i] = fill
+        i -= 1
+    }
+    len
+}
+
+--- Format the integer value as a string and write it into `dst`.
+
+    Return `None()` if the stringified value wouldn't fit `dst`. ---
+pub fun I128.fmt_into(v I128, dst []mut U8, base Int = 10, upper Bool = false, width Int = 0, fill U8 = 32) ?Int {
+    if base != 2 and base != 8 and base != 10 and base != 16 {
+        panic("invalid base")
+    }
+    if v == I128(0) {
+        let len = if width > 1 { width } else { 1 }
+        if dst.len < len {
+            return None()
+        }
+        dst[len - 1] = '0'
+        for i in 0..len - 1 {
+            dst[i] = fill
+        }
+        return len
+    }
+    mut x = v.abs_unsigned()
+    -- todo: Every digit costs 128-bit divisions, which makes this several times
+    --       slower per digit than `Int.fmt_into`.
+    let base = base.to_u64_wrapping().to_u128()
+    -- Pre-calculate the length.
+    let len = {
+        mut x = x
+        mut len = 0
+        for x > U128(0) {
+            len += 1
+            -- todo: This can be massively improved. We don't need to divide in each step.
+            x /= base
+        }
+        if v < I128(0) {
+            len += 1
+        }
+        if len < width {
+            width
+        } else {
+            len
+        }
+    }
+    if len > dst.len {
+        return None()
+    }
+    let digits = if upper {
+        [U8(48), 49, 50, 51, 52, 53, 54, 55, 56, 57, 65, 66, 67, 68, 69, 70]
+    } else {
+        [U8(48), 49, 50, 51, 52, 53, 54, 55, 56, 57, 97, 98, 99, 100, 101, 102]
+    }
+    mut i = len - 1
+    for x > U128(0) {
+        let digit = digits[(x % base).to_int_wrapping()]
+        dst[i] = digit
+        i -= 1
+        -- todo: This can be massively improved. We don't need to divide in each step.
+        x /= base
+    }
+    if v < I128(0) {
+        dst[i] = '-'
+        i -= 1
+    }
+    for i >= 0 {
+        dst[i] = fill
+        i -= 1
+    }
+    len
+}
+
+--- Convert to a narrower type, returning an error if the value does not fit. ---
+pub fun U128.to_u64_checked(u U128) !U64 { if u > U64.max_value.to_u128() { return NumConvErr.out_of_range } u.to_u64_wrapping() }
+pub fun U128.to_u32_checked(u U128) !U32 { if u > U32.max_value.to_u128() { return NumConvErr.out_of_range } u.to_u32_wrapping() }
+pub fun U128.to_u16_checked(u U128) !U16 { if u > U16.max_value.to_u128() { return NumConvErr.out_of_range } u.to_u16_wrapping() }
+pub fun U128.to_u8_checked(u U128) !U8 { if u > U8.max_value.to_u128() { return NumConvErr.out_of_range } u.to_u8_wrapping() }
+pub fun U128.to_int_checked(u U128) !Int { if u > Int.max_value.to_u128_wrapping() { return NumConvErr.out_of_range } u.to_int_wrapping() }
+pub fun U128.to_i128_checked(u U128) !I128 { if u > I128.max_value.to_u128_wrapping() { return NumConvErr.out_of_range } u.to_i128_wrapping() }
+
+pub fun I128.to_int_checked(i I128) !Int { if i < Int.min_value.to_i128() or i > Int.max_value.to_i128() { return NumConvErr.out_of_range } i.to_int_wrapping() }
+pub fun I128.to_i32_checked(i I128) !I32 { if i < I32.min_value.to_i128() or i > I32.max_value.to_i128() { return NumConvErr.out_of_range } i.to_i32_wrapping() }
+pub fun I128.to_i16_checked(i I128) !I16 { if i < I16.min_value.to_i128() or i > I16.max_value.to_i128() { return NumConvErr.out_of_range } i.to_i16_wrapping() }
+pub fun I128.to_i8_checked(i I128) !I8 { if i < I8.min_value.to_i128() or i > I8.max_value.to_i128() { return NumConvErr.out_of_range } i.to_i8_wrapping() }
+pub fun I128.to_u64_checked(i I128) !U64 { if i < I128(0) or i > U64.max_value.to_i128() { return NumConvErr.out_of_range } i.to_u64_wrapping() }
+pub fun I128.to_u32_checked(i I128) !U32 { if i < I128(0) or i > U32.max_value.to_i128() { return NumConvErr.out_of_range } i.to_u32_wrapping() }
+pub fun I128.to_u16_checked(i I128) !U16 { if i < I128(0) or i > U16.max_value.to_i128() { return NumConvErr.out_of_range } i.to_u16_wrapping() }
+pub fun I128.to_u8_checked(i I128) !U8 { if i < I128(0) or i > U8.max_value.to_i128() { return NumConvErr.out_of_range } i.to_u8_wrapping() }
+pub fun I128.to_u128_checked(i I128) !U128 { if i < I128(0) { return NumConvErr.out_of_range } i.to_u128_wrapping() }
+
+pub fun Int.to_u128_checked(i Int) !U128 { if i < 0 { return NumConvErr.out_of_range } i.to_u128_wrapping() }
+
+--- Convert to a narrower type, saturating at the target's bounds. ---
+pub fun U128.to_u64_clamped(u U128) U64 { if u > U64.max_value.to_u128() { return U64.max_value } u.to_u64_wrapping() }
+pub fun U128.to_u32_clamped(u U128) U32 { if u > U32.max_value.to_u128() { return U32.max_value } u.to_u32_wrapping() }
+pub fun U128.to_u16_clamped(u U128) U16 { if u > U16.max_value.to_u128() { return U16.max_value } u.to_u16_wrapping() }
+pub fun U128.to_u8_clamped(u U128) U8 { if u > U8.max_value.to_u128() { return U8.max_value } u.to_u8_wrapping() }
+pub fun U128.to_int_clamped(u U128) Int { if u > Int.max_value.to_u128_wrapping() { return Int.max_value } u.to_int_wrapping() }
+pub fun U128.to_i32_clamped(u U128) I32 { if u > I32.max_value.to_u128_wrapping() { return I32.max_value } u.to_i32_wrapping() }
+
+pub fun I128.to_int_clamped(i I128) Int {
+    if i < Int.min_value.to_i128() { return Int.min_value }
+    if i > Int.max_value.to_i128() { return Int.max_value }
+    i.to_int_wrapping()
+}
+pub fun I128.to_i32_clamped(i I128) I32 {
+    if i < I32.min_value.to_i128() { return I32.min_value }
+    if i > I32.max_value.to_i128() { return I32.max_value }
+    i.to_i32_wrapping()
+}
+pub fun I128.to_i16_clamped(i I128) I16 {
+    if i < I16.min_value.to_i128() { return I16.min_value }
+    if i > I16.max_value.to_i128() { return I16.max_value }
+    i.to_i16_wrapping()
+}
+pub fun I128.to_i8_clamped(i I128) I8 {
+    if i < I8.min_value.to_i128() { return I8.min_value }
+    if i > I8.max_value.to_i128() { return I8.max_value }
+    i.to_i8_wrapping()
+}
+pub fun I128.to_u64_clamped(i I128) U64 { if i < I128(0) { return 0 } if i > U64.max_value.to_i128() { return U64.max_value } i.to_u64_wrapping() }
+pub fun I128.to_u32_clamped(i I128) U32 { if i < I128(0) { return 0 } if i > U32.max_value.to_i128() { return U32.max_value } i.to_u32_wrapping() }
+pub fun I128.to_u16_clamped(i I128) U16 { if i < I128(0) { return 0 } if i > U16.max_value.to_i128() { return U16.max_value } i.to_u16_wrapping() }
+pub fun I128.to_u8_clamped(i I128) U8 { if i < I128(0) { return 0 } if i > U8.max_value.to_i128() { return U8.max_value } i.to_u8_wrapping() }
+pub fun I128.to_u128_clamped(i I128) U128 { if i < I128(0) { return U128(0) } i.to_u128_wrapping() }
+pub fun Int.to_u128_clamped(i Int) U128 { if i < 0 { return U128(0) } i.to_u128_wrapping() }
+
+--- Parse an unsigned integer from its ASCII representation. ---
+pub fun U128.from_ascii_str(s []U8, base Int = 10) !U128 {
+    if base != 2 and base != 8 and base != 10 and base != 16 {
+        panic("invalid base")
+    }
+    if s.len == 0 {
+        return NumParseErr.empty
+    }
+    let base_u128 = base.to_u64_wrapping().to_u128()
+    mut result = U128(0)
+    for b in s {
+        mut digit = b.to_u128()
+        if base_u128 == U128(16) {
+            if digit >= U128('A') and digit <= U128('F') {
+                digit = digit - U128('A') + U128(10)
+            } else {
+                if (digit >= U128('a') and digit <= U128('f')) {
+                    digit = digit - U128('a') + U128(10)
+                } else {
+                    if digit < U128('0') or digit > U128('9') {
+                        return NumParseErr.malformed
+                    }
+                    digit -= U128('0')
+                }
+            }
+        } else {
+            if digit < U128('0') or digit >= base_u128 + U128('0') {
+                return NumParseErr.malformed
+            }
+            digit -= U128('0')
+        }
+        if result > (U128.max_value - digit) / base_u128 {
+             return NumParseErr.out_of_range
+        }
+        result = result *% base_u128 +% digit
+    }
+    result
+}
+
+--- Parse a signed integer from its ASCII representation. ---
+pub fun I128.from_ascii_str(str []U8, base Int = 10) !I128 {
+    if str.len == 0 {
+        return NumParseErr.empty
+    }
+    mut s = str[..]
+    let negate = if s[0] == '-' {
+        if s.len == 1 {
+            return NumParseErr.empty
+        }
+        s = s[1..]
+        true
+    } else { false }
+    mut result = try U128.from_ascii_str(s, base)
+    let limit = I128.min_value.to_u128_wrapping()
+    if negate {
+        if result > limit {
+            return NumParseErr.out_of_range
+        }
+        if result == limit {
+            I128.min_value
+        } else {
+            I128(0) -% result.to_i128_wrapping()
+        }
+    } else {
+        if result >= limit {
+            return NumParseErr.out_of_range
+        }
+        result.to_i128_wrapping()
+    }
+}
+
+pub fun U128.fmt_ext(u U128, sw &mut StrWriter, base Int = 10, upper Bool = false, width Int = 0) void {
+    -- A U128 is at most 128 bytes stringified.
+    let buf = unsafe sw.reserve(if width > 128 { width } else { 128 })
+    let n = try u.fmt_into(buf, base, upper, width) else { panic("did not reserve enough bytes") }
+    sw.advance(n)
+}
+pub fun U128.fmt(u U128, sw &mut StrWriter) void { u.fmt_ext(sw) }
+
+pub fun I128.fmt_ext(i I128, sw &mut StrWriter, base Int = 10, upper Bool = false, width Int = 0) void {
+    let buf = unsafe sw.reserve(if width > 129 { width } else { 129 })
+    let n = try i.fmt_into(buf, base, upper, width) else { panic("did not reserve enough bytes") }
+    sw.advance(n)
+}
+pub fun I128.fmt(i I128, sw &mut StrWriter) void { i.fmt_ext(sw) }
+
 --- Rotate the bits right by `n` positions.
 
     `n` is taken modulo the bit width, so a negative `n` rotates left. ---
@@ -1935,6 +2229,7 @@ pub fun U8.rotr(v U8, n Int) U8 { unsafe __llvm_fshr_i8(v, v, n.to_u8_wrapping()
 pub fun U16.rotr(v U16, n Int) U16 { unsafe __llvm_fshr_i16(v, v, n.to_u16_wrapping()) }
 pub fun U32.rotr(v U32, n Int) U32 { unsafe __llvm_fshr_i32(v, v, n.to_u32_wrapping()) }
 pub fun U64.rotr(v U64, n Int) U64 { unsafe __llvm_fshr_i64(v, v, n.to_u64_wrapping()) }
+pub fun U128.rotr(v U128, n Int) U128 { unsafe __llvm_fshr_i128(v, v, n.to_u128_wrapping()) }
 
 extern fun __strtod(buf &U8, len Int, consumed &mut Int) Float
 extern fun __snprintf_float(v Float, prec Int, mode U8, buf &mut U8, cap Int) Int
@@ -1978,5 +2273,6 @@ extern("llvm.fshr.i8") fun __llvm_fshr_i8(a U8, b U8, n U8) U8
 extern("llvm.fshr.i16") fun __llvm_fshr_i16(a U16, b U16, n U16) U16
 extern("llvm.fshr.i32") fun __llvm_fshr_i32(a U32, b U32, n U32) U32
 extern("llvm.fshr.i64") fun __llvm_fshr_i64(a U64, b U64, n U64) U64
+extern("llvm.fshr.i128") fun __llvm_fshr_i128(a U128, b U128, n U128) U128
 extern("cbrt") fun __cbrt_f64(x Float) Float
 extern("cbrtf") fun __cbrt_f32(x F32) F32

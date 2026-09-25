@@ -2,12 +2,17 @@ package gen
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/flunderpero/metall/metallc/internal/base"
 	"github.com/flunderpero/metall/metallc/internal/mir"
 	"github.com/flunderpero/metall/metallc/internal/types"
 )
+
+// Ret128ExportName is the wasm export that hands JavaScript the address of
+// the buffer a 128-bit export result is written to (builtins_wasm32.ll).
+const Ret128ExportName = "__metall_ret128_addr"
 
 // Render a self-contained TypeScript module that inlines the wasm harness,
 // declares a typed API for every export, and exposes `loadMetall`, which
@@ -33,7 +38,16 @@ func BuildTypeScript(p *mir.Program, sourceName string) []byte {
 	sb.WriteString("}\n\n")
 	sb.WriteString("export async function loadMetall(src: Source, options: RunOptions = {}): Promise<MetallAPI> {\n")
 	sb.WriteString("    const {instance} = await instantiateMetall(src, options)\n")
-	sb.WriteString("    const e = instance.exports as Record<string, Function>\n")
+	// Every name the bindings introduce starts with `$`, which no Metall
+	// identifier can contain, so none of them shadows an export's parameter.
+	sb.WriteString("    const $e = instance.exports as Record<string, Function>\n")
+	if slices.ContainsFunc(p.Exports, func(exp *mir.Export) bool { return is128BitInt(exp.Fun.Return) }) {
+		sb.WriteString("    const $mem = instance.exports.memory as WebAssembly.Memory\n")
+		// The address is a pointer, so a BigInt on wasm64. The call takes it
+		// back in that form, and only the DataView wants a number.
+		fmt.Fprintf(&sb, "    const $ret128Ptr = $e.%s()\n", Ret128ExportName)
+		sb.WriteString("    const $ret128 = Number($ret128Ptr)\n")
+	}
 	sb.WriteString("    return {\n")
 	for _, exp := range p.Exports {
 		fmt.Fprintf(&sb, "        %s: %s,\n", exp.Name, buildTSWrapper(exp))
@@ -49,13 +63,38 @@ func BuildTypeScript(p *mir.Program, sourceName string) []byte {
 // sign-extended, so a Bool comes back as 0/1 and an unsigned value above the
 // signed range comes back negative. `Boolean(..)` restores the first,
 // `>>> 0` (up to 32 bits) or `BigInt.asUintN` (64) the second.
+//
+// A 128-bit integer has no wasm value type either. An argument is passed as
+// two i64 halves, low first, and a result is written through a pointer the
+// call takes as its first argument, with nothing returned.
 func buildTSWrapper(exp *mir.Export) string {
 	names := make([]string, 0, len(exp.Fun.Params))
+	args := make([]string, 0, len(exp.Fun.Params))
 	for _, param := range exp.Fun.Params {
 		names = append(names, param.Name)
+		if is128BitInt(param.Type) {
+			args = append(args,
+				fmt.Sprintf("BigInt.asUintN(64, %s)", param.Name),
+				fmt.Sprintf("BigInt.asUintN(64, %s >> 64n)", param.Name))
+			continue
+		}
+		args = append(args, param.Name)
 	}
 	list := strings.Join(names, ", ")
-	call := fmt.Sprintf("e.%s(%s)", exp.Name, list)
+	if is128BitInt(exp.Fun.Return) {
+		combine := "$lo | ($hi << 64n)"
+		if base.Cast[types.IntType](exp.Fun.Return.Kind).Signed {
+			combine = "BigInt.asIntN(128, $lo | ($hi << 64n))"
+		}
+		return fmt.Sprintf("(%s) => {\n"+
+			"            $e.%s(%s)\n"+
+			"            const $view = new DataView($mem.buffer)\n"+
+			"            const $lo = $view.getBigUint64($ret128, true)\n"+
+			"            const $hi = $view.getBigUint64($ret128 + 8, true)\n"+
+			"            return %s\n"+
+			"        }", list, exp.Name, strings.Join(append([]string{"$ret128Ptr"}, args...), ", "), combine)
+	}
+	call := fmt.Sprintf("$e.%s(%s)", exp.Name, strings.Join(args, ", "))
 	switch k := exp.Fun.Return.Kind.(type) {
 	case types.VoidType:
 		return fmt.Sprintf("(%s) => { %s }", list, call)
@@ -64,7 +103,7 @@ func buildTSWrapper(exp *mir.Export) string {
 	case types.IntType:
 		switch {
 		case k.Signed:
-		case k.Bits >= 64:
+		case k.Bits == 64:
 			call = fmt.Sprintf("BigInt.asUintN(64, %s)", call)
 		default:
 			call = fmt.Sprintf("%s >>> 0", call)
@@ -85,7 +124,8 @@ func buildTSTypeName(t *types.Type) string {
 		return "number"
 	case types.IntType:
 		// A 64-bit integer does not fit a JavaScript number, and wasm hands
-		// it across as a BigInt.
+		// it across as a BigInt. A 128-bit one is a BigInt the bindings
+		// split and reassemble.
 		if k.Bits >= 64 {
 			return "bigint"
 		}
@@ -102,4 +142,9 @@ func buildTSReturnName(t *types.Type) string {
 		return "void"
 	}
 	return buildTSTypeName(t)
+}
+
+func is128BitInt(t *types.Type) bool {
+	k, isInt := t.Kind.(types.IntType)
+	return isInt && k.Bits == 128
 }

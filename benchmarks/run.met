@@ -57,6 +57,14 @@ let benchmarks = [
         of push then pop. ---
     Benchmark("list", "drain", 0.65, 1.35, 1.20),
 
+    --- Chained 128-bit additions: carry propagation across the two halves. ---
+    Benchmark("i128", "add", 1.00, 1.00, 1.00),
+    --- Chained 128-bit wrapping multiplies. ---
+    Benchmark("i128", "mul", 1.00, 1.00, 1.00),
+    --- Chained 128-bit divisions. C and Rust call compiler-rt's __udivti3 and
+        Go emulates with two 64-bit divides; we carry our own in builtins.ll. ---
+    Benchmark("i128", "div", 1.00, 1.40, 1.10),
+
     --- Hash 256MB in one call: pure compression throughput. ---
     Benchmark("sha256", "bulk", 0.15, 0.15, 0.20),
     --- Hash 4M short messages: the per-digest cost of setup and padding. ---

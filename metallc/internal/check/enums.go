@@ -530,7 +530,7 @@ func (c *Checker) foldNum(e hir.Expr) (ConstNum, foldOutcome) { //nolint:funlen 
 // is taken modulo 2^bits and, for a signed type, the upper half of that
 // range is folded back into the negative one.
 func wrapInt(v *big.Int, k types.IntType) *big.Int {
-	mod := new(big.Int).Lsh(big.NewInt(1), uint(k.Bits)) //nolint:gosec // an integer type is 8..64 bits wide
+	mod := new(big.Int).Lsh(big.NewInt(1), uint(k.Bits)) //nolint:gosec // an integer type is 8..128 bits wide
 	wrapped := new(big.Int).Mod(v, mod)
 	if wrapped.Cmp(k.Max) > 0 {
 		wrapped.Sub(wrapped, mod)

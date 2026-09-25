@@ -117,19 +117,23 @@ func GenIR(p *mir.Program, opts IROpts) []byte { //nolint:funlen // linear emiss
 			}
 			g.writeLinef("%s = type { %s }", token, strings.Join(fields, ", "))
 		case types.UnionType:
-			// LLVM has no native union type; a union is { i64 tag, payload }.
+			// LLVM has no native union type; a union is { i64 tag, padding,
+			// payload }. The padding puts the payload at the union's
+			// alignment: 8 bytes when a variant needs 16 (a 128-bit
+			// integer), none otherwise, so the payload is always field 2.
 			// The payload is a word array rather than the largest variant's
 			// own type because a variant like {ptr, i64} has internal padding
 			// on wasm32 (ptr=4, pad=4, i64=8); SROA would then split a store
 			// of an 8-byte scalar variant into the 4-byte ptr sub-slot and
 			// truncate the value. Uniform words give SROA clean,
 			// padding-free slots. Rounding the byte count up to 8 costs
-			// nothing because the i64 tag already forces 8-byte struct
+			// nothing because the tag already forces at least 8-byte struct
 			// alignment.
 			wordIR, wordSize := g.buildUnionWordIR()
 			g.writeLinef(
-				"%s = type { i64, [%d x %s] }",
+				"%s = type { i64, [%d x i8], [%d x %s] }",
 				token,
+				g.measureIRTypeAlign(t)-8,
 				alignUp(g.measureUnionPayloadSize(k), 8)/wordSize,
 				wordIR,
 			)
@@ -147,6 +151,7 @@ func GenIR(p *mir.Program, opts IROpts) []byte { //nolint:funlen // linear emiss
 	for _, global := range p.Globals {
 		g.writeLinef("@%s = internal global %s zeroinitializer", buildFunSym(global.Name), g.buildTypeIR(global.Type))
 	}
+	g.genEnsureInit()
 	var funs strings.Builder
 	if p.ConstInit == nil {
 		g.writeLinef("define internal void @__const_init() {")
@@ -188,6 +193,27 @@ func GenIR(p *mir.Program, opts IROpts) []byte { //nolint:funlen // linear emiss
 	g.sb.WriteString("\n")
 	g.sb.WriteString(g.buildRuntimeIR(p))
 	return []byte(g.sb.String())
+}
+
+// genEnsureInit emits the once-only module setup: seeding the wasm bump
+// allocator (constant initializers may allocate) and running @__const_init.
+// main calls it, and so does every export, because a host can call an export
+// without main ever running.
+func (g *IRGen) genEnsureInit() {
+	g.writeLinef("@__init_done = internal global i1 false")
+	g.writeLinef("define internal void @__ensure_init() {")
+	g.writeLinef("    %%done = load i1, ptr @__init_done")
+	g.writeLinef("    br i1 %%done, label %%ret, label %%init")
+	g.writeLinef("init:")
+	g.writeLinef("    store i1 true, ptr @__init_done")
+	if g.opts.Target.IsWasm() {
+		g.writeLinef("    call {} @runtime$wasmalloc.init(ptr @__heap_base)")
+	}
+	g.writeLinef("    call void @__const_init()")
+	g.writeLinef("    br label %%ret")
+	g.writeLinef("ret:")
+	g.writeLinef("    ret void")
+	g.writeLinef("}")
 }
 
 // buildRuntimeIR is the hand-written IR appended to every module: the shared
@@ -472,9 +498,9 @@ func (g *IRGen) buildConstIR(e mir.Expr) string {
 		}
 		return "[ " + strings.Join(elems, ", ") + " ]"
 	case *mir.UnionMake:
-		// The union type is { i64 tag, payload }, so the payload value's
-		// bytes are re-read as words (little-endian, like every supported
-		// target).
+		// The union type is { i64 tag, padding, payload }, so the payload
+		// value's bytes are re-read as words (little-endian, like every
+		// supported target).
 		k := base.Cast[types.UnionType](e.Type().Kind)
 		wordIR, wordSize := g.buildUnionWordIR()
 		buf := make([]byte, alignUp(g.measureUnionPayloadSize(k), 8))
@@ -497,10 +523,12 @@ func (g *IRGen) buildConstIR(e mir.Expr) string {
 			}
 			words[i] = fmt.Sprintf("i64 %d", int64(binary.LittleEndian.Uint64(buf[at:]))) //nolint:gosec
 		}
+		pad := g.measureIRTypeAlign(e.Type()) - 8
 		if len(words) == 0 {
-			return fmt.Sprintf("{ i64 %d, [0 x %s] zeroinitializer }", e.Tag, wordIR)
+			return fmt.Sprintf("{ i64 %d, [%d x i8] zeroinitializer, [0 x %s] zeroinitializer }", e.Tag, pad, wordIR)
 		}
-		return fmt.Sprintf("{ i64 %d, [%d x %s] [ %s ] }", e.Tag, len(words), wordIR, strings.Join(words, ", "))
+		return fmt.Sprintf("{ i64 %d, [%d x i8] zeroinitializer, [%d x %s] [ %s ] }",
+			e.Tag, pad, len(words), wordIR, strings.Join(words, ", "))
 	default:
 		panic(base.Errorf("cannot render %T as a constant", e))
 	}
@@ -518,11 +546,12 @@ func (g *IRGen) encodeConstBytes(e mir.Expr, buf []byte, offset int64, ptrs map[
 		// And with 2^(8*size)-1 yields the two's-complement store bits for
 		// negative values too (big.Int bitwise ops act on infinite
 		// two's complement).
-		mask := new(big.Int).Lsh(big.NewInt(1), uint(8*size)) //nolint:gosec // size is 1..8
+		mask := new(big.Int).Lsh(big.NewInt(1), uint(8*size)) //nolint:gosec // size is 1..16
 		mask.Sub(mask, big.NewInt(1))
-		var word [8]byte
-		binary.LittleEndian.PutUint64(word[:], new(big.Int).And(e.Value, mask).Uint64())
-		copy(buf[offset:], word[:size])
+		bigEndian := new(big.Int).And(e.Value, mask).FillBytes(make([]byte, size))
+		for i, b := range bigEndian {
+			buf[offset+size-1-int64(i)] = b
+		}
 	case *mir.BoolConst:
 		if e.Value {
 			buf[offset] = 1
@@ -549,7 +578,7 @@ func (g *IRGen) encodeConstBytes(e mir.Expr, buf []byte, offset int64, ptrs map[
 	case *mir.UnionMake:
 		binary.LittleEndian.PutUint64(buf[offset:], uint64(e.Tag)) //nolint:gosec // tags are variant indexes >= 0
 		if e.Value != nil {
-			g.encodeConstBytes(e.Value, buf, offset+8, ptrs)
+			g.encodeConstBytes(e.Value, buf, offset+g.measureIRTypeAlign(e.Type()), ptrs)
 		}
 	default:
 		panic(base.Errorf("cannot encode %T into a constant union payload", e))
@@ -733,12 +762,10 @@ func (f *funGen) genFun() {
 		f.writeLinef("store %s %%p%d, ptr %s", f.g.buildTypeIR(p.Type), p.Index, f.locals[p])
 	}
 	if f.fun.Main {
-		if f.g.opts.Target.IsWasm() {
-			f.writeLinef("call {} @runtime$wasmalloc.init(ptr @__heap_base)")
-		} else {
+		if !f.g.opts.Target.IsWasm() {
 			f.writeLinef("call void @__os_args_init(i32 %%argc, ptr %%argv)")
 		}
-		f.writeLinef("call void @__const_init()")
+		f.writeLinef("call void @__ensure_init()")
 	}
 	result := f.genExpr(f.fun.Body)
 	if f.terminated {
@@ -972,7 +999,7 @@ func (f *funGen) genIndexPlace(p *mir.IndexPlace) string {
 }
 
 // genUnionMake fills a fresh union slot: the tag at field 0, the variant
-// value stored through the payload pointer at field 1 (opaque pointers make
+// value stored through the payload pointer at field 2 (opaque pointers make
 // the payload's [N x i64] type irrelevant to the store). The value is the
 // slot pointer, following the aggregates-as-pointers convention.
 func (f *funGen) genUnionMake(e *mir.UnionMake) string {
@@ -983,7 +1010,7 @@ func (f *funGen) genUnionMake(e *mir.UnionMake) string {
 	f.writeLinef("%s = getelementptr %s, ptr %s, i32 0, i32 0", tagPtr, ir, slot)
 	f.writeLinef("store i64 %d, ptr %s", e.Tag, tagPtr)
 	payloadPtr := f.allocReg()
-	f.writeLinef("%s = getelementptr %s, ptr %s, i32 0, i32 1", payloadPtr, ir, slot)
+	f.writeLinef("%s = getelementptr %s, ptr %s, i32 0, i32 2", payloadPtr, ir, slot)
 	f.store(value, payloadPtr, e.Value.Type())
 	return slot
 }
@@ -1385,7 +1412,7 @@ func (f *funGen) genMainResultCheck(value string) {
 	if errType != nil && f.countEnumFamilyRows(errType) > 0 {
 		et := base.Cast[types.EnumType](errType.Kind)
 		payloadPtr := f.allocReg()
-		f.writeLinef("%s = getelementptr %s, ptr %s, i32 0, i32 1", payloadPtr, unionIR, value)
+		f.writeLinef("%s = getelementptr %s, ptr %s, i32 0, i32 2", payloadPtr, unionIR, value)
 		discr := f.allocReg()
 		f.writeLinef("%s = load %s, ptr %s", discr, f.g.buildTypeIR(errType), payloadPtr)
 		rowPtr := f.genEnumRowPtr(discr, errType)
@@ -1513,7 +1540,7 @@ func (f *funGen) genSwitch(e *mir.Switch) string { //nolint:funlen // linear emi
 		tag = f.allocReg()
 		f.writeLinef("%s = load i64, ptr %s", tag, tagPtr)
 		payloadPtr = f.allocReg()
-		f.writeLinef("%s = getelementptr %s, ptr %s, i32 0, i32 1", payloadPtr, unionIR, subj)
+		f.writeLinef("%s = getelementptr %s, ptr %s, i32 0, i32 2", payloadPtr, unionIR, subj)
 	}
 
 	t := e.Type()
@@ -1723,7 +1750,7 @@ func (f *funGen) genEnumFromTag(e *mir.EnumFromTag) string {
 	f.writeLinef("%s = getelementptr %s, ptr %s, i32 0, i32 0", tagPtr, ir, slot)
 	f.writeLinef("store i64 %d, ptr %s", e.SomeTag, tagPtr)
 	payloadPtr := f.allocReg()
-	f.writeLinef("%s = getelementptr %s, ptr %s, i32 0, i32 1", payloadPtr, ir, slot)
+	f.writeLinef("%s = getelementptr %s, ptr %s, i32 0, i32 2", payloadPtr, ir, slot)
 	f.writeLinef("store %s %s, ptr %s", intIR, value, payloadPtr)
 	f.writeTerminatorf("br label %%%s.cont", stem)
 	f.writeLabel(stem + ".none")
@@ -2083,19 +2110,24 @@ func (f *funGen) genCallIndirect(e *mir.CallIndirect) string {
 // genClosureMake materializes a closure value: the {i64 size, env} context
 // buffer with the env struct filled field by field, then the fat pointer
 // {fn, ctx} with ctx pointing past the size prefix. The prefix holds the
-// whole buffer's size (8 + env bytes) so __fun_ptr_ctx_copy (builtins.ll)
-// can relocate a context it only has the ctx pointer to, which is exactly
-// what an arena-boxed closure (Arena set) does: the stack context is copied
-// into the arena and the fat pointer takes the boxed ctx instead.
+// size of the prefix plus the env (8 + env bytes) so __fun_ptr_ctx_copy
+// (builtins.ll) can relocate a context it only has the ctx pointer to,
+// which is exactly what an arena-boxed closure (Arena set) does: the stack
+// context is copied into the arena and the fat pointer takes the boxed ctx
+// instead.
+//
+// The prefix is written at ctx-8 rather than into the buffer's first field:
+// an env aligned wider than 8 (a 128-bit capture) starts at offset 16, and
+// ctx-8 is where the copy looks for it.
 func (f *funGen) genClosureMake(e *mir.ClosureMake) string {
 	envIR := f.g.buildTypeIR(e.Env.Type())
 	bufIR := fmt.Sprintf("{i64, %s}", envIR)
 	buf := f.allocSlot(f.newLabel("closure"), bufIR)
-	sizeField := f.allocReg()
-	f.writeLinef("%s = getelementptr %s, ptr %s, i32 0, i32 0", sizeField, bufIR, buf)
-	f.writeLinef("store i64 %d, ptr %s", 8+f.g.measureIRTypeSize(e.Env.Type()), sizeField)
 	ctx := f.allocReg()
 	f.writeLinef("%s = getelementptr %s, ptr %s, i32 0, i32 1", ctx, bufIR, buf)
+	sizeField := f.allocReg()
+	f.writeLinef("%s = getelementptr i8, ptr %s, i64 -8", sizeField, ctx)
+	f.writeLinef("store i64 %d, ptr %s", 8+f.g.measureIRTypeSize(e.Env.Type()), sizeField)
 	f.genStructMakeInto(e.Env, ctx)
 	if e.Arena != nil {
 		arena := f.genExpr(e.Arena)
@@ -2261,7 +2293,10 @@ func (g *IRGen) measureIRTypeSize(t *types.Type) int64 {
 		}
 		return alignUp(offset, maxAlign)
 	case types.UnionType:
-		return alignUp(8+g.measureUnionPayloadSize(k), 8)
+		// The tag plus its padding put the payload at the union's
+		// alignment (see the union type in GenIR).
+		align := g.measureIRTypeAlign(t)
+		return alignUp(align+g.measureUnionPayloadSize(k), align)
 	case types.EnumType:
 		return g.measureIRTypeSize(k.Backing)
 	case types.ArrayType:
@@ -2293,7 +2328,15 @@ func (g *IRGen) measureIRTypeAlign(t *types.Type) int64 {
 			}
 		}
 		return maxAlign
-	case types.UnionType, types.SliceType:
+	case types.UnionType:
+		var maxAlign int64 = 8
+		for _, v := range k.Variants {
+			if a := g.measureIRTypeAlign(v); a > maxAlign {
+				maxAlign = a
+			}
+		}
+		return maxAlign
+	case types.SliceType:
 		return 8
 	case types.EnumType:
 		return g.measureIRTypeAlign(k.Backing)

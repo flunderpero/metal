@@ -44,6 +44,22 @@ fun main() void {
     })
     _ = fmt_suite.run()
 
+    let to_float_suite = test.Suite.new("Int.to_float", @local)
+    to_float_suite.test("Int.to_float", fun() !void {
+        try test.eq(Float(0.0), 0.to_float())
+        try test.eq(Float(1.5e0), 15.to_float() / 10.to_float())
+        try test.eq(Float(-42.0), Int(-42).to_float())
+        -- 2^53 is the largest integer a Float represents exactly.
+        try test.eq(Float(9007199254740992.0), 9007199254740992.to_float())
+    })
+    to_float_suite.test("Int.to_f32", fun() !void {
+        try test.eq(F32(0.0), 0.to_f32())
+        try test.eq(F32(-42.0), Int(-42).to_f32())
+        -- 2^24 is the largest integer an F32 represents exactly.
+        try test.eq(F32(16777216.0), 16777216.to_f32())
+    })
+    _ = to_float_suite.run()
+
     let fmt_into_suite = test.Suite.new("fmt_into", @local)
     fmt_into_suite.test("Float.fmt_into", fun() !void {
         let @local = Arena()

@@ -537,6 +537,9 @@ define internal i32 @"Rune.to_u32"(i32 %v) alwaysinline {
 ; __fun_ptr_ctx_copy copies a closure's capture context to the arena.
 ; The context is prefixed by an i64 size (see genClosureMake).
 ; Returns null if data_ptr is null (non-capturing function).
+; The prefix sits right before the context, and every arena block is 16-byte
+; aligned, so 8 bytes of padding lead the copy: that puts the context itself
+; on a 16-byte boundary, which a 128-bit capture needs.
 define internal ptr @__fun_ptr_ctx_copy(ptr %arena, ptr %data_ptr) alwaysinline {
     %is_null = icmp eq ptr %data_ptr, null
     br i1 %is_null, label %ret_null, label %do_copy
@@ -545,8 +548,543 @@ ret_null:
 do_copy:
     %base = getelementptr i8, ptr %data_ptr, i64 -8
     %size = load i64, ptr %base
-    %new_base = call ptr @runtime$arena.arena_alloc(ptr %arena, i64 %size)
+    %total = add i64 %size, 8
+    %block = call ptr @runtime$arena.arena_alloc(ptr %arena, i64 %total)
+    %new_base = getelementptr i8, ptr %block, i64 8
     call void @llvm.memcpy.p0.p0.i64(ptr %new_base, ptr %base, i64 %size, i1 false)
     %new_ctx = getelementptr i8, ptr %new_base, i64 8
     ret ptr %new_ctx
+}
+
+; >>> 128-bit widening conversions (lossless).
+
+define internal i128 @"U8.to_u128"(i8 %v) alwaysinline {
+    %r = zext i8 %v to i128
+    ret i128 %r
+}
+define internal i128 @"U8.to_i128"(i8 %v) alwaysinline {
+    %r = zext i8 %v to i128
+    ret i128 %r
+}
+define internal i128 @"U16.to_u128"(i16 %v) alwaysinline {
+    %r = zext i16 %v to i128
+    ret i128 %r
+}
+define internal i128 @"U16.to_i128"(i16 %v) alwaysinline {
+    %r = zext i16 %v to i128
+    ret i128 %r
+}
+define internal i128 @"U32.to_u128"(i32 %v) alwaysinline {
+    %r = zext i32 %v to i128
+    ret i128 %r
+}
+define internal i128 @"U32.to_i128"(i32 %v) alwaysinline {
+    %r = zext i32 %v to i128
+    ret i128 %r
+}
+define internal i128 @"U64.to_u128"(i64 %v) alwaysinline {
+    %r = zext i64 %v to i128
+    ret i128 %r
+}
+define internal i128 @"U64.to_i128"(i64 %v) alwaysinline {
+    %r = zext i64 %v to i128
+    ret i128 %r
+}
+define internal i128 @"I8.to_i128"(i8 %v) alwaysinline {
+    %r = sext i8 %v to i128
+    ret i128 %r
+}
+define internal i128 @"I16.to_i128"(i16 %v) alwaysinline {
+    %r = sext i16 %v to i128
+    ret i128 %r
+}
+define internal i128 @"I32.to_i128"(i32 %v) alwaysinline {
+    %r = sext i32 %v to i128
+    ret i128 %r
+}
+define internal i128 @"Int.to_i128"(i64 %v) alwaysinline {
+    %r = sext i64 %v to i128
+    ret i128 %r
+}
+
+; >>> 128-bit narrowing wrapping conversions (trunc).
+
+define internal i8 @"U128.to_u8_wrapping"(i128 %v) alwaysinline {
+    %r = trunc i128 %v to i8
+    ret i8 %r
+}
+define internal i8 @"I128.to_u8_wrapping"(i128 %v) alwaysinline {
+    %r = trunc i128 %v to i8
+    ret i8 %r
+}
+define internal i16 @"U128.to_u16_wrapping"(i128 %v) alwaysinline {
+    %r = trunc i128 %v to i16
+    ret i16 %r
+}
+define internal i16 @"I128.to_u16_wrapping"(i128 %v) alwaysinline {
+    %r = trunc i128 %v to i16
+    ret i16 %r
+}
+define internal i32 @"U128.to_u32_wrapping"(i128 %v) alwaysinline {
+    %r = trunc i128 %v to i32
+    ret i32 %r
+}
+define internal i32 @"I128.to_u32_wrapping"(i128 %v) alwaysinline {
+    %r = trunc i128 %v to i32
+    ret i32 %r
+}
+define internal i64 @"U128.to_u64_wrapping"(i128 %v) alwaysinline {
+    %r = trunc i128 %v to i64
+    ret i64 %r
+}
+define internal i64 @"I128.to_u64_wrapping"(i128 %v) alwaysinline {
+    %r = trunc i128 %v to i64
+    ret i64 %r
+}
+define internal i64 @"U128.to_int_wrapping"(i128 %v) alwaysinline {
+    %r = trunc i128 %v to i64
+    ret i64 %r
+}
+define internal i64 @"I128.to_int_wrapping"(i128 %v) alwaysinline {
+    %r = trunc i128 %v to i64
+    ret i64 %r
+}
+define internal i8 @"U128.to_i8_wrapping"(i128 %v) alwaysinline {
+    %r = trunc i128 %v to i8
+    ret i8 %r
+}
+define internal i8 @"I128.to_i8_wrapping"(i128 %v) alwaysinline {
+    %r = trunc i128 %v to i8
+    ret i8 %r
+}
+define internal i16 @"U128.to_i16_wrapping"(i128 %v) alwaysinline {
+    %r = trunc i128 %v to i16
+    ret i16 %r
+}
+define internal i16 @"I128.to_i16_wrapping"(i128 %v) alwaysinline {
+    %r = trunc i128 %v to i16
+    ret i16 %r
+}
+define internal i32 @"U128.to_i32_wrapping"(i128 %v) alwaysinline {
+    %r = trunc i128 %v to i32
+    ret i32 %r
+}
+define internal i32 @"I128.to_i32_wrapping"(i128 %v) alwaysinline {
+    %r = trunc i128 %v to i32
+    ret i32 %r
+}
+
+; >>> 128-bit same-width reinterpretation.
+
+define internal i128 @"U128.to_i128_wrapping"(i128 %v) alwaysinline {
+    ret i128 %v
+}
+define internal i128 @"I128.to_u128_wrapping"(i128 %v) alwaysinline {
+    ret i128 %v
+}
+
+; >>> Signed 64-bit into unsigned 128-bit (wrapping, sign-extends the pattern).
+
+define internal i128 @"Int.to_u128_wrapping"(i64 %v) alwaysinline {
+    %r = sext i64 %v to i128
+    ret i128 %r
+}
+define internal i128 @"I8.to_u128_wrapping"(i8 %v) alwaysinline {
+    %r = sext i8 %v to i128
+    ret i128 %r
+}
+define internal i128 @"I16.to_u128_wrapping"(i16 %v) alwaysinline {
+    %r = sext i16 %v to i128
+    ret i128 %r
+}
+define internal i128 @"I32.to_u128_wrapping"(i32 %v) alwaysinline {
+    %r = sext i32 %v to i128
+    ret i128 %r
+}
+
+; >>> 128-bit division and remainder.
+
+; A 64-bit divisor uses hardware 64-bit divides, via Knuth D over 32-bit limbs
+; when the dividend needs both words. A 128-bit divisor falls back to
+; shift-subtract over the significant bits, ~3x slower than Rust's.
+define internal i128 @__metall_udivmod(i128 %0, i128 %1, ptr writeonly %2) {
+  %4 = lshr i128 %0, 64
+  %5 = trunc nuw i128 %4 to i64
+  %6 = trunc i128 %0 to i64
+  %7 = lshr i128 %1, 64
+  %8 = trunc nuw i128 %7 to i64
+  %9 = trunc i128 %1 to i64
+  %10 = icmp eq i64 %8, 0
+  br i1 %10, label %11, label %94
+
+11:                                               ; preds = %3
+  %12 = icmp eq i64 %9, 0
+  br i1 %12, label %13, label %16
+
+13:                                               ; preds = %11
+  %14 = icmp eq ptr %2, null
+  br i1 %14, label %122, label %15
+
+15:                                               ; preds = %13
+  store i128 0, ptr %2, align 16
+  br label %122
+
+16:                                               ; preds = %11
+  %17 = icmp eq i64 %5, 0
+  br i1 %17, label %18, label %27
+
+18:                                               ; preds = %16
+  %19 = icmp eq ptr %2, null
+  %20 = udiv i64 %6, %9
+  br i1 %19, label %25, label %21
+
+21:                                               ; preds = %18
+  %22 = mul i64 %20, %9
+  %23 = sub i64 %6, %22
+  %24 = zext i64 %23 to i128
+  store i128 %24, ptr %2, align 16
+  br label %25
+
+25:                                               ; preds = %21, %18
+  %26 = zext i64 %20 to i128
+  br label %122
+
+27:                                               ; preds = %16
+  %28 = udiv i64 %5, %9
+  %29 = mul i64 %28, %9
+  %30 = sub i64 %5, %29
+  %31 = tail call range(i64 0, 64) i64 @llvm.ctlz.i64(i64 %9, i1 true)
+  %32 = shl i64 %9, %31
+  %33 = icmp eq i64 %31, 0
+  %34 = tail call i64 @llvm.fshl.i64(i64 %30, i64 %6, i64 %31)
+  %35 = select i1 %33, i64 %30, i64 %34
+  %36 = shl i64 %6, %31
+  %37 = lshr i64 %32, 32
+  %38 = and i64 %32, 4294967295
+  %39 = freeze i64 %35
+  %40 = freeze i64 %37
+  %41 = udiv i64 %39, %40
+  %42 = mul i64 %41, %40
+  %43 = sub i64 %39, %42
+  br label %44
+
+44:                                               ; preds = %52, %27
+  %45 = phi i64 [ %43, %27 ], [ %54, %52 ]
+  %46 = phi i64 [ %41, %27 ], [ %53, %52 ]
+  %47 = icmp ugt i64 %46, 4294967295
+  br i1 %47, label %52, label %48
+
+48:                                               ; preds = %44
+  %49 = mul nuw i64 %46, %38
+  %50 = tail call i64 @llvm.fshl.i64(i64 %45, i64 %36, i64 32)
+  %51 = icmp ugt i64 %49, %50
+  br i1 %51, label %52, label %56
+
+52:                                               ; preds = %48, %44
+  %53 = add i64 %46, -1
+  %54 = add nuw nsw i64 %45, %37
+  %55 = icmp ugt i64 %54, 4294967295
+  br i1 %55, label %56, label %44
+
+56:                                               ; preds = %52, %48
+  %57 = phi i64 [ %53, %52 ], [ %46, %48 ]
+  %58 = tail call i64 @llvm.fshl.i64(i64 %35, i64 %36, i64 32)
+  %59 = mul i64 %57, %32
+  %60 = sub i64 %58, %59
+  %61 = freeze i64 %60
+  %62 = freeze i64 %37
+  %63 = udiv i64 %61, %62
+  %64 = mul i64 %63, %62
+  %65 = sub i64 %61, %64
+  %66 = and i64 %36, 4294967295
+  br label %67
+
+67:                                               ; preds = %76, %56
+  %68 = phi i64 [ %65, %56 ], [ %78, %76 ]
+  %69 = phi i64 [ %63, %56 ], [ %77, %76 ]
+  %70 = icmp ugt i64 %69, 4294967295
+  br i1 %70, label %76, label %71
+
+71:                                               ; preds = %67
+  %72 = mul nuw i64 %69, %38
+  %73 = shl nuw i64 %68, 32
+  %74 = or disjoint i64 %73, %66
+  %75 = icmp ugt i64 %72, %74
+  br i1 %75, label %76, label %80
+
+76:                                               ; preds = %71, %67
+  %77 = add i64 %69, -1
+  %78 = add nuw nsw i64 %68, %37
+  %79 = icmp ugt i64 %78, 4294967295
+  br i1 %79, label %80, label %67
+
+80:                                               ; preds = %71, %76
+  %81 = phi i64 [ %77, %76 ], [ %69, %71 ]
+  %82 = shl i64 %57, 32
+  %83 = add i64 %81, %82
+  %84 = icmp eq ptr %2, null
+  br i1 %84, label %89, label %85
+
+85:                                               ; preds = %80
+  %86 = mul i64 %83, %9
+  %87 = sub i64 %6, %86
+  %88 = zext i64 %87 to i128
+  store i128 %88, ptr %2, align 16
+  br label %89
+
+89:                                               ; preds = %85, %80
+  %90 = zext i64 %28 to i128
+  %91 = shl nuw i128 %90, 64
+  %92 = zext i64 %83 to i128
+  %93 = or disjoint i128 %91, %92
+  br label %122
+
+94:                                               ; preds = %3
+  %95 = icmp ugt i64 %8, %5
+  br i1 %95, label %96, label %99
+
+96:                                               ; preds = %94
+  %97 = icmp eq ptr %2, null
+  br i1 %97, label %122, label %98
+
+98:                                               ; preds = %96
+  store i128 %0, ptr %2, align 16
+  br label %122
+
+99:                                               ; preds = %94
+  %100 = tail call range(i64 0, 64) i64 @llvm.ctlz.i64(i64 %8, i1 true)
+  %101 = tail call range(i64 0, 64) i64 @llvm.ctlz.i64(i64 %5, i1 false)
+  %102 = sub nsw i64 %100, %101
+  %103 = zext nneg i64 %102 to i128
+  %104 = shl i128 %1, %103
+  br label %107
+
+105:                                              ; preds = %107
+  %106 = icmp eq ptr %2, null
+  br i1 %106, label %122, label %121
+
+107:                                              ; preds = %99, %107
+  %108 = phi i64 [ 0, %99 ], [ %119, %107 ]
+  %109 = phi i128 [ %0, %99 ], [ %117, %107 ]
+  %110 = phi i128 [ 0, %99 ], [ %115, %107 ]
+  %111 = phi i128 [ %104, %99 ], [ %118, %107 ]
+  %112 = shl i128 %110, 1
+  %113 = icmp uge i128 %109, %111
+  %114 = zext i1 %113 to i128
+  %115 = or disjoint i128 %112, %114
+  %116 = select i1 %113, i128 %111, i128 0
+  %117 = sub i128 %109, %116
+  %118 = lshr i128 %111, 1
+  %119 = add nuw i64 %108, 1
+  %120 = icmp ult i64 %108, %102
+  br i1 %120, label %107, label %105
+
+121:                                              ; preds = %105
+  store i128 %117, ptr %2, align 16
+  br label %122
+
+122:                                              ; preds = %105, %121, %96, %98, %13, %15, %89, %25
+  %123 = phi i128 [ %26, %25 ], [ %93, %89 ], [ 0, %15 ], [ 0, %13 ], [ 0, %98 ], [ 0, %96 ], [ %115, %121 ], [ %115, %105 ]
+  ret i128 %123
+}
+
+; Make sure LLVM does not see these functions as unused and strips them.
+@llvm.compiler.used = appending global [8 x ptr] [
+    ptr @__udivti3, ptr @__umodti3, ptr @__divti3, ptr @__modti3, ptr @__muloti4,
+    ptr @__ashlti3, ptr @__lshrti3, ptr @__ashrti3
+], section "llvm.metadata"
+
+; LLVM has no 128-bit divide instruction. It rewrites `/` and `%` on i128 into
+; calls to these four names and expects the runtime to define them. compiler-rt
+; and libgcc do; we depend on neither, so they are defined here.
+;
+; They are internal so a program that links C code cannot collide with them,
+; and listed in `compiler.used` above so the optimizer keeps them anyway: LLVM
+; adds the calls at the very end, so until then these four look unused. Drop
+; that list and optimized wasm builds fail with an unresolved __udivti3.
+define internal i128 @__udivti3(i128 %0, i128 %1) {
+  %3 = tail call i128 @__metall_udivmod(i128 %0, i128 %1, ptr null)
+  ret i128 %3
+}
+define internal i128 @__umodti3(i128 %0, i128 %1) {
+  %3 = alloca i128, align 16
+  %4 = call i128 @__metall_udivmod(i128 %0, i128 %1, ptr %3)
+  %5 = load i128, ptr %3, align 16
+  ret i128 %5
+}
+define internal i128 @__divti3(i128 %0, i128 %1) {
+  %3 = xor i128 %1, %0
+  %4 = tail call i128 @llvm.abs.i128(i128 %0, i1 false)
+  %5 = tail call i128 @llvm.abs.i128(i128 %1, i1 false)
+  %6 = tail call i128 @__metall_udivmod(i128 %4, i128 %5, ptr null)
+  %7 = sub nsw i128 0, %6
+  %8 = icmp slt i128 %3, 0
+  %9 = select i1 %8, i128 %7, i128 %6
+  ret i128 %9
+}
+define internal i128 @__modti3(i128 %0, i128 %1) {
+  %3 = alloca i128, align 16
+  %4 = icmp slt i128 %0, 0
+  %5 = tail call i128 @llvm.abs.i128(i128 %0, i1 false)
+  %6 = tail call i128 @llvm.abs.i128(i128 %1, i1 false)
+  %7 = call i128 @__metall_udivmod(i128 %5, i128 %6, ptr %3)
+  %8 = load i128, ptr %3, align 16
+  %9 = sub nsw i128 0, %8
+  %10 = select i1 %4, i128 %9, i128 %8
+  ret i128 %10
+}
+
+; A signed 128-bit multiply that reports overflow. Targets without a native
+; expansion of llvm.smul.with.overflow.i128 (wasm) call it by this name, the
+; same way they call the divide helpers above, and it is kept alive the same
+; way. It multiplies the magnitudes through the unsigned intrinsic, which
+; every target expands inline, and then checks the result against the signed
+; range for the product's sign: down to -2^127, up to 2^127 - 1. The returned
+; value is the wrapped product either way.
+define internal i128 @__muloti4(i128 %a, i128 %b, ptr %overflow) {
+    %a_neg = icmp slt i128 %a, 0
+    %a_flip = sub i128 0, %a
+    %ua = select i1 %a_neg, i128 %a_flip, i128 %a
+    %b_neg = icmp slt i128 %b, 0
+    %b_flip = sub i128 0, %b
+    %ub = select i1 %b_neg, i128 %b_flip, i128 %b
+    %pair = call {i128, i1} @llvm.umul.with.overflow.i128(i128 %ua, i128 %ub)
+    %p = extractvalue {i128, i1} %pair, 0
+    %wide = extractvalue {i128, i1} %pair, 1
+    %neg = xor i1 %a_neg, %b_neg
+    %limit = select i1 %neg, i128 -170141183460469231731687303715884105728, i128 170141183460469231731687303715884105727
+    %too_big = icmp ugt i128 %p, %limit
+    %ovf = or i1 %wide, %too_big
+    %flag = zext i1 %ovf to i32
+    store i32 %flag, ptr %overflow
+    %p_flip = sub i128 0, %p
+    %r = select i1 %neg, i128 %p_flip, i128 %p
+    ret i128 %r
+}
+
+; >>> 128-bit variable shifts, for targets that cannot do them natively (wasm).
+; They are internal and kept alive for the same reasons as the divide helpers.
+
+define internal i128 @__ashlti3(i128 %0, i32 %1) {
+  %3 = trunc i128 %0 to i64
+  %4 = lshr i128 %0, 64
+  %5 = trunc nuw i128 %4 to i64
+  %6 = and i32 %1, 127
+  %7 = icmp eq i32 %6, 0
+  br i1 %7, label %29, label %8
+
+8:                                                ; preds = %2
+  %9 = icmp ugt i32 %6, 63
+  br i1 %9, label %10, label %14
+
+10:                                               ; preds = %8
+  %11 = add nsw i32 %6, -64
+  %12 = zext nneg i32 %11 to i64
+  %13 = shl i64 %3, %12
+  br label %22
+
+14:                                               ; preds = %8
+  %15 = zext nneg i32 %6 to i64
+  %16 = shl i64 %5, %15
+  %17 = sub nuw nsw i32 64, %6
+  %18 = zext nneg i32 %17 to i64
+  %19 = lshr i64 %3, %18
+  %20 = or i64 %19, %16
+  %21 = shl i64 %3, %15
+  br label %22
+
+22:                                               ; preds = %14, %10
+  %23 = phi i64 [ 0, %10 ], [ %21, %14 ]
+  %24 = phi i64 [ %13, %10 ], [ %20, %14 ]
+  %25 = zext i64 %24 to i128
+  %26 = shl nuw i128 %25, 64
+  %27 = zext i64 %23 to i128
+  %28 = or disjoint i128 %26, %27
+  br label %29
+
+29:                                               ; preds = %2, %22
+  %30 = phi i128 [ %28, %22 ], [ %0, %2 ]
+  ret i128 %30
+}
+define internal i128 @__lshrti3(i128 %0, i32 %1) {
+  %3 = trunc i128 %0 to i64
+  %4 = lshr i128 %0, 64
+  %5 = trunc nuw i128 %4 to i64
+  %6 = and i32 %1, 127
+  %7 = icmp eq i32 %6, 0
+  br i1 %7, label %29, label %8
+
+8:                                                ; preds = %2
+  %9 = icmp ugt i32 %6, 63
+  br i1 %9, label %10, label %14
+
+10:                                               ; preds = %8
+  %11 = add nsw i32 %6, -64
+  %12 = zext nneg i32 %11 to i64
+  %13 = lshr i64 %5, %12
+  br label %22
+
+14:                                               ; preds = %8
+  %15 = zext nneg i32 %6 to i64
+  %16 = lshr i64 %3, %15
+  %17 = sub nuw nsw i32 64, %6
+  %18 = zext nneg i32 %17 to i64
+  %19 = shl i64 %5, %18
+  %20 = or i64 %19, %16
+  %21 = lshr i64 %5, %15
+  br label %22
+
+22:                                               ; preds = %14, %10
+  %23 = phi i64 [ %13, %10 ], [ %20, %14 ]
+  %24 = phi i64 [ 0, %10 ], [ %21, %14 ]
+  %25 = zext nneg i64 %24 to i128
+  %26 = shl nuw nsw i128 %25, 64
+  %27 = zext i64 %23 to i128
+  %28 = or disjoint i128 %26, %27
+  br label %29
+
+29:                                               ; preds = %2, %22
+  %30 = phi i128 [ %28, %22 ], [ %0, %2 ]
+  ret i128 %30
+}
+define internal i128 @__ashrti3(i128 %0, i32 %1) {
+  %3 = trunc i128 %0 to i64
+  %4 = lshr i128 %0, 64
+  %5 = trunc nuw i128 %4 to i64
+  %6 = and i32 %1, 127
+  %7 = icmp eq i32 %6, 0
+  br i1 %7, label %29, label %8
+
+8:                                                ; preds = %2
+  %9 = icmp ugt i32 %6, 63
+  br i1 %9, label %10, label %14
+
+10:                                               ; preds = %8
+  %11 = add nsw i32 %6, -64
+  %12 = zext nneg i32 %11 to i64
+  %13 = ashr i64 %5, %12
+  br label %21
+
+14:                                               ; preds = %8
+  %15 = zext nneg i32 %6 to i64
+  %16 = lshr i64 %3, %15
+  %17 = sub nuw nsw i32 64, %6
+  %18 = zext nneg i32 %17 to i64
+  %19 = shl i64 %5, %18
+  %20 = or i64 %19, %16
+  br label %21
+
+21:                                               ; preds = %14, %10
+  %22 = phi i64 [ %15, %14 ], [ 63, %10 ]
+  %23 = phi i64 [ %20, %14 ], [ %13, %10 ]
+  %24 = ashr i64 %5, %22
+  %25 = zext i64 %24 to i128
+  %26 = shl nuw i128 %25, 64
+  %27 = zext i64 %23 to i128
+  %28 = or disjoint i128 %26, %27
+  br label %29
+
+29:                                               ; preds = %2, %21
+  %30 = phi i128 [ %28, %21 ], [ %0, %2 ]
+  ret i128 %30
 }

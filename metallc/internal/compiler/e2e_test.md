@@ -4293,6 +4293,245 @@ fun main() void {
 30
 ```
 
+## 128-bit Integers
+
+**arithmetic, shifts and comparison**
+
+Each operation is its own function, so it runs when the program does instead of
+being computed while compiling.
+
+```metall
+fun udiv(a U128, b U128) U128 { a / b }
+fun urem(a U128, b U128) U128 { a % b }
+fun umul(a U128, b U128) U128 { a * b }
+fun sdiv(a I128, b I128) I128 { a / b }
+fun srem(a I128, b I128) I128 { a % b }
+fun smul(a I128, b I128) I128 { a * b }
+fun ushl(a U128, n U128) U128 { a << n }
+fun ushr(a U128, n U128) U128 { a >> n }
+fun sshr(a I128, n I128) I128 { a >> n }
+
+fun main() void {
+    let a = U128(1) << U128(64)
+    DebugIntern.print_uint(udiv(a, U128(3)).to_u64_wrapping())
+    DebugIntern.print_uint(urem(a, U128(3)).to_u64_wrapping())
+    DebugIntern.print_uint((umul(a, U128(3)) >> U128(64)).to_u64_wrapping())
+    DebugIntern.print_uint((a - U128(1)).to_u64_wrapping())
+
+    let wide = (U128(1) << U128(70)) | U128(1)
+    DebugIntern.print_uint(udiv(U128.max_value, wide).to_u64_wrapping())
+    DebugIntern.print_uint(urem(U128.max_value, wide).to_u64_wrapping())
+    DebugIntern.print_uint((urem(U128.max_value, wide) >> U128(64)).to_u64_wrapping())
+
+    -- Signed division truncates toward zero and keeps the sign on both results.
+    let neg = I128(0) -% I128(1000)
+    DebugIntern.print_int(sdiv(neg, I128(3)).to_int_wrapping())
+    DebugIntern.print_int(srem(neg, I128(3)).to_int_wrapping())
+    DebugIntern.print_int(smul(neg, I128(3)).to_int_wrapping())
+
+    -- Only min_value / -1 overflows, so 0 / -1 must stay ordinary division.
+    DebugIntern.print_int(sdiv(I128(0), I128(0) -% I128(1)).to_int_wrapping())
+
+    DebugIntern.print_uint(ushr(ushl(U128(1), U128(64)), U128(64)).to_u64_wrapping())
+    -- Shifting right must replicate the sign bit, not fill with zeros.
+    let neg256 = I128(0) -% I128(256)
+    DebugIntern.print_int(sshr(neg256, I128(64)).to_int_wrapping())
+    DebugIntern.print_int(sshr(neg256, I128(4)).to_int_wrapping())
+
+    DebugIntern.print_bool(neg < I128(0))
+    DebugIntern.print_bool(U128.max_value > U128(0))
+}
+```
+
+```output
+6148914691236517205
+1
+3
+18446744073709551615
+288230376151711743
+18158513697557839872
+63
+-333
+-1
+-3000
+0
+1
+-1
+-16
+true
+true
+```
+
+**128-bit values in aggregates**
+
+A 128-bit value needs 16-byte alignment, so every container holding one has to
+size and align its slot accordingly: a union payload, a struct field, and the
+element stride of a slice. The guard allocation catches a stride that is too
+small by being overwritten.
+
+```metall
+struct Pair {
+    lo U128
+    hi I128
+}
+
+union Inner = U128 | Bool
+union Outer = Inner | Str
+
+enum Limit(value U128) U8 = low(U128(5)) | high(U128(1) << U128(127))
+enum Tagged(value Outer) U8 = wide(Inner(U128(1) << U128(70))) | text("text")
+
+fun roundtrip(p Pair) Pair { Pair(p.lo + U128(1), p.hi -% I128(1)) }
+
+fun wrap(v U128) ?U128 { v }
+
+fun adder(@a Arena, v I128) fun() I128 {
+    @a.closure(fun[v]() I128 { v +% I128(1) })
+}
+
+fun main() void {
+    match wrap(U128(1) << U128(100)) {
+    case None: DebugIntern.print_str("none")
+    else v: DebugIntern.print_uint((v >> U128(64)).to_u64_wrapping())
+    }
+
+    let p = roundtrip(Pair(U128.max_value -% U128(1), I128.min_value +% I128(1)))
+    DebugIntern.print_uint(p.lo.to_u64_wrapping())
+    DebugIntern.print_bool(p.hi == I128.min_value)
+
+    let @local = Arena()
+    mut s = @local.slice<?U128>(4, None())
+    mut guard = @local.slice<U8>(16, 7)
+    for i in 0..4 {
+        s[i] = U128(1) << U128(100)
+    }
+    mut ok = true
+    for i in 0..16 {
+        if guard[i] != 7 { ok = false }
+    }
+    DebugIntern.print_bool(ok)
+
+    let add = adder(@local, I128(1) << I128(100))
+    DebugIntern.print_int((add() >> I128(64)).to_int_wrapping())
+    DebugIntern.print_int(add().to_int_wrapping())
+
+    DebugIntern.print_uint(Limit.low.value.to_u64_wrapping())
+    DebugIntern.print_uint((Limit.high.value >> U128(64)).to_u64_wrapping())
+    match Tagged.wide.value {
+    case Inner i:
+        match i {
+        case U128 x: DebugIntern.print_uint((x >> U128(64)).to_u64_wrapping())
+        case Bool: DebugIntern.print_str("bool")
+        }
+    case Str t: DebugIntern.print_str(t)
+    }
+    match Tagged.text.value {
+    case Inner: DebugIntern.print_str("inner")
+    case Str t: DebugIntern.print_str(t)
+    }
+}
+```
+
+```output
+68719476736
+18446744073709551615
+true
+true
+68719476736
+1
+5
+9223372036854775808
+64
+text
+```
+
+**add overflow panics**
+
+```metall !fast
+fun main() void {
+    _ = U128.max_value + U128(1)
+}
+```
+
+```panic
+test.met:2:9: integer overflow
+```
+
+**signed multiply overflow panics**
+
+```metall !fast
+fun mul(a I128, b I128) I128 {
+    a * b
+}
+
+fun main() void {
+    let big = I128(1) << I128(100)
+    _ = mul(big, big)
+}
+```
+
+```panic
+test.met:2:5: integer overflow
+```
+
+**negating min_value panics**
+
+```metall !fast
+fun negate(a I128) I128 {
+    -a
+}
+
+fun main() void {
+    _ = negate(I128.min_value)
+}
+```
+
+```panic
+test.met:2:5: integer overflow
+```
+
+**shifting by 128 panics**
+
+```metall !fast
+fun shl(a U128, n U128) U128 {
+    a << n
+}
+
+fun main() void {
+    _ = shl(U128(1), U128(128))
+}
+```
+
+```panic
+test.met:2:5: shift count out of range
+```
+
+**min_value divided by -1 panics**
+
+```metall !fast
+fun main() void {
+    mut neg_one = I128(0) -% I128(1)
+    _ = I128.min_value / neg_one
+}
+```
+
+```panic
+test.met:3:9: integer overflow
+```
+
+**divide by zero panics**
+
+```metall
+fun main() void {
+    let z = U128(0)
+    _ = U128(1) / z
+}
+```
+
+```panic
+test.met:3:9: division by zero
+```
+
 ## Array Construction
 
 **fill, zero, uninit, struct fill, and multidim**

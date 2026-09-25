@@ -34,6 +34,7 @@ func (g *IRGen) genExport(exp *mir.Export) {
 		ret = "void"
 	}
 	g.writeLinef("define%s %s @%s(%s) {", buildCABIExtAttr(exp.Fun.Return), ret, exp.Name, strings.Join(params, ", "))
+	g.writeLinef("    call void @__ensure_init()")
 	callee := buildFunSym(exp.Fun.Name)
 	if ret == "void" {
 		g.writeLinef("    call void @%s(%s) alwaysinline", callee, strings.Join(args, ", "))
@@ -137,6 +138,15 @@ func buildCTypeName(t *types.Type) string {
 		}
 		return "double"
 	case types.IntType:
+		// C has no int128_t. Both compilers that matter spell it this way,
+		// and it exists only on 64-bit targets, which is where a C caller
+		// would be.
+		if k.Bits == 128 {
+			if k.Signed {
+				return "__int128"
+			}
+			return "unsigned __int128"
+		}
 		// Rune is a Unicode scalar, which C has no type for; it crosses as
 		// the 32-bit unsigned integer it is stored in.
 		if !k.Signed || k.Name == "Rune" {

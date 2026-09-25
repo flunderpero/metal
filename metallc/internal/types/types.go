@@ -346,6 +346,14 @@ var intTypes = []IntType{
 	{"U16", false, 16, big.NewInt(0), big.NewInt(65535)},
 	{"U32", false, 32, big.NewInt(0), big.NewInt(4294967295)},
 	{"U64", false, 64, big.NewInt(0), new(big.Int).SetUint64(18446744073709551615)},
+	{
+		"I128",
+		true,
+		128,
+		new(big.Int).Neg(new(big.Int).Lsh(big.NewInt(1), 127)),
+		new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 127), big.NewInt(1)),
+	},
+	{"U128", false, 128, big.NewInt(0), new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 128), big.NewInt(1))},
 	{"Rune", false, 32, big.NewInt(0), big.NewInt(4294967295)},
 }
 

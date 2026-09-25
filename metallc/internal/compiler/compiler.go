@@ -947,6 +947,7 @@ func linkWasm(opts CompileOpts, objectPath, output string, exportNames []string)
 		"--no-entry",
 		"--export=main",
 		"--export=memory",
+		"--export=" + gen.Ret128ExportName,
 		"--allow-undefined",
 		"-z", fmt.Sprintf("stack-size=%d", wasmShadowStackSize),
 	}

@@ -20,7 +20,7 @@ type Registry struct {
 	Error *Type
 	Bool  *Type
 
-	builtins map[string]*Type // I8..U64, Int, Rune, Float, F32, Bool
+	builtins map[string]*Type // I8..U128, Int, Rune, Float, F32, Bool
 	errors   map[string]*Type // one per written form that could not be read
 	refs     map[refKey]*Type
 	slices   map[refKey]*Type

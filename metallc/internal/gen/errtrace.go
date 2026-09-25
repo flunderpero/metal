@@ -101,7 +101,7 @@ func (f *funGen) recordErrTraceReturn(value string, span base.Span, origin bool)
 		f.writeTerminatorf("br i1 %s, label %%%s, label %%%s", match, next, cont)
 		f.writeLabel(next)
 		payload := f.allocReg()
-		f.writeLinef("%s = getelementptr %s, ptr %s, i32 0, i32 1", payload, level.unionIR, ptr)
+		f.writeLinef("%s = getelementptr %s, ptr %s, i32 0, i32 2", payload, level.unionIR, ptr)
 		ptr = payload
 	}
 	f.writeLabel(cont)
