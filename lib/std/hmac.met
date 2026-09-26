@@ -1,0 +1,80 @@
+use std.sha
+use std.digest.Digest
+
+shape Hash256 {
+    pub fun new() Hash256
+    pub fun update(h &mut Hash256, data []U8) void
+    pub fun digest(h Hash256) Digest<32>
+}
+
+--- A streaming HMAC-SHA-256 (RFC 2104).
+
+    `opad` is the key XORed with the outer pad, which is key-equivalent:
+    whoever reads those 64 bytes can forge MACs without ever seeing the key.
+    It stays in memory for the lifetime of the hasher and is not scrubbed.
+
+    todo: Add `close()` to zero it, to be called with `defer`. Metall should
+          also offer memory that is safe to keep secrets in, meaning it never
+          reaches swap and does not survive being handed back. This applies to
+          `SHA256` too, but here the exposure lasts as long as the value. ---
+pub struct HMAC256<T Hash256> {
+    hash T
+    opad [64]U8
+}
+
+pub fun HMAC256.new(key []U8) HMAC256 {
+    -- RFC 2104 section 2: a key longer than the block is hashed down to 32
+    -- bytes first, any other key is taken as it is. Both are then zero-padded
+    -- to a full block.
+    let key = {
+        mut k = [64 of U8(0)]
+        when {
+        case key.len <= 64:
+            _ = k[..].set(key)
+        else:
+            mut h = T.new()
+            h.update(key)
+            let key = h.digest().as_bytes()
+            _ = k[..].set(key)
+        }
+        k
+    }
+    -- The two pads of RFC 2104, 0x36 for the inner hash and 0x5C for the
+    -- outer one. Every one of the 64 bytes takes part, the zero padding
+    -- included, so the tail of a short key becomes the bare pad byte.
+    mut opad = unsafe [64 uninit U8]
+    mut ipad = unsafe [64 uninit U8]
+    for i in 0..key.len {
+        opad[i] = 0x5c ^ key[i]
+        ipad[i] = 0x36 ^ key[i]
+    }
+    mut hash = T.new()
+    hash.update(ipad[..])
+    HMAC256(hash, opad)
+}
+
+pub fun HMAC256.update(h &mut HMAC256, data []U8) void {
+    h.hash.update(data)
+}
+
+--- The MAC of all bytes fed so far.
+
+    Be sure to always use `Digest.eq()` to compare hashes as it is
+    time-constant which `Slice.eq()` isn't.
+
+    It is safe to continue with `update()` calls afterwards. ---
+pub fun HMAC256.digest(h HMAC256) Digest<32> {
+    -- The outer half of RFC 2104's H((K ^ opad) || H((K ^ ipad) || m)). The
+    -- inner hash was opened with the ipad block in `new` and has been eating
+    -- the message ever since.
+    mut hash = T.new()
+    hash.update(h.opad[..])
+    hash.update(h.hash.digest().as_bytes())
+    hash.digest()
+} 
+
+pub fun hmac256<T Hash256>(key []U8, data []U8) Digest<32> {
+    mut hmac = HMAC256<T>.new(key)
+    hmac.update(data)
+    hmac.digest()
+}

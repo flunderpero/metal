@@ -1,4 +1,4 @@
-use std.fmt
+use std.digest.Digest
 
 --- A streaming SHA-256 hasher (FIPS 180-4).
 
@@ -19,39 +19,6 @@ pub struct SHA256 {
     buf_len Int
     -- Total input bytes fed in so far.
     total U64
-}
-
---- The byte-slice result of a SHA-256 hash.
-
-    todo: We *really* need const-generics to support multiple digest sizes. ---
-pub struct Digest<size Int> {
-    data [size]U8
-}
-
-pub fun Digest.fmt(d &Digest, sw &mut StrWriter) void {
-    let buf = unsafe sw.reserve(size * 2)
-    _ = fmt.hex(d.data[..], buf)
-    sw.advance(size * 2)
-}
-
---- A constant-time comparison of two digests. ---
-pub fun Digest.eq(d &Digest, other &Digest) Bool {
-    -- We accumulate the difference so that there is no data-dependent control-flow
-    -- and also no early exit.
-    mut diff = U8(0)
-    for s, i in d.data {
-        diff = diff | (s ^ other.data[i])
-    }
-    diff == 0
-}
-
---- Return the digest as raw bytes.
-
-    Note: Never use the resulting byte slice to compare SHA256 digests,
-    always use `Digest.eq()` because it is constant time but `[]U8.eq()`
-    is not which makes comparing digests prone to certain attacks. ---
-pub fun Digest.as_bytes(d &Digest) []U8 {
-    d.data[..]
 }
 
 pub fun SHA256.new() SHA256 {
@@ -247,75 +214,5 @@ pub fun SHA256.digest(s SHA256) Digest<32> {
         out[4 * i + 2] = (s.h[i] >> 8).to_u8_wrapping()
         out[4 * i + 3] = s.h[i].to_u8_wrapping()
     }
-    Digest(out)
-}
-
---- A streaming HMAC-SHA-256 (RFC 2104).
-
-    `opad` is the key XORed with the outer pad, which is key-equivalent:
-    whoever reads those 64 bytes can forge MACs without ever seeing the key.
-    It stays in memory for the lifetime of the hasher and is not scrubbed.
-
-    todo: Add `close()` to zero it, to be called with `defer`. Metall should
-          also offer memory that is safe to keep secrets in, meaning it never
-          reaches swap and does not survive being handed back. This applies to
-          `SHA256` too, but here the exposure lasts as long as the value. ---
-pub struct HMAC256 {
-    hash SHA256
-    opad [64]U8
-}
-
-pub fun HMAC256.new(key []U8) HMAC256 {
-    -- RFC 2104 section 2: a key longer than the block is hashed down to 32
-    -- bytes first, any other key is taken as it is. Both are then zero-padded
-    -- to a full block, which `set` leaves in place for us.
-    let key = {
-        mut k = [64 of U8(0)]
-        when {
-        case key.len <= 64:
-            _ = k[..].set(key)
-        else:
-            let key = sha256(key).as_bytes()
-            _ = k[..].set(key)
-        }
-        k
-    }
-    -- The two pads of RFC 2104, 0x36 for the inner hash and 0x5C for the
-    -- outer one. Every one of the 64 bytes takes part, the zero padding
-    -- included, so the tail of a short key becomes the bare pad byte.
-    mut opad = unsafe [64 uninit U8]
-    mut ipad = unsafe [64 uninit U8]
-    for i in 0..key.len {
-        opad[i] = 0x5c ^ key[i]
-        ipad[i] = 0x36 ^ key[i]
-    }
-    mut hash = SHA256.new()
-    hash.update(ipad[..])
-    HMAC256(hash, opad)
-}
-
-pub fun HMAC256.update(h &mut HMAC256, data []U8) void {
-    h.hash.update(data)
-}
-
---- The MAC of all bytes fed so far.
-
-    Be sure to always use `Digest.eq()` to compare hashes as it is
-    time-constant which `Slice.eq()` isn't.
-
-    It is safe to continue with `update()` calls afterwards. ---
-pub fun HMAC256.digest(h HMAC256) Digest<32> {
-    -- The outer half of RFC 2104's H((K ^ opad) || H((K ^ ipad) || m)). The
-    -- inner hash was opened with the ipad block in `new` and has been eating
-    -- the message ever since.
-    mut hash = SHA256.new()
-    hash.update(h.opad[..])
-    hash.update(h.hash.digest().as_bytes())
-    hash.digest()
-} 
-
-pub fun hmac256(key []U8, data []U8) Digest<32> {
-    mut hmac = HMAC256.new(key)
-    hmac.update(data)
-    hmac.digest()
+    Digest.new(out)
 }
