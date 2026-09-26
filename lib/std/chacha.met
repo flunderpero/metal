@@ -1,0 +1,168 @@
+--- A ChaCha20 stream cipher (RFC 8439).
+
+    The stream is the same in both directions: `xor` encrypts plaintext and
+    decrypts ciphertext. It does not authenticate anything, so a tampered
+    ciphertext decrypts to garbage without any error. Prefer the AEAD
+    construction unless the stream itself is what you need.
+
+    A key and nonce pair must never be used for two messages. Both messages
+    would be XORed with the same stream, and XORing the two ciphertexts then
+    reveals the XOR of the plaintexts. ---
+pub struct ChaCha20 {
+    -- The RFC's 4x4 matrix: four constants, eight key words, the block
+    -- counter at 12 and three nonce words after it. Every block is the
+    -- rounds run over a copy of this, then the counter goes up by one.
+    state [16]U32
+    -- The keystream of the block generated last.
+    block [64]U8
+    -- How many bytes of `block` have been used. 64 means a fresh block is
+    -- needed before the next byte.
+    block_pos Int
+}
+
+--- Apply the cipher stream to the given data.
+
+    Any number of calls of any size, the stream continues where the last
+    call stopped. ---
+pub fun ChaCha20.xor(c &mut ChaCha20, data []mut U8) void {
+    mut data = data
+    for data.len > 0 {
+        if c.block_pos == 64 {
+            c.next_block()
+        }
+        mut n = 64 - c.block_pos
+        if n > data.len {
+            n = data.len
+        }
+        for i in 0..n {
+            data[i] = data[i] ^ c.block[c.block_pos + i]
+        }
+        c.block_pos += n
+        data = data[n..]
+    }
+}
+
+pub fun ChaCha20.new(key [32]U8, nonce [12]U8) ChaCha20 {
+    -- The state's last four words are the counter followed by the nonce,
+    -- and the counter starts at zero.
+    mut tail = [16 of U8(0)]
+    _ = tail[4..].set(nonce[..])
+    let state = init_state(key, tail)
+    ChaCha20(state, [64 of U8(0)], 64)
+}
+
+--- Create a XChaCha20 cipher with a 192-bit nonce.
+
+    A nonce of this size makes random nonces safe: after 2^64 messages under
+    one key the chance that two of them shared a nonce is about 2^-65. ---
+pub fun ChaCha20.new_x(key [32]U8, nonce [24]U8) ChaCha20 {
+    -- HChaCha20 folds the first 16 nonce bytes into the key. The remaining 8
+    -- bytes become the tail of a regular 12-byte nonce.
+    mut tail = [16 of U8(0)]
+    _ = tail[8..].set(nonce[16..])
+    let subkey = hchacha20(key, nonce[0..16])
+    let state = init_state(subkey, tail)
+    ChaCha20(state, [64 of U8(0)], 64)
+}
+
+--- Generate the keystream for the current counter and advance it. ---
+fun ChaCha20.next_block(c &mut ChaCha20) void {
+    mut x = c.state
+    rounds(&mut x)
+    -- Adding the input state back in is what makes the block one-way. The
+    -- rounds alone are invertible, so without this step the key could be
+    -- read straight out of the keystream.
+    for i in 0..16 {
+        let w = x[i] +% c.state[i]
+        c.block[4 * i] = w.to_u8_wrapping()
+        c.block[4 * i + 1] = (w >> 8).to_u8_wrapping()
+        c.block[4 * i + 2] = (w >> 16).to_u8_wrapping()
+        c.block[4 * i + 3] = (w >> 24).to_u8_wrapping()
+    }
+    -- The counter must not wrap: block 0 would be reissued and the stream
+    -- would repeat. This panics after 256 GiB under one nonce.
+    c.state[12] = c.state[12] + 1
+    c.block_pos = 0
+}
+
+--- Derive the XChaCha20 subkey from a key and the first 16 nonce bytes.
+
+    This is a ChaCha20 block with the nonce in place of counter and nonce,
+    without the final addition of the input state, and with only the first
+    and last row of the result kept. ---
+fun hchacha20(key [32]U8, nonce []U8) [32]U8 {
+    mut x = init_state(key, [16 of U8(0)])
+    for i in 0..4 {
+        x[12 + i] = nonce[4 * i].to_u32() |
+            nonce[4 * i + 1].to_u32() << 8 |
+            nonce[4 * i + 2].to_u32() << 16 |
+            nonce[4 * i + 3].to_u32() << 24
+    }
+    rounds(&mut x)
+    mut out = [32 of U8(0)]
+    for i in 0..4 {
+        out[4 * i] = x[i].to_u8_wrapping()
+        out[4 * i + 1] = (x[i] >> 8).to_u8_wrapping()
+        out[4 * i + 2] = (x[i] >> 16).to_u8_wrapping()
+        out[4 * i + 3] = (x[i] >> 24).to_u8_wrapping()
+        out[16 + 4 * i] = x[12 + i].to_u8_wrapping()
+        out[16 + 4 * i + 1] = (x[12 + i] >> 8).to_u8_wrapping()
+        out[16 + 4 * i + 2] = (x[12 + i] >> 16).to_u8_wrapping()
+        out[16 + 4 * i + 3] = (x[12 + i] >> 24).to_u8_wrapping()
+    }
+    out
+}
+
+--- Lay out the 16-word state: constants, key, then the 16-byte tail. ---
+fun init_state(key [32]U8, tail [16]U8) [16]U32 {
+    mut s = unsafe [16 uninit U32]
+    -- The ASCII of "expand 32-byte k", read as four little-endian words.
+    s[0] = 0x6170_7865
+    s[1] = 0x3320_646e
+    s[2] = 0x7962_2d32
+    s[3] = 0x6b20_6574
+    for i in 0..8 {
+        s[4 + i] = key[4 * i].to_u32() |
+            key[4 * i + 1].to_u32() << 8 |
+            key[4 * i + 2].to_u32() << 16 |
+            key[4 * i + 3].to_u32() << 24
+    }
+    for i in 0..4 {
+        s[12 + i] = tail[4 * i].to_u32() |
+            tail[4 * i + 1].to_u32() << 8 |
+            tail[4 * i + 2].to_u32() << 16 |
+            tail[4 * i + 3].to_u32() << 24
+    }
+    s
+}
+
+--- The 20 rounds: ten times a column round followed by a diagonal round. ---
+fun rounds(s &mut [16]U32) void {
+    for _ in 0..10 {
+        quarter_round(s, 0, 4, 8, 12)
+        quarter_round(s, 1, 5, 9, 13)
+        quarter_round(s, 2, 6, 10, 14)
+        quarter_round(s, 3, 7, 11, 15)
+        quarter_round(s, 0, 5, 10, 15)
+        quarter_round(s, 1, 6, 11, 12)
+        quarter_round(s, 2, 7, 8, 13)
+        quarter_round(s, 3, 4, 9, 14)
+    }
+}
+
+--- Mix four words of the state into each other.
+
+    Nothing in here may branch on, or index by, the data. The indices are
+    always literals at the call sites, so the running time is independent of
+    key and message. The additions must wrap, that overflow is part of the
+    mixing. ---
+fun quarter_round(s &mut [16]U32, a Int, b Int, c Int, d Int) void {
+    s[a] = s[a] +% s[b]
+    s[d] = (s[d] ^ s[a]).rotl(16)
+    s[c] = s[c] +% s[d]
+    s[b] = (s[b] ^ s[c]).rotl(12)
+    s[a] = s[a] +% s[b]
+    s[d] = (s[d] ^ s[a]).rotl(8)
+    s[c] = s[c] +% s[d]
+    s[b] = (s[b] ^ s[c]).rotl(7)
+}

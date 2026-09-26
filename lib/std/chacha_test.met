@@ -1,0 +1,254 @@
+use std.test
+use std.chacha
+use std.fmt
+
+fun main() void {
+    let @local = Arena()
+    let chacha_suite = test.Suite.new("chacha20", @local)
+
+    -- Run `plaintext` through the stream and return the ciphertext as hex.
+    -- The RFC vectors start at various block counters, and the stream has no
+    -- way to seek, so `counter` blocks are used up on a scratch buffer first.
+    let stream_hex = fun[@local](c chacha.ChaCha20, counter Int, plaintext []U8) Str {
+        mut c = c
+        mut skipped = [64 of U8(0)][..]
+        for _ in 0..counter {
+            c.xor(skipped)
+        }
+        mut data = @local.slice.<U8>(plaintext.len, 0)
+        _ = data.set(plaintext)
+        c.xor(data)
+        fmt.hex_str(data, @local)
+    }
+    let key_x00_to_x1f = [
+        U8(0x00), 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+        0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+        0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f]
+    let sunscreen = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip \
+        for the future, sunscreen would be it."
+
+    -- RFC 8439 section 2.1.1. The rest of the state is padding.
+    chacha_suite.test("quarter round mixes four words", fun() {
+        mut s = [16 of U32(0)]
+        s[0] = 0x1111_1111
+        s[1] = 0x0102_0304
+        s[2] = 0x9b8d_6f43
+        s[3] = 0x0123_4567
+        chacha.quarter_round(&mut s, 0, 1, 2, 3)
+        try test.eq(U32(0xea2a_92f4), s[0])
+        try test.eq(U32(0xcb1c_f8ce), s[1])
+        try test.eq(U32(0x4581_472e), s[2])
+        try test.eq(U32(0x5881_c4bb), s[3])
+    })
+
+    -- RFC 8439 section 2.2.1, a diagonal round on a full state.
+    chacha_suite.test("quarter round leaves the other twelve words alone", fun() {
+        mut s = [
+            U32(0x8795_31e0), 0xc5ec_f37d, 0x5164_61b1, 0xc9a6_2f8a,
+            0x44c2_0ef3, 0x3390_af7f, 0xd9fc_690b, 0x2a5f_714c,
+            0x5337_2767, 0xb00a_5631, 0x974c_541a, 0x359e_9963,
+            0x5c97_1061, 0x3d63_1689, 0x2098_d9d6, 0x91db_d320]
+        chacha.quarter_round(&mut s, 2, 7, 8, 13)
+        let want = [
+            U32(0x8795_31e0), 0xc5ec_f37d, 0xbdb8_86dc, 0xc9a6_2f8a,
+            0x44c2_0ef3, 0x3390_af7f, 0xd9fc_690b, 0xcfac_afd2,
+            0xe46b_ea80, 0xb00a_5631, 0x974c_541a, 0x359e_9963,
+            0x5c97_1061, 0xccc0_7c79, 0x2098_d9d6, 0x91db_d320]
+        try test.eq(want[..], s[..])
+    })
+
+    -- RFC 8439 section 2.3.2. Encrypting zeros yields the keystream itself.
+    chacha_suite.test("block function", fun[stream_hex, key_x00_to_x1f]() {
+        let nonce = [U8(0x00), 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 0x4a, 0x00, 0x00, 0x00, 0x00]
+        try test.eq(
+            "10f1e7e4d13b5915500fdd1fa32071c4c7d1f4c733c068030422aa9ac3d46c4e\
+            d2826446079faa0914c2d705d98b02a2b5129cd1de164eb9cbd083e8a2503c4e",
+            stream_hex(chacha.ChaCha20.new(key_x00_to_x1f, nonce), 1, [64 of U8(0)][..]))
+    })
+
+    -- RFC 8439 appendix A.1. Each vector flips one thing against the all-zero
+    -- baseline: the counter, one key byte, one nonce byte.
+    chacha_suite.test("keystream vectors", fun[stream_hex]() {
+        let zeros = [64 of U8(0)][..]
+        mut key_last_1 = [32 of U8(0)]
+        key_last_1[31] = 1
+        mut key_second_ff = [32 of U8(0)]
+        key_second_ff[1] = 0xff
+        mut nonce_last_2 = [12 of U8(0)]
+        nonce_last_2[11] = 2
+        try test.eq(
+            "76b8e0ada0f13d90405d6ae55386bd28bdd219b8a08ded1aa836efcc8b770dc7\
+            da41597c5157488d7724e03fb8d84a376a43b8f41518a11cc387b669b2ee6586",
+            stream_hex(chacha.ChaCha20.new([32 of U8(0)], [12 of U8(0)]), 0, zeros))
+        try test.eq(
+            "9f07e7be5551387a98ba977c732d080dcb0f29a048e3656912c6533e32ee7aed\
+            29b721769ce64e43d57133b074d839d531ed1f28510afb45ace10a1f4b794d6f",
+            stream_hex(chacha.ChaCha20.new([32 of U8(0)], [12 of U8(0)]), 1, zeros))
+        try test.eq(
+            "3aeb5224ecf849929b9d828db1ced4dd832025e8018b8160b82284f3c949aa5a\
+            8eca00bbb4a73bdad192b5c42f73f2fd4e273644c8b36125a64addeb006c13a0",
+            stream_hex(chacha.ChaCha20.new(key_last_1, [12 of U8(0)]), 1, zeros))
+        try test.eq(
+            "72d54dfbf12ec44b362692df94137f328fea8da73990265ec1bbbea1ae9af0ca\
+            13b25aa26cb4a648cb9b9d1be65b2c0924a66c54d545ec1b7374f4872e99f096",
+            stream_hex(chacha.ChaCha20.new(key_second_ff, [12 of U8(0)]), 2, zeros))
+        try test.eq(
+            "c2c64d378cd536374ae204b9ef933fcd1a8b2288b3dfa49672ab765b54ee27c7\
+            8a970e0e955c14f3a88e741b97c286f75f8fc299e8148362fa198a39531bed6d",
+            stream_hex(chacha.ChaCha20.new([32 of U8(0)], nonce_last_2), 0, zeros))
+    })
+
+    -- RFC 8439 section 2.4.2.
+    chacha_suite.test("happy path (chacha20)", fun[stream_hex, key_x00_to_x1f, sunscreen]() {
+        let nonce = [U8(0x00), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x4a, 0x00, 0x00, 0x00, 0x00]
+        try test.eq(
+            "6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0b\
+            f91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d8\
+            07ca0dbf500d6a6156a38e088a22b65e52bc514d16ccf806818ce91ab7793736\
+            5af90bbf74a35be6b40b8eedf2785e42874d",
+            stream_hex(chacha.ChaCha20.new(key_x00_to_x1f, nonce), 1, sunscreen))
+    })
+
+    -- RFC 8439 appendix A.2, vectors 2 and 3. Vector 1 is the all-zero
+    -- keystream above. The block counter of 42 is the interesting part.
+    chacha_suite.test("encryption vectors", fun[stream_hex]() {
+        mut key_last_1 = [32 of U8(0)]
+        key_last_1[31] = 1
+        mut nonce_last_2 = [12 of U8(0)]
+        nonce_last_2[11] = 2
+        let ietf = b"Any submission to the IETF intended by the Contributor for publication \
+            as all or part of an IETF Internet-Draft or RFC and any statement made within \
+            the context of an IETF activity is considered an \"IETF Contribution\". Such \
+            statements include oral statements in IETF sessions, as well as written and \
+            electronic communications made at any time or place, which are addressed to"
+        try test.eq(
+            "a3fbf07df3fa2fde4f376ca23e82737041605d9f4f4f57bd8cff2c1d4b7955ec\
+            2a97948bd3722915c8f3d337f7d370050e9e96d647b7c39f56e031ca5eb6250d\
+            4042e02785ececfa4b4bb5e8ead0440e20b6e8db09d881a7c6132f420e527950\
+            42bdfa7773d8a9051447b3291ce1411c680465552aa6c405b7764d5e87bea85a\
+            d00f8449ed8f72d0d662ab052691ca66424bc86d2df80ea41f43abf937d3259d\
+            c4b2d0dfb48a6c9139ddd7f76966e928e635553ba76c5c879d7b35d49eb2e62b\
+            0871cdac638939e25e8a1e0ef9d5280fa8ca328b351c3c765989cbcf3daa8b6c\
+            cc3aaf9f3979c92b3720fc88dc95ed84a1be059c6499b9fda236e7e818b04b0b\
+            c39c1e876b193bfe5569753f88128cc08aaa9b63d1a16f80ef2554d7189c411f\
+            5869ca52c5b83fa36ff216b9c1d30062bebcfd2dc5bce0911934fda79a86f6e6\
+            98ced759c3ff9b6477338f3da4f9cd8514ea9982ccafb341b2384dd902f3d1ab\
+            7ac61dd29c6f21ba5b862f3730e37cfdc4fd806c22f221",
+            stream_hex(chacha.ChaCha20.new(key_last_1, nonce_last_2), 1, ietf))
+
+        let key = [
+            U8(0x1c), 0x92, 0x40, 0xa5, 0xeb, 0x55, 0xd3, 0x8a,
+            0xf3, 0x33, 0x88, 0x86, 0x04, 0xf6, 0xb5, 0xf0,
+            0x47, 0x39, 0x17, 0xc1, 0x40, 0x2b, 0x80, 0x09,
+            0x9d, 0xca, 0x5c, 0xbc, 0x20, 0x70, 0x75, 0xc0]
+        let jabberwocky = b"'Twas brillig, and the slithy toves\n\
+            Did gyre and gimble in the wabe:\n\
+            All mimsy were the borogoves,\n\
+            And the mome raths outgrabe."
+        try test.eq(
+            "62e6347f95ed87a45ffae7426f27a1df5fb69110044c0d73118effa95b01e5cf\
+            166d3df2d721caf9b21e5fb14c616871fd84c54f9d65b283196c7fe4f60553eb\
+            f39c6402c42234e32a356b3e764312a61a5532055716ead6962568f87d3f3f77\
+            04c6a8d1bcd1bf4d50d6154b6da731b187b58dfd728afa36757a797ac188d1",
+            stream_hex(chacha.ChaCha20.new(key, nonce_last_2), 42, jabberwocky))
+    })
+
+    -- draft-irtf-cfrg-xchacha-03 section 2.2.1.
+    chacha_suite.test("hchacha20 derives the subkey", fun[key_x00_to_x1f]() {
+        let @local = Arena()
+        let nonce = [
+            U8(0x00), 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 0x4a,
+            0x00, 0x00, 0x00, 0x00, 0x31, 0x41, 0x59, 0x27]
+        let subkey = chacha.hchacha20(key_x00_to_x1f, nonce[..])
+        try test.eq(
+            "82413b4227b27bfed30e42508a877d73a0f9e4d58a74a853c12ec41326d3ecdc",
+            fmt.hex_str(subkey[..], @local))
+    })
+
+    let key_x80_to_x9f = [
+        U8(0x80), 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87,
+        0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8d, 0x8e, 0x8f,
+        0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97,
+        0x98, 0x99, 0x9a, 0x9b, 0x9c, 0x9d, 0x9e, 0x9f]
+    let nonce_x40_to_x58 = [
+        U8(0x40), 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47,
+        0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f,
+        0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x58]
+    let dhole = b"The dhole (pronounced \"dole\") is also known as the Asiatic wild dog, \
+        red dog, and whistling dog. It is about the size of a German shepherd but looks \
+        more like a long-legged fox. This highly elusive and skilled jumper is classified \
+        with wolves, coyotes, jackals, and foxes in the taxonomic family Canidae."
+
+    -- draft-irtf-cfrg-xchacha-03 appendix A.3.2.1.
+    chacha_suite.test("happy path (xchacha20)",
+        fun[stream_hex, key_x80_to_x9f, nonce_x40_to_x58, dhole]() {
+        try test.eq(
+            "4559abba4e48c16102e8bb2c05e6947f50a786de162f9b0b7e592a9b53d0d4e9\
+            8d8d6410d540a1a6375b26d80dace4fab52384c731acbf16a5923c0c48d3575d\
+            4d0d2c673b666faa731061277701093a6bf7a158a8864292a41c48e3a9b4c0da\
+            ece0f8d98d0d7e05b37a307bbb66333164ec9e1b24ea0d6c3ffddcec4f68e744\
+            3056193a03c810e11344ca06d8ed8a2bfb1e8d48cfa6bc0eb4e2464b74814240\
+            7c9f431aee769960e15ba8b96890466ef2457599852385c661f752ce20f9da0c\
+            09ab6b19df74e76a95967446f8d0fd415e7bee2a12a114c20eb5292ae7a349ae\
+            577820d5520a1f3fb62a17ce6a7e68fa7c79111d8860920bc048ef43fe84486c\
+            cb87c25f0ae045f0cce1e7989a9aa220a28bdd4827e751a24a6d5c62d790a663\
+            93b93111c1a55dd7421a10184974c7c5",
+            stream_hex(chacha.ChaCha20.new_x(key_x80_to_x9f, nonce_x40_to_x58), 0, dhole))
+    })
+
+    -- draft-irtf-cfrg-xchacha-03 appendix A.3.2.2, the same message one
+    -- block later.
+    chacha_suite.test("xchacha20 starting at block 1",
+        fun[stream_hex, key_x80_to_x9f, nonce_x40_to_x58, dhole]() {
+        try test.eq(
+            "7d0a2e6b7f7c65a236542630294e063b7ab9b555a5d5149aa21e4ae1e4fbce87\
+            ecc8e08a8b5e350abe622b2ffa617b202cfad72032a3037e76ffdcdc4376ee05\
+            3a190d7e46ca1de04144850381b9cb29f051915386b8a710b8ac4d027b8b050f\
+            7cba5854e028d564e453b8a968824173fc16488b8970cac828f11ae53cabd201\
+            12f87107df24ee6183d2274fe4c8b1485534ef2c5fbc1ec24bfc3663efaa08bc\
+            047d29d25043532db8391a8a3d776bf4372a6955827ccb0cdd4af403a7ce4c63\
+            d595c75a43e045f0cce1f29c8b93bd65afc5974922f214a40b7c402cdb91ae73\
+            c0b63615cdad0480680f16515a7ace9d39236464328a37743ffc28f4ddb324f4\
+            d0f5bbdc270c65b1749a6efff1fbaa09536175ccd29fb9e6057b307320d31683\
+            8a9c71f70b5b5907a66f7ea49aadc409",
+            stream_hex(chacha.ChaCha20.new_x(key_x80_to_x9f, nonce_x40_to_x58), 1, dhole))
+    })
+
+    chacha_suite.test("decrypting is encrypting again", fun[key_x00_to_x1f, sunscreen]() {
+        let @local = Arena()
+        let nonce = [U8(0x00), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x4a, 0x00, 0x00, 0x00, 0x00]
+        mut data = @local.slice.<U8>(sunscreen.len, 0)
+        _ = data.set(sunscreen)
+        mut encrypt = chacha.ChaCha20.new(key_x00_to_x1f, nonce)
+        encrypt.xor(data)
+        try test.not_ok(data.eq(sunscreen))
+        mut decrypt = chacha.ChaCha20.new(key_x00_to_x1f, nonce)
+        decrypt.xor(data)
+        try test.ok(data.eq(sunscreen))
+    })
+
+    -- The RFC vectors all go in with a single call. Here the sunscreen text
+    -- is fed in three pieces: the cut at 5 stops the stream inside the first
+    -- block, the piece from 5 to 70 runs across the block boundary at 64, and
+    -- the ciphertext must come out the same as in one call.
+    chacha_suite.test("streaming equals one-shot", fun[key_x00_to_x1f, sunscreen]() {
+        let @local = Arena()
+        let nonce = [U8(0x00), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x4a, 0x00, 0x00, 0x00, 0x00]
+        mut c = chacha.ChaCha20.new(key_x00_to_x1f, nonce)
+        mut block0 = [64 of U8(0)][..]
+        c.xor(block0)
+        mut data = @local.slice.<U8>(sunscreen.len, 0)
+        _ = data.set(sunscreen)
+        c.xor(data[0..5])
+        c.xor(data[5..70])
+        c.xor(data[70..114])
+        try test.eq(
+            "6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0b\
+            f91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d8\
+            07ca0dbf500d6a6156a38e088a22b65e52bc514d16ccf806818ce91ab7793736\
+            5af90bbf74a35be6b40b8eedf2785e42874d",
+            fmt.hex_str(data, @local))
+    })
+    _ = chacha_suite.run()
+}
