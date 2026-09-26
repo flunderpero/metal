@@ -63,3 +63,45 @@ fun f() void { let of = 1  let uninit = 2 }
       (let_binding
         name: (identifier)
         value: (integer_literal)))))
+
+================================================================================
+Array fill construction with a value parameter length
+================================================================================
+
+fun f() void { let x = [size of v] }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (function_name
+      (identifier))
+    return_type: (simple_type)
+    body: (block
+      (let_binding
+        name: (identifier)
+        value: (array_construction
+          length: (identifier)
+          value: (identifier))))))
+
+================================================================================
+Array uninitialized construction with a value parameter length
+================================================================================
+
+fun f() void { let x = unsafe [size uninit U8] }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (function_name
+      (identifier))
+    return_type: (simple_type)
+    body: (block
+      (let_binding
+        name: (identifier)
+        value: (unsafe_expression
+          (array_construction
+            length: (identifier)
+            element: (simple_type
+              (type_identifier))))))))

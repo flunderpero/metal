@@ -16,7 +16,7 @@ fun main() void {
     let suite = test.Suite.new("Map", @local)
     suite.test("happy path", fun() !void {
         let @local = Arena()
-        let sut = Map.new<Int, Str>(4, @local)
+        let sut = Map<Int, Str>.new(4, @local)
         try test.eq(0, sut.len)
         try test.eq(4, sut.data.len)
         try test.eq(false, sut.has(1))
@@ -43,7 +43,7 @@ fun main() void {
     })
     suite.test("linear probing", fun() !void {
         let @local = Arena()
-        let sut = Map.new<ConstantHash, Str>(3, @local)
+        let sut = Map<ConstantHash, Str>.new(3, @local)
 
         sut.set(ConstantHash(1), "foo1")
         try test.eq(1, sut.len)
@@ -51,7 +51,7 @@ fun main() void {
         try test.eq(sut.get(ConstantHash(1)), Option("foo1"))
         -- should be stored in slot 1
         try test.eq(Option(ConstantHash(1)), sut.data[1].key())
-        try test.eq<?Str>(sut.get(ConstantHash(123)), None())
+        try test.eq.<?Str>(sut.get(ConstantHash(123)), None())
 
         sut.set(ConstantHash(2), "foo2")
         try test.eq(2, sut.len)
@@ -60,7 +60,7 @@ fun main() void {
         try test.eq(sut.get(ConstantHash(2)), Option("foo2"))
         -- should be stored in slot 2
         try test.eq(Option(ConstantHash(2)), sut.data[2].key())
-        try test.eq<?Str>(sut.get(ConstantHash(123)), None())
+        try test.eq.<?Str>(sut.get(ConstantHash(123)), None())
 
         sut.set(ConstantHash(3), "foo3")
         try test.eq(3, sut.len)
@@ -70,7 +70,7 @@ fun main() void {
         try test.eq(sut.get(ConstantHash(3)), Option("foo3"))
         -- should be stored in slot 3
         try test.eq(Option(ConstantHash(3)), sut.data[3].key())
-        try test.eq<?Str>(sut.get(ConstantHash(123)), None())
+        try test.eq.<?Str>(sut.get(ConstantHash(123)), None())
 
         -- delete entry
         try test.eq(true, sut.del(ConstantHash(2)))
@@ -90,7 +90,7 @@ fun main() void {
         try test.eq(sut.get(ConstantHash(3)), Option("foo3"))
         -- should reuse slot 2
         try test.eq(Option(ConstantHash(2)), sut.data[2].key())
-        try test.eq<?Str>(sut.get(ConstantHash(123)), None())
+        try test.eq.<?Str>(sut.get(ConstantHash(123)), None())
 
         -- delete the first and try to update the third
         try test.eq(true, sut.del(ConstantHash(1)))
@@ -106,7 +106,7 @@ fun main() void {
     })
     suite.test("large map", fun() !void {
         let @local = Arena()
-        let sut = Map.new<Int, Int>(16, @local)
+        let sut = Map<Int, Int>.new(16, @local)
         let entries = 1000000
         for i in 0..entries {
             sut.set(i, i)
@@ -124,7 +124,7 @@ fun main() void {
     })
     suite.test("iter", fun() !void {
         let @local = Arena()
-        let m = Map.new<Int, Str>(16, @local)
+        let m = Map<Int, Str>.new(16, @local)
         m.set(1, "a")
         m.set(3, "c")
         m.set(2, "b")
@@ -148,7 +148,7 @@ fun main() void {
         -- Insert, delete, and refill so the table is dense with live entries and
         -- tombstones. Before growth counted tombstones, this saturated and every
         -- probe (get/has/del) spun forever on a missing key.
-        let m = Map.new<Int, Int>(4, @local)
+        let m = Map<Int, Int>.new(4, @local)
         m.set(1, 10)
         m.set(2, 20)
         m.set(3, 30)
@@ -166,7 +166,7 @@ fun main() void {
         -- Each iteration inserts then deletes, leaving a tombstone. Without
         -- tombstone-aware growth a small table fills with tombstones and `set`
         -- itself wedges; here it must stay live and correct.
-        let m = Map.new<Int, Int>(4, @local)
+        let m = Map<Int, Int>.new(4, @local)
         mut i = 0
         for {
             if i >= 1000 { break }

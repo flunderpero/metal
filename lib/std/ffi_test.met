@@ -40,16 +40,16 @@ fun main() void {
         }
         let a = Point(1, 2)
         mut b = Point(99, 99)
-        unsafe ffi.memcopy(ffi.ref_ptr_mut<Point<Int>>(&mut b), ffi.ref_ptr<Point<Int>>(&a), 1)
+        unsafe ffi.memcopy(ffi.ref_ptr_mut.<Point<Int>>(&mut b), ffi.ref_ptr.<Point<Int>>(&a), 1)
         try test.eq(1, a.x)
         try test.eq(2, a.y)
     })
     memcopy_suite.test("slice", fun() !void {
         let a = [1, 2, 3, 4, 5][..]
         mut b = [0, 0, 0, 0, 0][..]
-        unsafe ffi.memcopy(ffi.slice_ptr_mut<Int>(b), ffi.slice_ptr<Int>(a), 2)
+        unsafe ffi.memcopy(ffi.slice_ptr_mut.<Int>(b), ffi.slice_ptr.<Int>(a), 2)
         try test.eq([1, 2, 0, 0, 0][..], b)
-        unsafe ffi.memcopy(ffi.slice_ptr_mut<Int>(b), ffi.slice_ptr<Int>(a), 5)
+        unsafe ffi.memcopy(ffi.slice_ptr_mut.<Int>(b), ffi.slice_ptr.<Int>(a), 5)
         try test.eq([1, 2, 3, 4, 5][..], b)
     })
     _ = memcopy_suite.run()
@@ -61,7 +61,7 @@ fun main() void {
             y Int
         }
         mut p = Point(1, 2)
-        let ptr = ffi.ref_ptr_mut<Point>(&mut p)
+        let ptr = ffi.ref_ptr_mut.<Point>(&mut p)
         let r = unsafe ptr.cast()
         r.x = 10
         r.y = 20
@@ -94,9 +94,9 @@ fun main() void {
         -- Foo.a is 1 byte
         -- Foo.b is aligned at 4
         -- Foo.c is aligned at 8
-        try test.eq(U32(2), unsafe ptr.read_at<U32>(8))
-        try test.eq(U32(1), unsafe ptr.read_at<U32>(4))
-        let u8_arr = unsafe ptr.read_at<[3]U8>(12)
+        try test.eq(U32(2), unsafe ptr.read_at.<U32>(8))
+        try test.eq(U32(1), unsafe ptr.read_at.<U32>(4))
+        let u8_arr = unsafe ptr.read_at.<[3]U8>(12)
         try test.eq(U8('b'), u8_arr[0])
         try test.eq(U8('a'), u8_arr[1])
         try test.eq(U8('r'), u8_arr[2])
@@ -113,15 +113,15 @@ fun main() void {
         -- Foo.a is 1 byte
         -- Foo.b is aligned at 4
         -- Foo.c is aligned at 8
-        try test.eq(U32(2), unsafe ptr.read_at<U32>(8))
-        try test.eq(U32(1), unsafe ptr.read_at<U32>(4))
-        let u8_arr = unsafe ptr.read_at<[3]U8>(12)
+        try test.eq(U32(2), unsafe ptr.read_at.<U32>(8))
+        try test.eq(U32(1), unsafe ptr.read_at.<U32>(4))
+        let u8_arr = unsafe ptr.read_at.<[3]U8>(12)
         try test.eq(U8('b'), u8_arr[0])
         try test.eq(U8('a'), u8_arr[1])
         try test.eq(U8('r'), u8_arr[2])
 
-        unsafe ptr.write_at<U32>(8, 42)
-        try test.eq(U32(42), unsafe ptr.read_at<U32>(8))
+        unsafe ptr.write_at.<U32>(8, 42)
+        try test.eq(U32(42), unsafe ptr.read_at.<U32>(8))
         try test.eq(U32(42), f.c)
     })
     _ = rw_suite.run()

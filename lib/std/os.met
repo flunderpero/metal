@@ -48,7 +48,7 @@ pub fun shell(cmd []Str, @a Arena) !RunResult {
         return io.IOErr.from_errno(errno)
     }
     let out = StrWriter.new(4096, @a)
-    let buf = unsafe @a.slice_uninit<U8>(4096)
+    let buf = unsafe @a.slice_uninit.<U8>(4096)
     let buf_ptr = ffi.slice_ptr_mut(buf)
     for {
         posix.reset_errno()

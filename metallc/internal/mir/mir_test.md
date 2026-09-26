@@ -951,8 +951,8 @@ EnumTable(enum=Shot)
 ## Enum intrinsics
 
 `std.enums` declares two functions whose bodies only panic, and neither
-survives as a call. `variants<T>()` becomes a constant array of T's
-discriminants behind a slice, and `from_tag<T>(t)` becomes an `EnumFromTag`
+survives as a call. `variants.<T>()` becomes a constant array of T's
+discriminants behind a slice, and `from_tag.<T>(t)` becomes an `EnumFromTag`
 carrying `tags`, the discriminants T ranges over. A closed enum and a subset
 of an open family each list their own variants in declaration order. An open
 root lists every subset's, sorted by discriminant.
@@ -974,7 +974,7 @@ pub fun from_tag<T Enum>(t T.Item) ?T {
 
 **A closed enum lists its variants in declaration order**
 
-Writing the discriminants out does not reorder anything: `variants<Color>()`
+Writing the discriminants out does not reorder anything: `variants.<Color>()`
 gives red, green, blue as declared, tagged 5, 2, 9, in one shared constant
 array behind a slice.
 
@@ -984,7 +984,7 @@ use std.enums
 enum Color U8 = red = 5 | green = 2 | blue = 9
 
 fun main() void {
-    let cs = enums.variants<Color>()
+    let cs = enums.variants.<Color>()
 }
 ```
 
@@ -1016,7 +1016,7 @@ Fun(name="test.main",return=void,main=true)
 
 **A subset lists only its own variants**
 
-`IOErr` is one subset of the open `AppErr` family. `variants<IOErr>()` gives
+`IOErr` is one subset of the open `AppErr` family. `variants.<IOErr>()` gives
 file_not_found and broken_pipe, not `NetErr.timeout`, even though the family's
 table above holds all three.
 
@@ -1028,7 +1028,7 @@ enum NetErr AppErr = timeout
 enum IOErr AppErr = file_not_found | broken_pipe
 
 fun main() void {
-    let es = enums.variants<IOErr>()
+    let es = enums.variants.<IOErr>()
 }
 ```
 
@@ -1059,7 +1059,7 @@ Fun(name="test.main",return=void,main=true)
 
 **An open root lists the whole family, sorted by discriminant**
 
-`variants<AppErr>()` gives every subset's variants in discriminant order.
+`variants.<AppErr>()` gives every subset's variants in discriminant order.
 Where a subset stands in the source does not enter into it: `NetErr` is
 declared first here and its `timeout` still comes last, because discriminants
 are handed out by subset name and `IOErr` sorts before `NetErr`.
@@ -1072,7 +1072,7 @@ enum NetErr AppErr = timeout
 enum IOErr AppErr = file_not_found | broken_pipe
 
 fun main() void {
-    let es = enums.variants<AppErr>()
+    let es = enums.variants.<AppErr>()
 }
 ```
 
@@ -1104,8 +1104,8 @@ Fun(name="test.main",return=void,main=true)
 
 **`from_tag` accepts exactly the tags `variants` lists**
 
-`from_tag<IOErr>` carries tags [0 1], IOErr's own, so `NetErr.timeout.tag` is
-not among them and the call gives None. `from_tag<AppErr>` carries [0 1 2] and
+`from_tag.<IOErr>` carries tags [0 1], IOErr's own, so `NetErr.timeout.tag` is
+not among them and the call gives None. `from_tag.<AppErr>` carries [0 1 2] and
 accepts the same tag. `noneTag=1` says which tag of the `?T` union it returns
 is None, so the other one carries the value.
 
@@ -1117,8 +1117,8 @@ enum NetErr AppErr = timeout
 enum IOErr AppErr = file_not_found | broken_pipe
 
 fun main() void {
-    let a = enums.from_tag<IOErr>(NetErr.timeout.tag)
-    let b = enums.from_tag<AppErr>(NetErr.timeout.tag)
+    let a = enums.from_tag.<IOErr>(NetErr.timeout.tag)
+    let b = enums.from_tag.<AppErr>(NetErr.timeout.tag)
 }
 ```
 
@@ -1154,7 +1154,7 @@ Fun(name="test.main",return=void,main=true)
 **In a generic body the tag set is the instance's own**
 
 `round` is generic over any enum, so no tag set is fixed where the call is
-written. Each instance fixes one: `test.round<Color>` carries `tags=[5 2 9]`,
+written. Each instance fixes one: `test.round.<Color>` carries `tags=[5 2 9]`,
 Color's discriminants.
 
 ```metall module
@@ -1163,11 +1163,11 @@ use std.enums
 enum Color U8 = red = 5 | green = 2 | blue = 9
 
 fun round<U Enum>(x U.Item) ?U {
-    enums.from_tag<U>(x)
+    enums.from_tag.<U>(x)
 }
 
 fun main() void {
-    let c = round<Color>(2)
+    let c = round.<Color>(2)
 }
 ```
 
@@ -1213,7 +1213,7 @@ use std.enums.from_tag
 enum Color U8 = red = 5 | green = 2 | blue = 9
 
 fun main() void {
-    let c = from_tag<Color>(9)
+    let c = from_tag.<Color>(9)
 }
 ```
 
@@ -2097,7 +2097,7 @@ Fun(name="test.main",return=void,main=true)
 **A generic iterand's loop calls that instance's next()**
 
 `next` is declared once on the generic struct `Bin` and emitted per instance.
-The loop calls the instance its iterand names, `test.Bin.next<Int>`, and `x`
+The loop calls the instance its iterand names, `test.Bin.next.<Int>`, and `x`
 is the `Int` that instance's `?T` carries.
 
 ```metall module
@@ -2232,15 +2232,15 @@ test.met:6:5: generic instantiation of f nests deeper than 64 levels; likely unb
 
 **A generic function is emitted once per type argument it is called with**
 
-The declaration `id` is not emitted at all. `id<Int>(1)` and `id("s")` each
-name one instance, `test.id<Int>` and `test.id<Str>`, and an inferred type
+The declaration `id` is not emitted at all. `id.<Int>(1)` and `id("s")` each
+name one instance, `test.id.<Int>` and `test.id.<Str>`, and an inferred type
 argument reaches the same instance a written one would.
 
 ```metall module
 fun id<T>(x T) T { x }
 
 fun main() void {
-    DebugIntern.print_int(id<Int>(1))
+    DebugIntern.print_int(id.<Int>(1))
     DebugIntern.print_str(id("s"))
 }
 ```
@@ -2329,17 +2329,17 @@ Fun(name="test.main",return=void,main=true)
 
 **A generic call inside a generic body takes the outer instance's type arguments**
 
-`outer` calls `inner<T>` with its own `T`, which is `Int` in this instance, so
-`test.outer<Int>` calls `test.inner<Int>` and no generic body is left to
+`outer` calls `inner.<T>` with its own `T`, which is `Int` in this instance, so
+`test.outer.<Int>` calls `test.inner.<Int>` and no generic body is left to
 emit.
 
 ```metall module
 fun inner<T>(x T) T { x }
 
-fun outer<T>(x T) T { inner<T>(x) }
+fun outer<T>(x T) T { inner.<T>(x) }
 
 fun main() void {
-    DebugIntern.print_int(outer<Int>(7))
+    DebugIntern.print_int(outer.<Int>(7))
 }
 ```
 
@@ -2375,7 +2375,7 @@ Fun(name="test.inner<Int>",return=Int)
 A generic function may declare types and functions inside its body. Every
 instance gets its own copy of them, even of a `struct Tally` and a `fun bump`
 whose declared types name no type parameter at all: the dump holds
-`test.describe<Int>.bump` and `test.describe<Str>.bump`, not one shared
+`test.describe.<Int>.bump` and `test.describe.<Str>.bump`, not one shared
 `bump`.
 
 ```metall module
@@ -2386,8 +2386,8 @@ fun describe<T>(x T) Int {
 }
 
 fun main() void {
-    DebugIntern.print_int(describe<Int>(1))
-    DebugIntern.print_int(describe<Str>("s"))
+    DebugIntern.print_int(describe.<Int>(1))
+    DebugIntern.print_int(describe.<Str>("s"))
 }
 ```
 
@@ -2468,8 +2468,8 @@ Fun(name="test.describe<Str>.bump",return=Tally)
 
 A function declared inside a generic body may name the enclosing type
 parameter. `size` is emitted once per instance, so `T.base()` inside it
-resolves per instance too: `test.describe<P>.size` calls `test.P.base` and
-`test.describe<Q>.size` calls `test.Q.base`.
+resolves per instance too: `test.describe.<P>.size` calls `test.P.base` and
+`test.describe.<Q>.size` calls `test.Q.base`.
 
 ```metall module
 shape HasBase {
@@ -2488,8 +2488,8 @@ fun describe<T HasBase>() Int {
 }
 
 fun main() void {
-    DebugIntern.print_int(describe<P>())
-    DebugIntern.print_int(describe<Q>())
+    DebugIntern.print_int(describe.<P>())
+    DebugIntern.print_int(describe.<Q>())
 }
 ```
 
@@ -2530,12 +2530,56 @@ Fun(name="test.describe<Q>.size",return=Int)
     exprs[0]=Call(fun=test.Q.base): Int
 ```
 
+**A value parameter lowers to the instance's constant**
+
+`zero` gets its value written out, `bytes` infers it from the `[4]U8` it is
+handed, and both come out as instances at 4: `test.zero<4>` and
+`test.bytes<4>`. Inside each body `size` is the constant 4, not a parameter
+passed at run time, and `[size of U8(0)]` is a fill of length 4 by the time
+MIR sees it.
+
+```metall module
+fun zero<size Int>() [size]U8 { [size of U8(0)] }
+
+fun bytes<size Int>(a [size]U8) Int { size + a.len }
+
+fun main() void {
+    DebugIntern.print_int(bytes(zero.<4>()))
+}
+```
+
+```mir
+Fun(name="test.main",return=void,main=true)
+  body=Block(scope=true)
+    exprs[0]=Call(fun=DebugIntern.print_int)
+      args[0]=Call(fun=test.bytes<4>): Int
+        args[0]=Call(fun=test.zero<4>): [4]U8
+      args[1]=IntConst(value=1): Int
+      args[2]=BoolConst(value=true): Bool
+
+Fun(name="test.bytes<4>",return=Int)
+  params[0]=Local(name="a",type=[4]U8)
+  locals[0]=Local(name="a",type=[4]U8)
+  body=Block(scope=true): Int
+    exprs[0]=Binary(op="+"): Int
+      lhs=IntConst(value=4): Int
+      rhs=Len(): Int
+        value=Load(): [4]U8
+          place=LocalPlace(): [4]U8
+            local=Local(name="a",type=[4]U8)
+
+Fun(name="test.zero<4>",return=[4]U8)
+  body=Block(scope=true): [4]U8
+    exprs[0]=ArrayFill(len=4): [4]U8
+      value=IntConst(value=0): U8
+```
+
 ## Shapes
 
 **A call on a type parameter resolves to each instance's own method**
 
 Inside `zero_of`, `T.zero()` names only the fun the `HasZero` shape declares.
-`test.zero_of<P>` calls `test.P.zero` and `test.zero_of<Q>` calls
+`test.zero_of.<P>` calls `test.P.zero` and `test.zero_of.<Q>` calls
 `test.Q.zero`, so the two instances call different functions and no shape
 survives into MIR.
 
@@ -2555,8 +2599,8 @@ fun zero_of<T HasZero>() T {
 }
 
 fun main() void {
-    DebugIntern.print_int(zero_of<P>().x)
-    DebugIntern.print_int(zero_of<Q>().y)
+    DebugIntern.print_int(zero_of.<P>().x)
+    DebugIntern.print_int(zero_of.<Q>().y)
 }
 ```
 
@@ -2612,7 +2656,7 @@ Fun(name="test.zero_of<Q>",return=Q)
 **A shape call instantiated at an enum subset passes the value's address too**
 
 `report` calls `e.is_fatal()` through the `Severity` shape. In
-`report<IOErr>` that call is `AppErr.is_fatal(&e)`: the same method and the
+`report.<IOErr>` that call is `AppErr.is_fatal(&e)`: the same method and the
 same address-of as the direct call above.
 
 ```metall module

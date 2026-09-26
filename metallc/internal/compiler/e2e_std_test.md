@@ -134,7 +134,7 @@ pub fun gen_fmt(info comp.Type, sw &mut StrWriter) void {
 }
 ```
 
-**`comp.type_of<T>()` describes built-ins, a struct and a union alike**
+**`comp.type_of.<T>()` describes built-ins, a struct and a union alike**
 
 `type_name` matches the `comp.Type` it is given and writes a function returning
 that type's name, so every line of output comes from reflection rather than from
@@ -150,33 +150,33 @@ use std.comp
 use std.io
 use local.type_name_macro
 
-type_name_macro.type_name("bool_name", comp.type_of<Bool>())
-type_name_macro.type_name("str_name", comp.type_of<Str>())
-type_name_macro.type_name("int_name", comp.type_of<Int>())
-type_name_macro.type_name("u8_name", comp.type_of<U8>())
-type_name_macro.type_name("u16_name", comp.type_of<U16>())
-type_name_macro.type_name("u32_name", comp.type_of<U32>())
-type_name_macro.type_name("u64_name", comp.type_of<U64>())
-type_name_macro.type_name("i8_name", comp.type_of<I8>())
-type_name_macro.type_name("i16_name", comp.type_of<I16>())
-type_name_macro.type_name("i32_name", comp.type_of<I32>())
-type_name_macro.type_name("rune_name", comp.type_of<Rune>())
-type_name_macro.type_name("float_name", comp.type_of<Float>())
-type_name_macro.type_name("f32_name", comp.type_of<F32>())
+type_name_macro.type_name("bool_name", comp.type_of.<Bool>())
+type_name_macro.type_name("str_name", comp.type_of.<Str>())
+type_name_macro.type_name("int_name", comp.type_of.<Int>())
+type_name_macro.type_name("u8_name", comp.type_of.<U8>())
+type_name_macro.type_name("u16_name", comp.type_of.<U16>())
+type_name_macro.type_name("u32_name", comp.type_of.<U32>())
+type_name_macro.type_name("u64_name", comp.type_of.<U64>())
+type_name_macro.type_name("i8_name", comp.type_of.<I8>())
+type_name_macro.type_name("i16_name", comp.type_of.<I16>())
+type_name_macro.type_name("i32_name", comp.type_of.<I32>())
+type_name_macro.type_name("rune_name", comp.type_of.<Rune>())
+type_name_macro.type_name("float_name", comp.type_of.<Float>())
+type_name_macro.type_name("f32_name", comp.type_of.<F32>())
 
 struct Point { x Int y Int }
 
-type_name_macro.type_name("point_name", comp.type_of<Point>())
-type_name_macro.field_count("point_fields", comp.type_of<Point>())
+type_name_macro.type_name("point_name", comp.type_of.<Point>())
+type_name_macro.field_count("point_fields", comp.type_of.<Point>())
 
 struct Vec2 { x Float y F32 }
 
-type_name_macro.type_name("vec2_name", comp.type_of<Vec2>())
-type_name_macro.field_count("vec2_fields", comp.type_of<Vec2>())
+type_name_macro.type_name("vec2_name", comp.type_of.<Vec2>())
+type_name_macro.field_count("vec2_fields", comp.type_of.<Vec2>())
 
 union Shape = Point | Bool
 
-type_name_macro.type_name("shape_name", comp.type_of<Shape>())
+type_name_macro.type_name("shape_name", comp.type_of.<Shape>())
 
 fun main() void {
     io.println(bool_name())
@@ -234,7 +234,7 @@ use local.fmtstr_macro
 
 struct Point { x Int y Int }
 
-fmtstr_macro.gen_fmt(comp.type_of<Point>())
+fmtstr_macro.gen_fmt(comp.type_of.<Point>())
 
 fun main() void {
     let @a = Arena()
@@ -262,7 +262,7 @@ use local.fmtstr_macro
 struct Pair { a Str b Int }
 
 fun main() void {
-    fmtstr_macro.gen_fmt(comp.type_of<Pair>())
+    fmtstr_macro.gen_fmt(comp.type_of.<Pair>())
 
     let @a = Arena()
     let sw = StrWriter.new(256, @a)
@@ -288,7 +288,7 @@ use local.fmtstr_macro
 
 struct Vec2 { x Float y F32 }
 
-fmtstr_macro.gen_fmt(comp.type_of<Vec2>())
+fmtstr_macro.gen_fmt(comp.type_of.<Vec2>())
 
 fun main() void {
     let @a = Arena()
@@ -318,8 +318,8 @@ enum Suit U8 = hearts | spades | clubs | diamonds
 -- An open root has no variants of its own, so it reflects an empty variant list.
 enum Event U16
 
-enum_reflect_macro.variant_names("suits", comp.type_of<Suit>())
-enum_reflect_macro.variant_names("events", comp.type_of<Event>())
+enum_reflect_macro.variant_names("suits", comp.type_of.<Suit>())
+enum_reflect_macro.variant_names("events", comp.type_of.<Event>())
 
 fun main() void {
     io.println(suits())
@@ -357,7 +357,7 @@ Event:
 
 **a struct declared inside a function can satisfy a shape**
 
-`Point` and `Point.eq` are declared in `main`'s body, and `assert_eq<T Eq>`
+`Point` and `Point.eq` are declared in `main`'s body, and `assert_eq.<T Eq>`
 accepts `Point` because `Point.eq` matches the member `Eq` names. Where a type
 is declared does not change which shapes it satisfies.
 
@@ -536,7 +536,7 @@ no import
 
 ## Enums
 
-**`enums.variants<T>()` lists an enum's variants in declaration order**
+**`enums.variants.<T>()` lists an enum's variants in declaration order**
 
 The four `Suit` variants come back as a slice of values carrying a
 `debug_name`, in the order they are written in the enum.
@@ -548,7 +548,7 @@ use std.enums
 enum Suit U8 = hearts | spades | clubs | diamonds
 
 fun main() void {
-    let all = enums.variants<Suit>()
+    let all = enums.variants.<Suit>()
     for i in 0..all.len {
         io.println(all[i].debug_name)
     }
@@ -575,11 +575,11 @@ enum Color U8 = red | green | blue
 
 fun main() void {
     io.println(Color.green.tag)
-    match enums.from_tag<Color>(2) {
+    match enums.from_tag.<Color>(2) {
         case None: io.println("none")
         else c: io.println(c.debug_name)
     }
-    match enums.from_tag<Color>(7) {
+    match enums.from_tag.<Color>(7) {
         case None: io.println("out of range")
         else c: io.println("BAD")
     }
@@ -846,14 +846,14 @@ fun Holder.secret(h Holder) T { h.v }
 use local.holder.Holder
 
 fun main() void {
-    let h = Holder.make<Int>(5)
+    let h = Holder<Int>.make(5)
     DebugIntern.print_int(h.secret())
 }
 ```
 
 ```error
 test.met:5:29: method holder.Holder<Int>.secret is not public
-        let h = Holder.make<Int>(5)
+        let h = Holder<Int>.make(5)
         DebugIntern.print_int(h.secret())
                                 ^^^^^^
     }

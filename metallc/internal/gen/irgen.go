@@ -375,7 +375,7 @@ func (g *IRGen) buildTypeIR(t *types.Type) string {
 		}
 		return name
 	case types.ArrayType:
-		return fmt.Sprintf("[%d x %s]", k.Len, g.buildTypeIR(k.Elem))
+		return fmt.Sprintf("[%d x %s]", k.Length(), g.buildTypeIR(k.Elem))
 	}
 	return buildValueTypeIR(t)
 }
@@ -974,7 +974,7 @@ func (f *funGen) genIndexPlace(p *mir.IndexPlace) string {
 	var lenIR, dataPtr, elemIR string
 	switch k := p.Base.Type().Kind.(type) {
 	case types.ArrayType:
-		lenIR = fmt.Sprintf("%d", k.Len)
+		lenIR = fmt.Sprintf("%d", k.Length())
 		dataPtr = baseAddr // &arr is &arr[0]
 		elemIR = f.g.buildTypeIR(k.Elem)
 	case types.SliceType:
@@ -1082,7 +1082,7 @@ func (f *funGen) genLen(e *mir.Len) string {
 	value := f.genExpr(e.Value)
 	switch k := e.Value.Type().Kind.(type) {
 	case types.ArrayType:
-		return fmt.Sprintf("%d", k.Len)
+		return fmt.Sprintf("%d", k.Length())
 	case types.SliceType:
 		reg := f.allocReg()
 		f.writeLinef("%s = getelementptr {ptr, i64}, ptr %s, i32 0, i32 1", reg+"_field", value)
@@ -1103,7 +1103,7 @@ func (f *funGen) genSliceMake(e *mir.SliceMake) string {
 	var lenIR, dataPtr string
 	switch k := e.Base.Type().Kind.(type) {
 	case types.ArrayType:
-		lenIR = fmt.Sprintf("%d", k.Len)
+		lenIR = fmt.Sprintf("%d", k.Length())
 		dataPtr = baseValue // &arr is &arr[0]
 	case types.SliceType:
 		dataPtr = f.allocReg()
@@ -2300,7 +2300,7 @@ func (g *IRGen) measureIRTypeSize(t *types.Type) int64 {
 	case types.EnumType:
 		return g.measureIRTypeSize(k.Backing)
 	case types.ArrayType:
-		return k.Len * g.measureIRTypeSize(k.Elem)
+		return k.Length() * g.measureIRTypeSize(k.Elem)
 	case types.SliceType:
 		// {ptr, i64} padded up to i64 alignment.
 		return alignUp(ptrSize, 8) + 8

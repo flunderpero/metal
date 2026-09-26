@@ -349,7 +349,7 @@ fun greet() void { DebugIntern.print_str("hi") }
 
 ## Reflected type arguments
 
-`comp.type_of<T>()` names a type rather than a value, and a macro is passed
+`comp.type_of.<T>()` names a type rather than a value, and a macro is passed
 values, so the argument becomes the `comp.Type` value describing `T`: its
 name, and a field for each field it declares. Only a built-in type and a type
 the calling module itself declares can be described that way. Each case below
@@ -370,7 +370,7 @@ struct Holder {
     borrowed other.Thing
 }
 
-describe_macro.describe(comp.type_of<Holder>())
+describe_macro.describe(comp.type_of.<Holder>())
 
 fun main() void {}
 ```
@@ -400,7 +400,7 @@ struct Box<T> {
     v T
 }
 
-describe_macro.describe(comp.type_of<Box<Int>>())
+describe_macro.describe(comp.type_of.<Box<Int>>())
 
 fun main() void {}
 ```
@@ -409,10 +409,10 @@ fun main() void {}
 ```
 
 ```error
-test.met:8:38: comp.type_of cannot describe Box: it is a generic type
+test.met:8:39: comp.type_of cannot describe Box: it is a generic type
     
-    describe_macro.describe(comp.type_of<Box<Int>>())
-                                         ^^^^^^^
+    describe_macro.describe(comp.type_of.<Box<Int>>())
+                                          ^^^^^^^
 ```
 
 **An unknown type name cannot be described**
@@ -424,7 +424,7 @@ The message is reported at the type argument, not at the macro call around it.
 use std.comp
 use local.describe_macro
 
-describe_macro.describe(comp.type_of<Nowhere>())
+describe_macro.describe(comp.type_of.<Nowhere>())
 
 fun main() void {}
 ```
@@ -433,10 +433,10 @@ fun main() void {}
 ```
 
 ```error
-test.met:4:38: comp.type_of cannot describe Nowhere: no type of that name is declared here
+test.met:4:39: comp.type_of cannot describe Nowhere: no type of that name is declared here
     
-    describe_macro.describe(comp.type_of<Nowhere>())
-                                         ^^^^^^^
+    describe_macro.describe(comp.type_of.<Nowhere>())
+                                          ^^^^^^^
 ```
 
 **Only a named type can be described**
@@ -449,7 +449,7 @@ module declares are the named types `comp.type_of` accepts.
 use std.comp
 use local.describe_macro
 
-describe_macro.describe(comp.type_of<[]Int>())
+describe_macro.describe(comp.type_of.<[]Int>())
 
 fun main() void {}
 ```
@@ -458,8 +458,8 @@ fun main() void {}
 ```
 
 ```error
-test.met:4:38: comp.type_of describes named types only
+test.met:4:39: comp.type_of describes named types only
     
-    describe_macro.describe(comp.type_of<[]Int>())
-                                         ^^^^^
+    describe_macro.describe(comp.type_of.<[]Int>())
+                                          ^^^^^
 ```

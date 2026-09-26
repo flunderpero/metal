@@ -222,7 +222,7 @@ fun Painter.draw_warp(p &Painter, band_v F32) void {
     let r = p.renderer
     let @local = Arena()
     let n = warp_mesh_n
-    mut mesh = unsafe @local.slice_uninit<sdl.Vertex>(n * n * 6)
+    mut mesh = unsafe @local.slice_uninit.<sdl.Vertex>(n * n * 6)
     mut idx = 0
     for j in 0..n {
         for i in 0..n {

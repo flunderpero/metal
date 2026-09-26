@@ -305,7 +305,7 @@ pub fun Str.is_empty(s Str) Bool {
 --- Replace illegal utf8 sequences with the replacement character U+FFFD. ---
 pub fun Str.from_utf8_lossy(data []U8, @a Arena) Str {
     let replacement_rune = [U8(0xEF), 0xBF, 0xBD][..]
-	mut copy = unsafe @a.slice_uninit<U8>(data.len)
+	mut copy = unsafe @a.slice_uninit.<U8>(data.len)
     mut copy_index = 0
     mut index = 0
 	for index < data.len {
@@ -314,7 +314,7 @@ pub fun Str.from_utf8_lossy(data []U8, @a Arena) Str {
         let bytes = if valid { data[sequence_start..index] } else { replacement_rune }
         for b in bytes {
             if copy_index == copy.len {
-                mut copy2 = unsafe @a.slice_uninit<U8>(copy.len + 32)
+                mut copy2 = unsafe @a.slice_uninit.<U8>(copy.len + 32)
                 for cb, c in copy {
                     copy2[c] = cb
                 }
@@ -396,7 +396,7 @@ fun Str.check_rune_at(data []U8, index_out &mut Int) Bool {
 }
 
 pub fun Str.concat(s Str, other Str, @a Arena) Str {
-    let data = unsafe @a.slice_uninit<U8>(s.data.len + other.data.len)
+    let data = unsafe @a.slice_uninit.<U8>(s.data.len + other.data.len)
     for b, i in s.data {
         data[i] = b
     }
@@ -410,7 +410,7 @@ pub fun Str.repeat(s Str, n Int, @a Arena) Str {
     if n < 0 {
         panic("`n` must be >= 0")
     }
-    mut out = unsafe @a.slice_uninit<U8>(s.data.len * n)
+    mut out = unsafe @a.slice_uninit.<U8>(s.data.len * n)
     mut i = 0
     for _ in 0..n {
         _ = out[i..].set(s.data)
@@ -442,7 +442,7 @@ pub fun Str.lpad(s Str, width Int, @a Arena, c Rune = ' ') Str {
         return s
     }
     let cbs = c.to_bytes().as_slice()
-    let data = unsafe @a.slice_uninit<U8>(pad * cbs.len + s.data.len)
+    let data = unsafe @a.slice_uninit.<U8>(pad * cbs.len + s.data.len)
     mut i = 0
     for _ in 0..pad {
         i += data[i..].set(cbs)
@@ -460,7 +460,7 @@ pub fun Str.rpad(s Str, width Int, @a Arena, c Rune = ' ') Str {
         return s
     }
     let cbs = c.to_bytes().as_slice()
-    let data = unsafe @a.slice_uninit<U8>(s.data.len + pad * cbs.len)
+    let data = unsafe @a.slice_uninit.<U8>(s.data.len + pad * cbs.len)
     mut i = data.set(s.data)
     for _ in 0..pad {
         i += data[i..].set(cbs)
@@ -709,7 +709,7 @@ pub fun Str.rsplit<P RPattern<[]U8>>(s Str, pattern P, max_splits ?Int = None())
 }
 
 pub fun Slice.copy(s []T, @a Arena) []mut T {
-    let c = unsafe @a.slice_uninit<T>(s.len)
+    let c = unsafe @a.slice_uninit.<T>(s.len)
     _ = c.set(s)
     c
 }
@@ -965,7 +965,7 @@ pub fun Slice.concat(first []T, others [][]T, @a Arena) []mut T {
     for o in others {
         len += o.len
     }
-    mut new = unsafe @a.slice_uninit<T>(len)
+    mut new = unsafe @a.slice_uninit.<T>(len)
     _ = new.set(first)
     mut out = first.len
     for s in others {
@@ -1122,7 +1122,7 @@ pub fun Slice.ltrim_utf8(s []U8, runes []Rune = [' ', '\t', '\n', '\r'][..]) []U
     -- We can afford this precomputation, because everything will
     -- fit into the first page of the arena allocator which lives on the stack.
     let @local = Arena()
-    let rbs = unsafe @local.slice_uninit<RuneUTF8>(runes.len)
+    let rbs = unsafe @local.slice_uninit.<RuneUTF8>(runes.len)
     for i in 0..runes.len {
         rbs[i] = runes[i].to_bytes()
     }
@@ -1149,7 +1149,7 @@ pub fun Slice.rtrim_utf8(s []U8, runes [] Rune = [' ', '\t', '\n', '\r'][..]) []
     -- We can afford this precomputation, because everything will
     -- fit into the first page of the arena allocator which lives on the stack.
     let @local = Arena()
-    let rbs = unsafe @local.slice_uninit<RuneUTF8>(runes.len)
+    let rbs = unsafe @local.slice_uninit.<RuneUTF8>(runes.len)
     for i in 0..runes.len {
         rbs[i] = runes[i].to_bytes()
     }
@@ -1600,7 +1600,7 @@ pub fun Float.from_ascii_str(str []U8) !Float {
     let str = if str.len > 256 {
         str
     } else {
-        mut buf = @local.slice<U8>(str.len, 0)
+        mut buf = @local.slice.<U8>(str.len, 0)
         mut n = 0
         for b in str {
             if b != '_' {

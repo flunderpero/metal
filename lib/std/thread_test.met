@@ -38,11 +38,11 @@ fun main() void {
     let tg_suite = test.Suite.new("ThreadGroup", @local)
     tg_suite.test("happy path", fun() !void {
         let @local = Arena()
-        let sut = thread.ThreadGroup.new<Int>(@local)
+        let sut = thread.ThreadGroup<Int>.new(@local)
         try sut.spawn(fun() { 1337 })
         try sut.spawn(fun() { 42 })
         try sut.spawn(fun() { 137 })
-        mut res = List.new<Int>(32, @local)
+        mut res = List<Int>.new(32, @local)
         for joined in sut.join(@local).iter() {
             res.push(joined.or_default(-1))
         }
@@ -54,8 +54,8 @@ fun main() void {
     let mutex_suite = test.Suite.new("Mutex", @local)
     mutex_suite.test("with_lock", fun() !void {
         let @local = Arena()
-        let sut = thread.Mutex.new<Int>(0, @local)
-        let tg = thread.ThreadGroup.new<!void>(@local)
+        let sut = thread.Mutex<Int>.new(0, @local)
+        let tg = thread.ThreadGroup<!void>.new(@local)
         let thread_fun = fun[sut]() !void {
             for i in 0..100 {
                 try sut.with_lock(fun(v) {
@@ -72,7 +72,7 @@ fun main() void {
     })
     mutex_suite.test("with_try_lock", fun() !void {
         let @local = Arena()
-        let sut = thread.Mutex.new<Int>(0, @local)
+        let sut = thread.Mutex<Int>.new(0, @local)
         -- While this thread holds the lock, a try_lock on another thread must
         -- miss, leaving the value untouched.
         try try sut.with_lock(fun[sut, @local](v) !void {
@@ -91,8 +91,8 @@ fun main() void {
     })
     mutex_suite.test("with_try_lock stress", fun() !void {
         let @local = Arena()
-        let sut = thread.Mutex.new<Int>(0, @local)
-        let tg = thread.ThreadGroup.new<!void>(@local)
+        let sut = thread.Mutex<Int>.new(0, @local)
+        let tg = thread.ThreadGroup<!void>.new(@local)
         let thread_fun = fun[sut]() !void {
             for i in 0..100 {
                 _ = try sut.with_try_lock(fun(v) {

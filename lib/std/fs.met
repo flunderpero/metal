@@ -266,7 +266,7 @@ pub fun ReadDirIter.next(it &mut ReadDirIter) ?!DirEntry {
     }
     -- todo: This copies the whole struct. We should access the fields we are interested in
     --       directly either via hardcoded Ptr.offset or better 
-    --       using `ffi.field_offset<Dirent>("name")`
+    --       using `ffi.field_offset.<Dirent>("name")`
     let entry = unsafe entry_ptr.read()
     #if os.darwin
     let namelen = entry.namlen.to_int()
@@ -274,7 +274,7 @@ pub fun ReadDirIter.next(it &mut ReadDirIter) ?!DirEntry {
     #if os.linux
     let namelen = unsafe strlen(ffi.slice_ptr(entry.name[..]))
     #end
-    let name = unsafe it.@a.slice_uninit<U8>(namelen)
+    let name = unsafe it.@a.slice_uninit.<U8>(namelen)
     _ = name.set(entry.name[0..namelen])
     if name.eq(dot) or name.eq(dotdot) {
         return it.next()

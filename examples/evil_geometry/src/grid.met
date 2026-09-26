@@ -123,7 +123,7 @@ pub fun Grid.update_pathing(g &mut Grid) void {
         g.dist[i] = F32(100000000000.0)
     }
     -- Tiles still to expand, cheapest distance first.
-    let frontier = Heap.new<PqNode>(tile_count, @local)
+    let frontier = Heap<PqNode>.new(tile_count, @local)
 
     -- Seed every exit as a source. Towers and walled-off tiles keep pointing at
     -- themselves, which leaves any enemy standing on them stopped.

@@ -190,15 +190,16 @@ func (lw *lowerer) lowerParam(id parsetree.NodeID) *Param {
 func (lw *lowerer) lowerTypeParam(id parsetree.NodeID) *TypeParam {
 	k := kind[parsetree.TypeParam](lw, id)
 	constraint := lw.lowerOptTypeExpr(k.Constraint)
-	// The constraint itself names a shape. Its type arguments do not: they
-	// fill the shape's own parameters, which type values like any other.
-	if named, isNamed := constraint.(*NamedType); isNamed {
+	// A type parameter's constraint itself names a shape. Its type arguments
+	// do not: they fill the shape's own parameters, which type values like
+	// any other. A value parameter's constraint is the value's type.
+	if named, isNamed := constraint.(*NamedType); isNamed && !k.Value {
 		named.NamesShape = true
 	}
 	return &TypeParam{
 		origin{lw.buildOrigin(id)},
 		lowerName(k.Name),
-		constraint, lw.lowerOptTypeExpr(k.Default), SyncMode(k.Sync),
+		constraint, lw.lowerOptTypeExpr(k.Default), SyncMode(k.Sync), k.Value,
 	}
 }
 
@@ -430,7 +431,8 @@ func (lw *lowerer) lowerExpr(id parsetree.NodeID) Expr {
 		return out
 	case parsetree.ArrayConstruction:
 		out := &ArrayConstruct{
-			origin: origin{lw.buildOrigin(id)}, Len: k.Len, Fill: nil, Elem: nil, Unsafe: k.Unsafe, Mut: false,
+			origin: origin{lw.buildOrigin(id)}, Len: lw.lowerTypeExpr(k.Len), Fill: nil, Elem: nil,
+			Unsafe: k.Unsafe, Mut: false,
 		}
 		if k.Fill != nil {
 			out.Fill = lw.lowerExpr(*k.Fill)
@@ -678,7 +680,13 @@ func (lw *lowerer) lowerTypeExpr(id parsetree.NodeID) TypeExpr {
 	case parsetree.SliceType:
 		return &SliceType{origin{lw.buildOrigin(id)}, k.Mut, lw.lowerTypeExpr(k.Elem)}
 	case parsetree.ArrayType:
-		return &ArrayType{origin{lw.buildOrigin(id)}, k.Len, lw.lowerTypeExpr(k.Elem)}
+		return &ArrayType{origin{lw.buildOrigin(id)}, lw.lowerTypeExpr(k.Len), lw.lowerTypeExpr(k.Elem)}
+	// A value standing as an argument or a length: a literal, or the name of
+	// a value parameter, which reads as a named type and resolves to it.
+	case parsetree.Int:
+		return &ValueType{origin{lw.buildOrigin(id)}, k.Value}
+	case parsetree.Ident:
+		return &NamedType{origin{lw.buildOrigin(id)}, k.Name, lw.lowerTypeExprs(k.TypeArgs), false}
 	case parsetree.FunType:
 		out := &FunType{
 			origin: origin{lw.buildOrigin(id)}, Params: nil, Return: lw.lowerTypeExpr(k.ReturnType),

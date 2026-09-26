@@ -283,7 +283,7 @@ func (r *Registry) Substitute(t *Type, m map[*Type]*Type) *Type {
 	case PtrType:
 		return r.Ptr(r.Substitute(k.Elem, m), k.Mut, t.Origin)
 	case ArrayType:
-		return r.Array(r.Substitute(k.Elem, m), k.Len, t.Origin)
+		return r.Array(r.Substitute(k.Elem, m), r.Substitute(k.Len, m), t.Origin)
 	case FunType:
 		params := make([]*Type, 0, len(k.Params))
 		for _, p := range k.Params {
@@ -413,7 +413,7 @@ func (r *Registry) containsTypeParam(t *Type, s *typeParamScan) bool { //nolint:
 	case PtrType:
 		return !s.stopAtPtr && r.containsTypeParam(k.Elem, s)
 	case ArrayType:
-		return r.containsTypeParam(k.Elem, s)
+		return r.containsTypeParam(k.Elem, s) || r.containsTypeParam(k.Len, s)
 	case FunType:
 		for _, p := range k.Params {
 			if r.containsTypeParam(p, s) {

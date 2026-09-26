@@ -6,7 +6,7 @@ pub struct Set<T Key> {
 }
 
 pub fun Set.new(capacity Int, @a Arena) &mut Set {
-    let m = Map.new<T, Bool>(capacity, @a)
+    let m = Map<T, Bool>.new(capacity, @a)
     @a.new(Set<T>(m))
 }
 

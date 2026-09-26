@@ -1180,7 +1180,7 @@ func (lw *mirLowerer) lowerExprInner(e hir.Expr) Expr { //nolint:funlen // one c
 		if e.Fill != nil {
 			fill = lw.lowerExpr(e.Fill)
 		}
-		length := base.Cast[types.ArrayType](lw.lookupType(e).Kind).Len
+		length := base.Cast[types.ArrayType](lw.lookupType(e).Kind).Length()
 		return &ArrayFill{node: newNode(lw.lookupType(e), e.Origin()), Len: length, Value: fill}
 	case *hir.EmptySlice:
 		return &EmptySliceMake{newNode(lw.lookupType(e), e.Origin())}
@@ -1662,7 +1662,7 @@ func (lw *mirLowerer) lowerSubSlice(e *hir.SubSlice) Expr {
 	switch e.Range.Hi {
 	case nil:
 		if arr, isArray := container.Kind.(types.ArrayType); isArray {
-			hi = &IntConst{newNode(intT, e.Origin()), big.NewInt(arr.Len)}
+			hi = &IntConst{newNode(intT, e.Origin()), big.NewInt(arr.Length())}
 		} else {
 			hi = &Len{node: newNode(intT, e.Origin()), Value: &Load{newNode(container, e.Subject.Origin()), basePlace}}
 		}
@@ -1933,6 +1933,11 @@ func (lw *mirLowerer) lowerIdent(e *hir.Ident) Expr {
 	}
 	if global, isGlobal := binding.Decl.(*hir.GlobalLet); isGlobal {
 		return lw.lowerExpr(global.Value)
+	}
+	if _, isParam := binding.Decl.(*hir.TypeParam); isParam {
+		// A value parameter is the constant this instance was made with.
+		value := base.Cast[types.ValueType](lw.substType(binding.Type).Kind).Value
+		return &IntConst{newNode(lw.lookupType(e), e.Origin()), value}
 	}
 	if fun, isFun := binding.Decl.(*hir.Fun); isFun {
 		if resolved, _ := lw.resolveShapeTarget(e, fun.Name.Name); resolved != nil {
@@ -2342,7 +2347,10 @@ func (lw *mirLowerer) lowerBuiltinCall(e *hir.Call, kind check.BuiltinKind) Expr
 		return &SliceMake{
 			node: n,
 			Base: &ArrayMake{
-				node:  newNode(lw.reg.Array(elemT, int64(len(tags)), e.Origin()), e.Origin()),
+				node: newNode(
+					lw.reg.Array(elemT, lw.reg.Value(big.NewInt(int64(len(tags))), e.Origin()), e.Origin()),
+					e.Origin(),
+				),
 				Elems: elems,
 				Const: true,
 			},
@@ -2535,8 +2543,13 @@ func (lw *mirLowerer) lowerAbstract(program *hir.Module, modules []*hir.Module) 
 				continue
 			}
 			args := make([]*types.Type, len(params))
-			for i := range args {
+			for i, p := range params {
 				args[i] = stand
+				// A value parameter stands for some constant, and which one
+				// never matters to what the body is checked for.
+				if base.Cast[types.TypeParamType](p.Kind).Value != nil {
+					args[i] = lw.reg.Value(big.NewInt(1), fun.Origin())
+				}
 			}
 			lw.lowerInstance(fun, args, fun.Origin())
 		}

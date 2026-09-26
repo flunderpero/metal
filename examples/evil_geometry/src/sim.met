@@ -113,9 +113,9 @@ pub struct Sim {
 
 pub fun Sim.new(grid_ &mut grid.Grid, @a Arena) &mut Sim {
     @a.new(Sim(
-        enemies=mem.Pool.new<Enemy>(1024, @a),
-        towers=mem.Pool.new<Tower>(1024, @a),
-        shots=mem.Pool.new<Shot>(1024, @a),
+        enemies=mem.Pool<Enemy>.new(1024, @a),
+        towers=mem.Pool<Tower>.new(1024, @a),
+        shots=mem.Pool<Shot>.new(1024, @a),
         grid=grid_,
     ))
 } 

@@ -228,3 +228,61 @@ fun collect<A, I Iter<A>>(it I) void {}
           (type_identifier))))
     return_type: (simple_type)
     body: (block)))
+
+================================================================================
+Array type with a value parameter length
+================================================================================
+
+fun f(a [size]U8) void {}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (function_name
+      (identifier))
+    parameters: (parameter_list
+      (parameter
+        name: (identifier)
+        type: (array_type
+          (identifier)
+          (simple_type
+            (type_identifier)))))
+    return_type: (simple_type)
+    body: (block)))
+
+================================================================================
+Value arguments in a type
+================================================================================
+
+fun f(d Digest<32>, e Digest<size>, r Ring<Int, 16>) void {}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (function_name
+      (identifier))
+    parameters: (parameter_list
+      (parameter
+        name: (identifier)
+        type: (simple_type
+          (type_identifier)
+          (type_arguments
+            (integer_literal))))
+      (parameter
+        name: (identifier)
+        type: (simple_type
+          (type_identifier)
+          (type_arguments
+            (identifier))))
+      (parameter
+        name: (identifier)
+        type: (simple_type
+          (type_identifier)
+          (type_arguments
+            (simple_type
+              (type_identifier))
+            (integer_literal)))))
+    return_type: (simple_type)
+    body: (block)))

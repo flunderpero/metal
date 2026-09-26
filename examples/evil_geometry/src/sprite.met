@@ -65,7 +65,7 @@ pub fun Sprites.new(@a Arena) Sprites {
             rect(0.5, 1.2, blue.shade(light), blue.shade(darkest)).scale(0.4).offset(0.0, -0.35),
             rect(0.5, 0.4, slate.shade(darkest), blue.shade(light)).scale(0.4).offset(0.0, -0.75),
             circle(15, blue.shade(darker), blue.shade(light)).scale(0.3),
-        ][..], @a).scale(1.35, 1.35, unsafe @a.slice_uninit<Shape>(16)),
+        ][..], @a).scale(1.35, 1.35, unsafe @a.slice_uninit.<Shape>(16)),
 
         -- Fast gunner: twin barrels.
         fast_gunner_base = base,
@@ -76,7 +76,7 @@ pub fun Sprites.new(@a Arena) Sprites {
             rect(0.3, 0.4, slate.shade(darkest), teal.shade(light)).scale(0.4).offset(-0.20, -0.75),
             rect(0.3, 0.4, slate.shade(darkest), teal.shade(light)).scale(0.4).offset(0.20, -0.75),
             circle(6, teal.shade(darkest), teal.shade(light)).scale(0.35),
-        ][..], @a).scale(1.35, 1.35, unsafe @a.slice_uninit<Shape>(16)),
+        ][..], @a).scale(1.35, 1.35, unsafe @a.slice_uninit.<Shape>(16)),
 
         -- Laser: a stack of tapering rings, like a coil.
         laser_base = base,
@@ -86,7 +86,7 @@ pub fun Sprites.new(@a Arena) Sprites {
             circle(10, gray.shade(light), orange.shade(dark)).scale(0.35).offset(0.0, -0.20),
             circle(10, gray.shade(light), orange.shade(dark)).scale(0.35).offset(0.0, -0.40),
             circle(10, gray.shade(light), orange.shade(dark)).scale(0.35).offset(0.0, -0.60),
-        ][..], @a).scale(1.35, 1.35, unsafe @a.slice_uninit<Shape>(16)),
+        ][..], @a).scale(1.35, 1.35, unsafe @a.slice_uninit.<Shape>(16)),
 
         -- Missile: a heavier twin barrel with thick round caps.
         missile_base = base,
@@ -97,7 +97,7 @@ pub fun Sprites.new(@a Arena) Sprites {
             rect(0.35, 1.3, gray.shade(light), gray.shade(darker)).scale(0.4).offset(0.10, -0.20),
             rect(0.35, 1.6, gray.shade(light), gray.shade(darker)).scale(0.4).offset(0.35, -0.20),
             circle(8, red.shade(darker), red.shade(light)).scale(0.30),
-        ][..], @a).scale(1.35, 1.35, unsafe @a.slice_uninit<Shape>(16)),
+        ][..], @a).scale(1.35, 1.35, unsafe @a.slice_uninit.<Shape>(16)),
     )
 }
 
@@ -123,7 +123,7 @@ pub struct Sprite {
 }
 
 pub fun Sprite.new(shapes []Shape, @a Arena) Sprite {
-    let copy = unsafe @a.slice_uninit<Shape>(shapes.len)
+    let copy = unsafe @a.slice_uninit.<Shape>(shapes.len)
     _ = copy.set(shapes)
     Sprite(copy)
 }

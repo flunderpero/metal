@@ -93,7 +93,7 @@ module.exports = grammar({
       seq(
         field("module", $.identifier),
         repeat1(seq(".", $.identifier)),
-        optional(field("type_arguments", $.type_arguments)),
+        optional(seq(".", field("type_arguments", $.type_arguments))),
         "(",
         field("arguments", optional($.argument_list)),
         ")",
@@ -277,16 +277,16 @@ module.exports = grammar({
     void: (_) => "void",
 
     // >>> Generics
-    // Type parameters on declarations: fun foo<T Showable>(...) ...
-    // Type arguments on expressions/types: foo<Int>(...), Box<Int>
+    // Type parameters on declarations: fun foo<T Showable, size Int>(...) ...
+    // Type arguments on types: Box<Int>, Digest<32>
+    // Type arguments on expressions: Box<Int>(...), List<Int>.new(), id.<Int>(...)
     //
-    // The compiler tells generics from a `<` comparison by the casing of what
-    // follows (a type is capitalized, a value is not). That needs speculative
-    // parsing, which GLR turns into a thicket of conflicts here, especially around
-    // dotted `foo < bar.Baz`. For the editor grammar we use the simpler, robust
-    // rule that all real code already follows: a generic `<` is glued to its name
-    // (`foo<Int>`) while a comparison is spaced (`a < b`). A nested close
-    // `Foo<Bar<T>>` is two adjacent `>`, one per level.
+    // `<` is also the comparison operator. An argument list only opens where a
+    // comparison cannot stand: after a type name, and after the `.` separator of
+    // `id.<Int>(x)`. The editor grammar additionally requires the `<` to be glued
+    // to what it follows (`Foo<Int>`, `id.<Int>`), so a spaced `a < b` is a
+    // comparison without any lookahead. A nested close `Foo<Bar<T>>` is two
+    // adjacent `>`, one per level.
 
     type_parameters: ($) =>
       seq(
@@ -296,18 +296,38 @@ module.exports = grammar({
         ">",
       ),
 
+    // A capitalized name declares a type parameter with an optional constraint
+    // (`T Showable`). A lowercase name declares a value parameter, and the type
+    // after it is required (`size Int`).
     type_parameter: ($) =>
       seq(
         optional(choice("sync", "unsync")),
-        field("name", $.type_identifier),
-        optional(
-          field("constraint", choice($.simple_type, $.module_qualified_type)),
+        choice(
+          seq(
+            field("name", $.type_identifier),
+            optional(
+              field(
+                "constraint",
+                choice($.simple_type, $.module_qualified_type),
+              ),
+            ),
+          ),
+          seq(field("name", $.identifier), field("type", $._type)),
         ),
-        optional(seq("=", field("default", $._type))),
+        optional(seq("=", field("default", $._type_argument))),
       ),
 
     type_arguments: ($) =>
-      seq(token.immediate("<"), $._type, repeat(seq(",", $._type)), ">"),
+      seq(
+        token.immediate("<"),
+        $._type_argument,
+        repeat(seq(",", $._type_argument)),
+        ">",
+      ),
+
+    // A type, or a value: an integer literal or a value parameter's name. An
+    // array length takes the same two value forms.
+    _type_argument: ($) => choice($._type, $.integer_literal, $.identifier),
 
     // >>> Types
 
@@ -368,7 +388,8 @@ module.exports = grammar({
 
     module_qualified_type: ($) => seq($.identifier, ".", $.simple_type),
 
-    array_type: ($) => seq("[", $.integer_literal, "]", $._type),
+    array_type: ($) =>
+      seq("[", choice($.integer_literal, $.identifier), "]", $._type),
 
     slice_type: ($) => seq("[", "]", optional("mut"), $._type),
 
@@ -592,6 +613,7 @@ module.exports = grammar({
         // Type-prefixed expressions.
         $.qualified_name,
         $.type_construction,
+        $.instantiation,
 
         // Operators.
         $.binary_expression,
@@ -626,21 +648,42 @@ module.exports = grammar({
 
     // >>> Type-prefixed expressions
 
-    // TypeName.methodName. Trailing `<Args>` (if any) is attached by the
-    // postfix call_expression so that there is one way to spell `Foo.bar<T>(...)`.
+    // TypeName.methodName or TypeName<Args>.methodName. Explicit arguments on
+    // the method itself go after a `.` separator, see `instantiation`.
     qualified_name: ($) =>
-      prec(PREC.POSTFIX, seq($.type_identifier, ".", $.identifier)),
+      prec(
+        PREC.POSTFIX,
+        seq(choice($.type_identifier, $.generic_type), ".", $.identifier),
+      ),
+
+    // A type name with its arguments in expression position: `List<Int>`. It is
+    // never an expression on its own: `(..)` constructs it, `.new` reads a
+    // member, and as a module member it is the field of a field_access.
+    generic_type: ($) => seq($.type_identifier, $.type_arguments),
 
     // TypeName(args...) or TypeName<Args>(args...)
     type_construction: ($) =>
       prec(
         PREC.POSTFIX,
         seq(
-          field("type", $.type_identifier),
-          optional(field("type_arguments", $.type_arguments)),
+          field("type", choice($.type_identifier, $.generic_type)),
           "(",
           field("arguments", optional($.argument_list)),
           ")",
+        ),
+      ),
+
+    // `.<Args>` hands explicit arguments to the function name on its left:
+    // `id.<Int>(x)`, `p.map.<Int>(f)`, or as a value `let f = id.<Int>`. The
+    // grammar takes any operand, as `.*` does; the compiler requires a name or
+    // member access.
+    instantiation: ($) =>
+      prec.left(
+        PREC.POSTFIX,
+        seq(
+          field("function", $._expression),
+          ".",
+          field("type_arguments", $.type_arguments),
         ),
       ),
 
@@ -762,7 +805,6 @@ module.exports = grammar({
         PREC.POSTFIX,
         seq(
           field("callee", $._expression),
-          optional(field("type_arguments", $.type_arguments)),
           "(",
           field("arguments", optional($.argument_list)),
           ")",
@@ -794,9 +836,16 @@ module.exports = grammar({
         seq(
           field("object", $._expression),
           ".",
+          // A type member takes its arguments directly, `io.Buffer<Int>`, as a
+          // type name anywhere does.
           field(
             "field",
-            choice($.identifier, $.type_identifier, $.allocator_identifier),
+            choice(
+              $.identifier,
+              $.type_identifier,
+              $.generic_type,
+              $.allocator_identifier,
+            ),
           ),
         ),
       ),
@@ -991,12 +1040,13 @@ module.exports = grammar({
     empty_slice: (_) => seq("[", "]"),
 
     // `[N of value]` fills a fixed array; `[N uninit Type]` (under an `unsafe`
-    // prefix) leaves it uninitialized. `of`/`uninit` are contextual keywords:
-    // the `word` rule keeps them usable as ordinary identifiers elsewhere.
+    // prefix) leaves it uninitialized. The length is an integer literal or a
+    // value parameter's name. `of`/`uninit` are contextual keywords: the `word`
+    // rule keeps them usable as ordinary identifiers elsewhere.
     array_construction: ($) =>
       seq(
         "[",
-        field("length", $.integer_literal),
+        field("length", choice($.integer_literal, $.identifier)),
         choice(
           seq("of", field("value", $._expression)),
           seq("uninit", field("element", $._type)),

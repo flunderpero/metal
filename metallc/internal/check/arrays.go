@@ -1,6 +1,7 @@
 package check
 
 import (
+	"math/big"
 	"slices"
 
 	"github.com/flunderpero/metall/metallc/internal/base"
@@ -91,11 +92,12 @@ func (c *Checker) checkArrayLit(e *hir.ArrayLit, hint *types.Type) (*types.Type,
 	if elem == nil {
 		return first, true
 	}
-	return c.reg.Array(elem, int64(len(e.Elems)), e.Origin()), true
+	return c.reg.Array(elem, c.reg.Value(big.NewInt(int64(len(e.Elems))), e.Origin()), e.Origin()), true
 }
 
 // checkArrayConstruct types `[N of v]` and the unsafe `[N uninit T]`.
 func (c *Checker) checkArrayConstruct(e *hir.ArrayConstruct, hint *types.Type) (*types.Type, bool) {
+	length, lengthOK := c.resolveLength(e.Len)
 	if e.Elem != nil {
 		elem, ok := c.resolveType(e.Elem)
 		if !e.Unsafe {
@@ -105,10 +107,10 @@ func (c *Checker) checkArrayConstruct(e *hir.ArrayConstruct, hint *types.Type) (
 			c.errorf(e, "uninitialized array requires unsafe: write [N of v] to fill it")
 			return c.reg.Error, false
 		}
-		if !ok {
+		if !ok || !lengthOK {
 			return c.reg.Error, false
 		}
-		return c.reg.Array(elem, e.Len, e.Origin()), true
+		return c.reg.Array(elem, length, e.Origin()), true
 	}
 	if e.Unsafe {
 		c.errorf(e, "unsafe applies only to an uninitialized array [N uninit T]")
@@ -126,7 +128,7 @@ func (c *Checker) checkArrayConstruct(e *hir.ArrayConstruct, hint *types.Type) (
 		}
 	}
 	val, ok := c.check(e.Fill, elemHint)
-	if !ok {
+	if !ok || !lengthOK {
 		return c.reg.Error, false
 	}
 	if isNever(val) {
@@ -139,7 +141,7 @@ func (c *Checker) checkArrayConstruct(e *hir.ArrayConstruct, hint *types.Type) (
 			c.qualify(val))
 		return c.reg.Error, false
 	}
-	return c.reg.Array(val, e.Len, e.Origin()), true
+	return c.reg.Array(val, length, e.Origin()), true
 }
 
 // checkIndex types `xs[i]`: the subject must be an array or slice (possibly

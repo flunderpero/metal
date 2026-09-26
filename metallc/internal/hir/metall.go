@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/flunderpero/metall/metallc/internal/base"
 )
@@ -453,7 +454,7 @@ const unaryPrec = 9
 func (p *metallPrinter) formatExpr(e Expr, minPrec int) string { //nolint:funlen,gocyclo // one case per node
 	switch e := e.(type) {
 	case *Ident:
-		return e.Name + p.formatTypeArgs(e.TypeArgs)
+		return e.Name + p.formatNameArgs(e.Name, e.TypeArgs)
 	case *IntLit:
 		return e.Value.String()
 	case *FloatLit:
@@ -520,7 +521,7 @@ func (p *metallPrinter) formatExpr(e Expr, minPrec int) string { //nolint:funlen
 	case *Construct:
 		return p.formatTypeExpr(e.Type) + "(" + p.formatArgs(e.Args) + ")"
 	case *FieldAccess:
-		return p.formatExpr(e.Subject, unaryPrec+1) + "." + e.Name.Name + p.formatTypeArgs(e.TypeArgs)
+		return p.formatExpr(e.Subject, unaryPrec+1) + "." + e.Name.Name + p.formatNameArgs(e.Name.Name, e.TypeArgs)
 	case *Index:
 		return p.formatExpr(e.Subject, unaryPrec+1) + "[" + p.formatExpr(e.Index, 0) + "]"
 	case *SubSlice:
@@ -547,9 +548,9 @@ func (p *metallPrinter) formatExpr(e Expr, minPrec int) string { //nolint:funlen
 			s = "unsafe "
 		}
 		if e.Fill != nil {
-			return fmt.Sprintf("%s[%d of %s]", s, e.Len, p.formatExpr(e.Fill, 0))
+			return fmt.Sprintf("%s[%s of %s]", s, p.formatTypeExpr(e.Len), p.formatExpr(e.Fill, 0))
 		}
-		return fmt.Sprintf("%s[%d uninit %s]", s, e.Len, p.formatTypeExpr(e.Elem))
+		return fmt.Sprintf("%s[%s uninit %s]", s, p.formatTypeExpr(e.Len), p.formatTypeExpr(e.Elem))
 	case *Closure:
 		return p.formatClosure(e)
 	case *If, *Match, *Try, *Loop, *ForIn, *Block, *Let, *AllocatorLet, *Assign,
@@ -620,6 +621,17 @@ func (p *metallPrinter) formatTypeArgs(args []TypeExpr) string {
 	return "<" + p.formatTypeList(args, ", ") + ">"
 }
 
+// Spell the arguments a name in expression position takes.
+//
+// A type name takes them directly (`Box<Int>`), a function name after the `.`
+// separator (`id.<Int>`), which is what keeps the `<` from being a comparison.
+func (p *metallPrinter) formatNameArgs(name string, args []TypeExpr) string {
+	if len(args) > 0 && !unicode.IsUpper(rune(name[0])) {
+		return "." + p.formatTypeArgs(args)
+	}
+	return p.formatTypeArgs(args)
+}
+
 func (p *metallPrinter) formatTypeList(types []TypeExpr, sep string) string {
 	parts := make([]string, 0, len(types))
 	for _, t := range types {
@@ -659,7 +671,9 @@ func (p *metallPrinter) formatTypeExpr(t TypeExpr) string {
 		}
 		return "[]" + p.formatTypeExpr(t.Elem)
 	case *ArrayType:
-		return fmt.Sprintf("[%d]%s", t.Len, p.formatTypeExpr(t.Elem))
+		return "[" + p.formatTypeExpr(t.Len) + "]" + p.formatTypeExpr(t.Elem)
+	case *ValueType:
+		return t.Value.String()
 	case *FunType:
 		s := ""
 		switch t.Sync {

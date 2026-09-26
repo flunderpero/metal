@@ -97,7 +97,7 @@ fun main() void {
 
         -- read it again
         sut = try fs.File.open(path, fs.FileOpenMode.read, @local)
-        let buf = unsafe @local.slice_uninit<U8>(1024)
+        let buf = unsafe @local.slice_uninit.<U8>(1024)
         let read_bytes = try sut.read(buf)
         let read_str = Str.from_utf8_lossy(read_bytes, @local)
         try sut.close()
@@ -121,7 +121,7 @@ fun main() void {
     })
     file_suite.test("read_file and write_file large file", fun() !void {
         let @local = Arena()
-        let content = @local.slice<U8>(65000, 0)
+        let content = @local.slice.<U8>(65000, 0)
         for i in 0..content.len {
             content[i] = (i % 255).to_u8_wrapping()
         }

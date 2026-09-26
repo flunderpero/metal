@@ -78,7 +78,9 @@
 ; >>> Generics
 
 (type_parameter name: (type_identifier) @type.definition)
+(type_parameter name: (identifier) @variable.parameter)
 (type_arguments (simple_type (type_identifier) @type))
+(generic_type (type_identifier) @type)
 (type_parameters ["<" ">"] @punctuation.bracket)
 (type_arguments ["<" ">"] @punctuation.bracket)
 
@@ -183,6 +185,8 @@
 
 (call_expression callee: (identifier) @function.call)
 (call_expression callee: (field_access field: (identifier) @function.method))
+(instantiation function: (identifier) @function.call)
+(instantiation function: (field_access field: (identifier) @function.method))
 
 ; >>> Field access
 

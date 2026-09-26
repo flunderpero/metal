@@ -56,7 +56,7 @@ fun main() void {
 
     sha256_suite.test("streaming equals one-shot", fun() {
         let @local = Arena()
-        mut data = @local.slice<U8>(150, 0)
+        mut data = @local.slice.<U8>(150, 0)
         for i in 0..data.len {
             data[i] = i.to_u8_wrapping()
         }

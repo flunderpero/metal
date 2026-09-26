@@ -6,7 +6,7 @@ fun main() void {
     let suite = test.Suite.new("Set", @local)
     suite.test("happy path", fun() !void {
         let @local = Arena()
-        let sut = Set.new<Int>(4, @local)
+        let sut = Set<Int>.new(4, @local)
         try test.eq(0, sut.len())
 
         sut.add(1)

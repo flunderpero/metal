@@ -15,7 +15,7 @@ pub fun main() void {
 
     let out = when {
     case mode.eq("bulk"):
-        mut data = unsafe @a.slice_uninit<U8>(bulk_len)
+        mut data = unsafe @a.slice_uninit.<U8>(bulk_len)
         for i in 0..bulk_len {
             data[i] = (i % 256).to_u8_wrapping()
         }
@@ -36,7 +36,7 @@ pub fun main() void {
         }
         fmt.hex_str(acc[..], @a)
     case mode.eq("chunked"):
-        mut data = unsafe @a.slice_uninit<U8>(chunked_len)
+        mut data = unsafe @a.slice_uninit.<U8>(chunked_len)
         for i in 0..chunked_len {
             data[i] = (i % 256).to_u8_wrapping()
         }

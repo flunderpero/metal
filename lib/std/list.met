@@ -8,13 +8,13 @@ pub nocopy struct List<T> {
 }
 
 pub fun List.new(initial_capacity Int, @a Arena) &mut List {
-    let data = unsafe @a.slice_uninit<T>(initial_capacity)
+    let data = unsafe @a.slice_uninit.<T>(initial_capacity)
     @a.new(List(0, data, @a))
 }
 
 --- Copy the slice and return a list. ---
 pub fun List.from_slice(slice []T, @a Arena) &mut List {
-    let data = unsafe @a.slice_uninit<T>(slice.len)
+    let data = unsafe @a.slice_uninit.<T>(slice.len)
     _ = data.set(slice)
     @a.new(List(slice.len, data, @a))
 }
@@ -59,7 +59,7 @@ pub fun List.swap(l &mut List, i1 Int, i2 Int) void {
 pub fun List.ensure_capacity(l &mut List, cap Int) void {
     if l.len + cap > l.data.len {
         let grow = cmp.max(l.len + cap, if l.len < 1024 { l.len * 2 } else { l.len * 3 / 2 })
-        l.data = unsafe l.@a.grow_uninit<T>(l.data, grow)
+        l.data = unsafe l.@a.grow_uninit.<T>(l.data, grow)
     }
 }
 

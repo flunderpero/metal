@@ -64,7 +64,7 @@ pub struct Buffer<T> {
 }
 
 pub fun Buffer.new(initial_capacity Int, @a Arena) &mut Buffer {
-    let data = List.new<T>(initial_capacity, @a)
+    let data = List<T>.new(initial_capacity, @a)
     @a.new(Buffer(data, 0))
 }
 
@@ -93,8 +93,8 @@ pub fun read_all<T, RC ReaderCloser<T>>(r &mut RC, cap_ Int, @a Arena) ![] mut T
 
     let cap = if cap_ < 0 { Int.max_value } else { cap_ }
     let @local = Arena()
-    let buf = unsafe @local.slice_uninit<T>(4096)
-    mut res = unsafe @local.slice_uninit<T>(0)
+    let buf = unsafe @local.slice_uninit.<T>(4096)
+    mut res = unsafe @local.slice_uninit.<T>(0)
 
     for {
         let to_read = if res.len + buf.len > cap { cap - res.len } else { buf.len }
@@ -105,7 +105,7 @@ pub fun read_all<T, RC ReaderCloser<T>>(r &mut RC, cap_ Int, @a Arena) ![] mut T
         if read.len == 0 {
             break 
         }
-        res = unsafe @local.grow_uninit<T>(res, res.len + read.len)
+        res = unsafe @local.grow_uninit.<T>(res, res.len + read.len)
         _ = res[res.len - read.len..].set(read)
     }
     res.copy(@a)

@@ -1,6 +1,8 @@
 package check
 
 import (
+	"slices"
+
 	"github.com/flunderpero/metall/metallc/internal/base"
 	"github.com/flunderpero/metall/metallc/internal/hir"
 	"github.com/flunderpero/metall/metallc/internal/types"
@@ -30,7 +32,7 @@ func (c *Checker) checkGenericCall(
 		// argument are both written here all the same, so each still reports
 		// what is wrong inside it.
 		for _, a := range findCalleeTypeArgs(e.Callee) {
-			_, _ = c.resolveType(a)
+			_, _ = c.resolveTypeArg(a)
 		}
 		for _, arg := range e.Args {
 			_, _ = c.check(arg.Value, nil)
@@ -114,31 +116,32 @@ func (c *Checker) resolveCallTypeArgs( //nolint:funlen // one linear pass per in
 	rejected := false
 	if explicit := findCalleeTypeArgs(e.Callee); len(explicit) > 0 {
 		declared := len(fun.TypeParams)
-		if len(explicit) != declared && len(explicit) != len(params) {
+		if len(explicit) != declared {
 			c.errorf(e.Callee, "type argument count mismatch: expected %d, got %d", declared, len(explicit))
 			// However many were written, each one either names a type or is
 			// reported, which is about what stands between the brackets and
 			// not about how many of them there are.
 			for _, a := range explicit {
-				_, _ = c.resolveType(a)
+				_, _ = c.resolveTypeArg(a)
 			}
 			return nil, checked, false
 		}
 		// FunTypeParams leads with the owner params, and explicit args fill
-		// the declared ones first.
-		targets := append(append([]*types.Type{}, params[len(params)-declared:]...), params[:len(params)-declared]...)
+		// the function's own, which come last.
+		own := params[len(params)-declared:]
 		// Each argument names a type of its own, and which param it fills in
 		// is the position it stands in, so one that could not be read says
 		// nothing about the next. All of them are read and all of them bind:
-		// in `g<Nope, Str>(1, 2)` the second argument is still Str and the
+		// in `g.<Nope, Str>(1, 2)` the second argument is still Str and the
 		// second parameter still holds `2` to it. The position that could not
 		// be read binds the error type, and the rules that would have to read
 		// it stand down.
 		for i, a := range explicit {
-			arg, _ := c.resolveType(a)
-			bindings[targets[i]] = arg
+			arg, _ := c.resolveTypeArg(a)
+			bindings[own[i]] = arg
 		}
 	}
+	c.bindSubjectArgs(e.Callee, params, bindings)
 	checked = map[hir.Expr]*types.Type{}
 	if len(bindings) < len(params) {
 		// Arguments that carry a type of their own go first, closure literals
@@ -251,18 +254,33 @@ func (c *Checker) resolveGenericFunValue(
 	e hir.Expr, args []hir.TypeExpr, fun *hir.Fun,
 ) (sig *types.Type, spelled bool, ok bool) {
 	params := c.info.FunTypeParams[fun]
+	bindings := map[*types.Type]*types.Type{}
+	c.bindSubjectArgs(e, params, bindings)
 	// However many were written, each one either names a type or is reported,
 	// which is about what stands between the brackets and not about how many
-	// of them there are.
-	typeArgs := make([]*types.Type, 0, len(args))
+	// of them there are. The written ones fill the function's own params,
+	// which come last.
+	own := params[len(params)-len(fun.TypeParams):]
+	explicit := make([]*types.Type, 0, len(args))
 	read := true
 	for _, a := range args {
-		arg, argOK := c.resolveType(a)
+		arg, argOK := c.resolveTypeArg(a)
 		read = read && argOK
-		typeArgs = append(typeArgs, arg)
+		explicit = append(explicit, arg)
 	}
-	if len(args) == 0 || len(args) != len(params) {
+	if len(explicit) != len(own) {
 		return nil, false, false
+	}
+	for i, arg := range explicit {
+		bindings[own[i]] = arg
+	}
+	typeArgs := make([]*types.Type, 0, len(params))
+	for _, p := range params {
+		bound, isBound := bindings[p]
+		if !isBound {
+			return nil, false, false
+		}
+		typeArgs = append(typeArgs, bound)
 	}
 	if !read {
 		return nil, true, false
@@ -274,6 +292,38 @@ func (c *Checker) resolveGenericFunValue(
 	sig = c.reg.Substitute(c.info.Funs[fun], m)
 	c.info.FunValues[e] = &Instantiation{Fun: fun, TypeArgs: typeArgs, Sig: sig}
 	return sig, true, true
+}
+
+// Bind the owner params a member's subject fixes.
+//
+// Through an instance of the owner (`List<Int>.new(..)`, `Digest<32>.zero`)
+// the instance's arguments are the owner's, the way a receiver's type is for
+// a method call. A base type or anything else fixes nothing, and an owner
+// param that is no param of the member is left alone.
+func (c *Checker) bindSubjectArgs(callee hir.Expr, params []*types.Type, bindings map[*types.Type]*types.Type) {
+	access, isAccess := callee.(*hir.FieldAccess)
+	if !isAccess {
+		return
+	}
+	subject := c.info.Types[access.Subject]
+	var ownerParams, args []*types.Type
+	if pt, isPtr := subject.Kind.(types.PtrType); isPtr && pt.Elem != nil {
+		// A raw pointer is structural, so `Ptr<U8>` carries its one argument
+		// on the type itself, and the placeholder declaration has the param.
+		b, isTypeRef := c.findTypeRefBinding(access.Subject)
+		if !isTypeRef {
+			return
+		}
+		ownerParams, args = c.typeParams[b.Decl], []*types.Type{pt.Elem}
+	} else if baseType, instanceArgs, isInstance := c.reg.InstanceArgs(subject); isInstance {
+		ownerParams, _ = c.reg.GenericParams(baseType)
+		args = instanceArgs
+	}
+	for i, p := range ownerParams {
+		if slices.Contains(params, p) {
+			bindings[p] = args[i]
+		}
+	}
 }
 
 // isEnumSubset reports whether the type is one enum of an open family, the
@@ -411,7 +461,7 @@ func unifyTypeArg(
 		return isPtr && pk.Mut == gk.Mut && unifyTypeArg(reg, pk.Elem, gk.Elem, bindings)
 	case types.ArrayType:
 		gk, isArray := got.Kind.(types.ArrayType)
-		return isArray && pk.Len == gk.Len && unifyTypeArg(reg, pk.Elem, gk.Elem, bindings)
+		return isArray && unifyTypeArg(reg, pk.Len, gk.Len, bindings) && unifyTypeArg(reg, pk.Elem, gk.Elem, bindings)
 	case types.FunType:
 		gk, isFun := got.Kind.(types.FunType)
 		if !isFun || len(pk.Params) != len(gk.Params) {

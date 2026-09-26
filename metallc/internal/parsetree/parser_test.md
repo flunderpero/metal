@@ -136,21 +136,6 @@ test.met:1:7: unexpected token: expected <type identifier> or &, got <number>
           ^^^
 ```
 
-**A type name cannot be assigned to**
-
-`Str` is capitalized, so it parses as a type, and the only thing that may follow a
-type here is a construction `(...)`.
-
-```metall
-{ Str = "hello" }
-```
-
-```error
-test.met:1:7: unexpected token: expected (, got =
-    { Str = "hello" }
-          ^
-```
-
 **Assignment is a statement, not an expression**
 
 ```metall
@@ -2697,7 +2682,7 @@ AllocatorVar(name=@b)
 **Heap alloc**
 
 ```metall
-@myalloc.new<Foo>(Foo())
+@myalloc.new.<Foo>(Foo())
 ```
 
 ```ast
@@ -2742,7 +2727,7 @@ Call()
 **Heap alloc from field**
 
 ```metall
-x.@myalloc.new<Foo>(Foo("hello"))
+x.@myalloc.new.<Foo>(Foo("hello"))
 ```
 
 ```ast
@@ -2779,7 +2764,8 @@ fun foo(a [5]Int) void {}
 ```ast
 Fun(name="foo")
   params=FunParam(name="a")
-    type=ArrayType(len=5)
+    type=ArrayType()
+      len=Int(value=5)
       type=SimpleType(name="Int")
   returnType=SimpleType(name="void")
   block=Block()
@@ -2794,8 +2780,10 @@ fun foo(a [3][4]Int) void {}
 ```ast
 Fun(name="foo")
   params=FunParam(name="a")
-    type=ArrayType(len=3)
-      type=ArrayType(len=4)
+    type=ArrayType()
+      len=Int(value=3)
+      type=ArrayType()
+        len=Int(value=4)
         type=SimpleType(name="Int")
   returnType=SimpleType(name="void")
   block=Block()
@@ -2826,7 +2814,8 @@ fun foo(a [3][]Int) void {}
 ```ast
 Fun(name="foo")
   params=FunParam(name="a")
-    type=ArrayType(len=3)
+    type=ArrayType()
+      len=Int(value=3)
       type=SliceType()
         type=SimpleType(name="Int")
   returnType=SimpleType(name="void")
@@ -3071,7 +3060,8 @@ Range(inclusive=false)
 ```
 
 ```ast
-ArrayConstruction(len=4)
+ArrayConstruction()
+  len=Int(value=4)
   fill=TypeConstruction()
     target=Ident(name="U8")
     args=Int(value=42)
@@ -3084,8 +3074,30 @@ unsafe [3 uninit Int]
 ```
 
 ```ast
-ArrayConstruction(len=3,unsafe=true)
+ArrayConstruction(unsafe=true)
+  len=Int(value=3)
   elem=SimpleType(name="Int")
+```
+
+**An array length is an integer literal or the name of a value parameter**
+
+The count of a construction is read as an expression first, and only a
+literal or a bare lowercase name is a length. Whether the name is a value
+parameter is the checker's to say.
+
+```metall
+{
+    let a = [size of U8(0)]
+    let b = [2 + 3 of U8(0)]
+}
+```
+
+```error
+test.met:3:14: array length must be an integer literal or a value parameter
+        let a = [size of U8(0)]
+        let b = [2 + 3 of U8(0)]
+                 ^^^^^
+    }
 ```
 
 **of is a keyword only right after the count, an identifier elsewhere**
@@ -3999,7 +4011,7 @@ fun foo(x Result<void>) void {}
 Fun(name="foo")
   params=FunParam(name="x")
     type=SimpleType(name="Result")
-      typeArgs=SimpleType(name="void")
+      typeArgs=Ident(name="void")
   returnType=SimpleType(name="void")
   block=Block()
 ```
@@ -4046,7 +4058,7 @@ TypeConstruction()
 **Call with type args**
 
 ```metall
-foo<Int>(42)
+foo.<Int>(42)
 ```
 
 ```ast
@@ -4059,7 +4071,7 @@ Call()
 **Call nested type args**
 
 ```metall
-foo<Bar<Int>>(42)
+foo.<Bar<Int>>(42)
 ```
 
 ```ast
@@ -4070,9 +4082,63 @@ Call()
   args=Int(value=42)
 ```
 
-A bare `<` either opens a type-argument list or compares. What follows decides: a
-capitalized name can start a type, a lowercase one cannot. A capitalized name that
-does not complete a `<...>` list leaves the `<` a comparison.
+**A member takes its arguments after the separator too**
+
+```metall
+p.map.<Int>(f)
+```
+
+```ast
+Call()
+  callee=FieldAccess(field=map)
+    target=Ident(name="p")
+    typeArgs=SimpleType(name="Int")
+  args=Ident(name="f")
+```
+
+**A type name takes its arguments directly, and a member may follow**
+
+```metall
+List<Int>.new(3)
+```
+
+```ast
+Call()
+  callee=FieldAccess(field=new)
+    target=Ident(name="List")
+      typeArgs=SimpleType(name="Int")
+  args=Int(value=3)
+```
+
+**A type member of a module takes its arguments directly**
+
+```metall
+io.Buffer<Int>.new(3)
+```
+
+```ast
+Call()
+  callee=FieldAccess(field=new)
+    target=FieldAccess(field=Buffer)
+      target=Ident(name="io")
+      typeArgs=SimpleType(name="Int")
+  args=Int(value=3)
+```
+
+**Arguments after the separator need a name to belong to**
+
+```metall
+f().<Int>
+```
+
+```error
+test.met:1:5: type arguments must directly follow a name
+    f().<Int>
+        ^
+```
+
+`<` after a lowercase name is a comparison, always: a function's arguments come
+after the `.` separator, so nothing has to look past the `<` to know.
 
 **A lowercase operand makes `<` a comparison**
 
@@ -4185,6 +4251,135 @@ Fun(name="foo")
     type=SimpleType(name="T")
   returnType=SimpleType(name="void")
   block=Block()
+```
+
+A lowercase parameter is a value parameter, and what follows its name is the
+value's type. Where a type argument goes, an integer literal or the name of a
+value parameter goes too, and an array length is the same thing.
+
+**Value param on a struct, used as an array length**
+
+```metall
+struct Digest<size Int> { data [size]U8 }
+```
+
+```ast
+Struct(name="Digest")
+  typeParams=TypeParam(name="size",value=true)
+    constraint=SimpleType(name="Int")
+  fields=StructField(name="data")
+    type=ArrayType()
+      len=Ident(name="size")
+      type=SimpleType(name="U8")
+```
+
+**Value param on a fun, used as an array fill count**
+
+```metall
+fun zero<size Int>() [size]U8 { [size of U8(0)] }
+```
+
+```ast
+Fun(name="zero")
+  typeParams=TypeParam(name="size",value=true)
+    constraint=SimpleType(name="Int")
+  returnType=ArrayType()
+    len=Ident(name="size")
+    type=SimpleType(name="U8")
+  block=Block()
+    exprs=ArrayConstruction()
+      len=Ident(name="size")
+      fill=TypeConstruction()
+        target=Ident(name="U8")
+        args=Int(value=0)
+```
+
+**A value argument is an integer literal**
+
+```metall
+let d Digest<32> = Digest<32>(x)
+```
+
+```ast
+Var(name="d")
+  type=SimpleType(name="Digest")
+    typeArgs=Int(value=32)
+  expr=TypeConstruction()
+    target=Ident(name="Digest")
+      typeArgs=Int(value=32)
+    args=Ident(name="x")
+```
+
+**A value argument after the separator**
+
+```metall
+zero.<32>()
+```
+
+```ast
+Call()
+  callee=Ident(name="zero")
+    typeArgs=Int(value=32)
+```
+
+**A value param may have a default**
+
+```metall
+struct Ring<T, size Int = 16> { items [size]T }
+```
+
+```ast
+Struct(name="Ring")
+  typeParams[0]=TypeParam(name="T")
+  typeParams[1]=TypeParam(name="size",value=true)
+    constraint=SimpleType(name="Int")
+    default=Int(value=16)
+  fields=StructField(name="items")
+    type=ArrayType()
+      len=Ident(name="size")
+      type=SimpleType(name="T")
+```
+
+**A value param is written with its type**
+
+```metall
+struct Digest<size> { data [size]U8 }
+```
+
+```error
+test.met:1:19: unexpected token: expected <type identifier> or &, got >
+    struct Digest<size> { data [size]U8 }
+                      ^
+```
+
+**A negative literal is not a value argument**
+
+```metall
+let d Digest<-1> = x
+```
+
+```error
+test.met:1:14: unexpected token: expected <type identifier> or &, got -
+    let d Digest<-1> = x
+                 ^
+```
+
+**A lowercase name is an argument, never a type**
+
+A value parameter's name stands where an argument or a length does. Written
+where a type must be, it is what any lowercase name would be there.
+
+```metall
+fun f<size Int>(x size) void {}
+```
+
+```error
+test.met:1:19: unexpected token: expected <type identifier> or &, got <identifier>
+    fun f<size Int>(x size) void {}
+                      ^^^^
+test.met:1:17: expected type, got <identifier>
+    fun f<size Int>(x size) void {}
+                    ^
 ```
 
 **A struct's type parameter cannot take type parameters of its own**
@@ -5021,7 +5216,7 @@ TypeConstruction()
 **Dot call with type args**
 
 ```metall
-lib.foo<Int>(42)
+lib.foo.<Int>(42)
 ```
 
 ```ast

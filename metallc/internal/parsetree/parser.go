@@ -515,23 +515,6 @@ func (p *Parser) ParseEnum() (NodeID, bool) {
 	), true
 }
 
-func (p *Parser) ParseTypeConstruction() (NodeID, bool) {
-	struct_, ok := p.expect(token.TypeIdent)
-	if !ok {
-		return ParseFailed, false
-	}
-	typeArgs, ok := p.parseTypeArgs(false)
-	if !ok {
-		return ParseFailed, false
-	}
-	ident := p.NewIdent(struct_.Value, typeArgs, struct_.Span.Combine(p.span()))
-	args, argNames, ok := p.ParseCallArgs()
-	if !ok {
-		return ParseFailed, false
-	}
-	return p.NewTypeConstruction(ident, args, argNames, struct_.Span.Combine(p.span())), true
-}
-
 func (p *Parser) ParseArrayLiteralOrConstruction() (NodeID, bool) {
 	t, ok := p.expect(token.LBracket)
 	if !ok {
@@ -802,14 +785,47 @@ func (p *Parser) ParsePostfixExpr(minPrecedence int) (NodeID, bool) { //nolint:f
 				expr = p.NewFieldAccess(expr, buildName(next), nil, span.Combine(p.span()))
 				continue
 			}
+			if next.Kind == token.Lt {
+				// `.<..>` hands explicit arguments to the name on its left:
+				// `id.<Int>(x)`, `@a.slice.<U8>(n)`. The name takes them as
+				// its own, so a call reads them off its callee.
+				typeArgs, ok := p.parseTypeArgs()
+				if !ok {
+					return ParseFailed, false
+				}
+				n := p.Node(expr)
+				switch kind := n.Kind.(type) {
+				case Ident:
+					if len(kind.TypeArgs) == 0 {
+						kind.TypeArgs = typeArgs
+						n.Kind = kind
+						n.Span = n.Span.Combine(p.span())
+						continue
+					}
+				case FieldAccess:
+					if len(kind.TypeArgs) == 0 {
+						kind.TypeArgs = typeArgs
+						n.Kind = kind
+						n.Span = n.Span.Combine(p.span())
+						continue
+					}
+				}
+				p.diagnostic(next.Span, "type arguments must directly follow a name")
+				return ParseFailed, false
+			}
 			if next.Kind != token.Ident && next.Kind != token.TypeIdent {
-				p.diagnostic(next.Span, "unexpected token: expected <identifier> or *, got %s", next.Kind)
+				p.diagnostic(next.Span, "unexpected token: expected <identifier>, * or <, got %s", next.Kind)
 				return ParseFailed, false
 			}
 			p.next()
-			typeArgs, ok := p.parseTypeArgs(true)
-			if !ok {
-				return ParseFailed, false
+			var typeArgs []NodeID
+			if next.Kind == token.TypeIdent {
+				// A type member takes its arguments directly, `io.List<Int>`,
+				// as a type name anywhere does.
+				typeArgs, ok = p.parseTypeArgs()
+				if !ok {
+					return ParseFailed, false
+				}
 			}
 			expr = p.NewFieldAccess(expr, buildName(next), typeArgs, span.Combine(p.span()))
 			continue
@@ -944,19 +960,14 @@ func (p *Parser) ParsePrimaryExpr(minPrecedence int) (NodeID, bool) { //nolint:f
 		}
 		expr = ident
 	case token.TypeIdent:
-		// Peek ahead: a `.` reads a member of the named type (`Foo.bar`), so
-		// the name stands alone and the postfix loop builds the access.
-		// Anything else is a type construction.
-		if next, ok := p.mayPeek1(); ok && next.Kind == token.Dot {
-			p.next()
-			expr = p.NewIdent(t.Value, nil, t.Span)
-		} else {
-			construction, ok := p.ParseTypeConstruction()
-			if !ok {
-				return ParseFailed, false
-			}
-			expr = construction
+		// A type name with its arguments, `Foo` or `Foo<Int>`. What is done
+		// with it is postfix: `(..)` constructs it, `.bar` reads a member.
+		p.next()
+		typeArgs, ok := p.parseTypeArgs()
+		if !ok {
+			return ParseFailed, false
 		}
+		expr = p.NewIdent(t.Value, typeArgs, t.Span.Combine(p.span()))
 	case token.AllocatorIdent:
 		p.next()
 		expr = p.NewIdent(t.Value, nil, t.Span)
@@ -1272,37 +1283,31 @@ func (p *Parser) ParseArrayOrSliceType() (NodeID, bool) {
 		return ParseFailed, false
 	}
 	span := t.Span
-	var len_ *int64
-	if next, ok := p.mayPeek(); ok && next.Kind == token.Number {
-		n, ok := p.expectNumber()
-		if !ok {
-			return ParseFailed, false
-		}
-		if !n.IsInt64() || n.Int64() <= 0 {
-			p.diagnostic(span, "invalid array length: %s", n)
-			return ParseFailed, false
-		}
-		v := n.Int64()
-		len_ = &v
-	}
-	if _, ok := p.expect(token.RBracket); !ok {
-		return ParseFailed, false
-	}
-	mut := false
-	if len_ == nil {
+	if next, ok := p.mayPeek(); ok && next.Kind == token.RBracket {
+		p.next()
+		mut := false
 		if next, ok := p.mayPeek(); ok && next.Kind == token.Mut {
 			mut = true
 			p.next()
 		}
+		typ, ok := p.ParseType()
+		if !ok {
+			return ParseFailed, false
+		}
+		return p.NewSliceType(typ, mut, span.Combine(p.span())), true
+	}
+	len_, ok := p.parseTypeArg()
+	if !ok {
+		return ParseFailed, false
+	}
+	if _, ok := p.expect(token.RBracket); !ok {
+		return ParseFailed, false
 	}
 	typ, ok := p.ParseType()
 	if !ok {
 		return ParseFailed, false
 	}
-	if len_ == nil {
-		return p.NewSliceType(typ, mut, span.Combine(p.span())), true
-	}
-	return p.NewArrayType(typ, *len_, span.Combine(p.span())), true
+	return p.NewArrayType(typ, len_, span.Combine(p.span())), true
 }
 
 func (p *Parser) ParseType() (NodeID, bool) { //nolint:funlen
@@ -1323,7 +1328,7 @@ func (p *Parser) ParseType() (NodeID, bool) { //nolint:funlen
 			if !ok {
 				return ParseFailed, false
 			}
-			typeArgs, ok := p.parseTypeArgs(false)
+			typeArgs, ok := p.parseTypeArgs()
 			if !ok {
 				return ParseFailed, false
 			}
@@ -1349,7 +1354,7 @@ func (p *Parser) ParseType() (NodeID, bool) { //nolint:funlen
 			}
 			segments = append(segments, buildName(next))
 		}
-		typeArgs, ok := p.parseTypeArgs(false)
+		typeArgs, ok := p.parseTypeArgs()
 		if !ok {
 			return ParseFailed, false
 		}
@@ -1606,11 +1611,7 @@ func (p *Parser) ParseIdent() (NodeID, bool) {
 	if !ok {
 		return ParseFailed, false
 	}
-	typeArgs, ok := p.parseTypeArgs(true)
-	if !ok {
-		return ParseFailed, false
-	}
-	return p.NewIdent(t.Value, typeArgs, t.Span.Combine(p.span())), true
+	return p.NewIdent(t.Value, nil, t.Span), true
 }
 
 // ParseNumber parses an integer literal with an optional leading `-`, folding it
@@ -2417,14 +2418,17 @@ func (p *Parser) parseAssignTail(lhs NodeID) (NodeID, bool) {
 	return lhs, true
 }
 
-// isStructTarget reports whether `x(..)` builds a type rather than calling a
-// function: a capitalized member of a module, `io.Printer(..)`.
+// Report whether `x(..)` builds a type rather than calling a function: a
+// capitalized name, `Point(..)`, or a capitalized member of a module,
+// `io.Printer(..)`.
 //
 // A qualified type names one module, so what the member is read off has to be
 // that module's name. `d.e.E(..)` reads a member of a value and calls it,
 // which is what stands written and the only reading later stages have.
 func (p *Parser) isStructTarget(nodeID NodeID) bool {
 	switch kind := p.Node(nodeID).Kind.(type) {
+	case Ident:
+		return len(kind.Name) > 0 && unicode.IsUpper(rune(kind.Name[0]))
 	case FieldAccess:
 		if _, namesModule := p.Node(kind.Target).Kind.(Ident); !namesModule {
 			return false
@@ -2447,12 +2451,19 @@ func (p *Parser) parseArrayConstruction(count NodeID, span base.Span) (NodeID, b
 		p.diagnostic(kw.Span, "unexpected token: expected of or uninit, got %s", kw.Kind)
 		return ParseFailed, false
 	}
-	intKind, ok := p.Node(count).Kind.(Int)
-	if !ok || !intKind.Value.IsInt64() || intKind.Value.Int64() <= 0 {
-		p.diagnostic(p.Node(count).Span, "array length must be a positive integer literal")
+	// The count was read as an expression, and only the two forms a length
+	// takes anywhere else are one: a literal, or a value parameter's name.
+	length := false
+	switch kind := p.Node(count).Kind.(type) {
+	case Int:
+		length = true
+	case Ident:
+		length = len(kind.TypeArgs) == 0
+	}
+	if !length {
+		p.diagnostic(p.Node(count).Span, "array length must be an integer literal or a value parameter")
 		return ParseFailed, false
 	}
-	length := intKind.Value.Int64()
 	if kw.Value == "of" {
 		value, ok := p.ParseExpr(0)
 		if !ok {
@@ -2461,7 +2472,7 @@ func (p *Parser) parseArrayConstruction(count NodeID, span base.Span) (NodeID, b
 		if _, ok := p.expect(token.RBracket); !ok {
 			return ParseFailed, false
 		}
-		return p.NewArrayFill(length, value, span.Combine(p.span())), true
+		return p.NewArrayFill(count, value, span.Combine(p.span())), true
 	}
 	elem, ok := p.ParseType()
 	if !ok {
@@ -2470,7 +2481,7 @@ func (p *Parser) parseArrayConstruction(count NodeID, span base.Span) (NodeID, b
 	if _, ok := p.expect(token.RBracket); !ok {
 		return ParseFailed, false
 	}
-	return p.NewArrayUninit(length, elem, span.Combine(p.span())), true
+	return p.NewArrayUninit(count, elem, span.Combine(p.span())), true
 }
 
 // closeTypeAngle takes the `>` that closes a type-argument or type-parameter
@@ -2523,12 +2534,22 @@ func (p *Parser) parseTypeParams() ([]NodeID, bool) {
 			}
 		}
 		isSync := p.parseSyncMode()
-		t, ok = p.expect(token.TypeIdent)
+		t, ok = p.next()
 		if !ok {
 			return nil, false
 		}
+		if t.Kind != token.TypeIdent && t.Kind != token.Ident {
+			kinds := token.PrettyPrintTokenKinds([]token.TokenKind{token.TypeIdent, token.Ident})
+			p.diagnostic(t.Span, "unexpected token: expected one of %s, got %s", kinds, t.Kind)
+			return nil, false
+		}
+		// A lowercase name declares a value parameter, and what follows it is
+		// the value's type, which is not optional the way a shape constraint
+		// is: `<size Int>`.
+		value := t.Kind == token.Ident
 		var constraint *NodeID
-		if next, ok := p.mayPeek(); ok && (next.Kind == token.TypeIdent || p.lookAhead(token.Ident, token.Dot)) {
+		if next, ok := p.mayPeek(); value ||
+			(ok && (next.Kind == token.TypeIdent || p.lookAhead(token.Ident, token.Dot))) {
 			c, ok := p.ParseType()
 			if !ok {
 				return nil, false
@@ -2538,7 +2559,7 @@ func (p *Parser) parseTypeParams() ([]NodeID, bool) {
 		var defaultType *NodeID
 		if next, ok := p.mayPeek(); ok && next.Kind == token.Eq {
 			p.next()
-			d, ok := p.ParseType()
+			d, ok := p.parseTypeArg()
 			if !ok {
 				return nil, false
 			}
@@ -2548,29 +2569,18 @@ func (p *Parser) parseTypeParams() ([]NodeID, bool) {
 			p.diagnostic(t.Span, "type parameters with defaults must be last")
 			return nil, false
 		}
-		params = append(params, p.NewTypeParam(buildName(t), constraint, defaultType, isSync, t.Span))
+		params = append(params, p.NewTypeParam(buildName(t), constraint, defaultType, isSync, value, t.Span))
 	}
 }
 
-// parseTypeArgs parses a `<...>` type-argument list. `<`/`>` are also comparison
-// operators, so in expression position (speculative=true) the list is parsed
-// speculatively: on any failure it rewinds and leaves the `<` to be a
-// comparison. The capitalization invariant makes this clean, a value argument
-// makes ParseType fail at once and `foo < Foo.bar` rewinds because `.bar` is
-// lowercase. In type/declaration position (speculative=false) a `<` is always a
-// type-argument list, so a failure is a real error.
-func (p *Parser) parseTypeArgs(speculative bool) ([]NodeID, bool) {
+// Parse a `<...>` argument list, or nothing when no `<` is ahead.
+//
+// `<` is also the comparison operator, so a list is only ever opened where a
+// comparison cannot stand: after a type name, in type position, and after the
+// `.` separator of `id.<Int>(x)`. Nothing has to look past the list to know
+// what it is.
+func (p *Parser) parseTypeArgs() ([]NodeID, bool) {
 	if t, ok := p.mayPeek(); !ok || t.Kind != token.Lt {
-		return nil, true
-	}
-	start := p.pos
-	diagStart := len(p.Diagnostics)
-	bail := func() ([]NodeID, bool) {
-		if !speculative {
-			return nil, false
-		}
-		p.pos = start
-		p.Diagnostics = p.Diagnostics[:diagStart]
 		return nil, true
 	}
 	open, _ := p.next()
@@ -2578,13 +2588,10 @@ func (p *Parser) parseTypeArgs(speculative bool) ([]NodeID, bool) {
 	for {
 		t, ok := p.mustPeek()
 		if !ok {
-			return bail()
+			return nil, false
 		}
 		if p.closeTypeAngle(t) {
 			if len(args) == 0 {
-				if speculative {
-					return bail()
-				}
 				p.diagnostic(open.Span.Combine(t.Span), "empty type argument list")
 				return nil, false
 			}
@@ -2592,15 +2599,36 @@ func (p *Parser) parseTypeArgs(speculative bool) ([]NodeID, bool) {
 		}
 		if len(args) > 0 {
 			if _, ok := p.expect(token.Comma); !ok {
-				return bail()
+				return nil, false
 			}
 		}
-		typ, ok := p.ParseType()
+		arg, ok := p.parseTypeArg()
 		if !ok {
-			return bail()
+			return nil, false
 		}
-		args = append(args, typ)
+		args = append(args, arg)
 	}
+}
+
+// Parse one argument of a `<...>` list, which is also what an array length is.
+//
+// It is a type, or a value: an integer literal or the lowercase name of a
+// value parameter.
+func (p *Parser) parseTypeArg() (NodeID, bool) {
+	t, ok := p.mustPeek()
+	if !ok {
+		return ParseFailed, false
+	}
+	switch t.Kind { //nolint:exhaustive
+	case token.Number:
+		return p.ParseNumber()
+	case token.Ident:
+		if !p.lookAhead(token.Ident, token.Dot) {
+			p.next()
+			return p.NewIdent(t.Value, nil, t.Span), true
+		}
+	}
+	return p.ParseType()
 }
 
 func (p *Parser) parseFunDecl() (FunDecl, base.Span, bool) {

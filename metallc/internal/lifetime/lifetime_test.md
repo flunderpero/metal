@@ -363,7 +363,7 @@ test.met:6:9: reference escaping its allocation scope (via block result)
 {
     let y = {
         let @a = Arena()
-        let x = @a.slice<Int>(5, 0)
+        let x = @a.slice.<Int>(5, 0)
         &x[0]
     }
 }
@@ -371,7 +371,7 @@ test.met:6:9: reference escaping its allocation scope (via block result)
 
 ```error
 test.met:5:9: reference escaping its allocation scope (via block result)
-            let x = @a.slice<Int>(5, 0)
+            let x = @a.slice.<Int>(5, 0)
             &x[0]
             ^^^^^
         }
@@ -383,8 +383,8 @@ test.met:5:9: reference escaping its allocation scope (via block result)
                 let @a = Arena()
                 ^^^^^^^^^^^^^^^^
       test.met:4:9: stored into `x` here
-                let x = @a.slice<Int>(5, 0)
-                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                let x = @a.slice.<Int>(5, 0)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       test.met:5:9: escapes here
                 &x[0]
                 ^^^^^
@@ -721,7 +721,7 @@ test.met:7:21: reference escaping its allocation scope (via mutation of outer va
     struct Foo { one Str }
     let x = {
         let @myalloc = Arena()
-        @myalloc.new<Foo>(Foo("hello"))
+        @myalloc.new.<Foo>(Foo("hello"))
     }
     x
 }
@@ -730,8 +730,8 @@ test.met:7:21: reference escaping its allocation scope (via mutation of outer va
 ```error
 test.met:5:9: reference escaping its allocation scope (via block result)
             let @myalloc = Arena()
-            @myalloc.new<Foo>(Foo("hello"))
-            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+            @myalloc.new.<Foo>(Foo("hello"))
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
         }
     trace:
       test.met:4:24: arena created here
@@ -741,8 +741,8 @@ test.met:5:9: reference escaping its allocation scope (via block result)
                 let @myalloc = Arena()
                 ^^^^^^^^^^^^^^^^^^^^^^
       test.met:5:9: escapes here
-                @myalloc.new<Foo>(Foo("hello"))
-                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                @myalloc.new.<Foo>(Foo("hello"))
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ```
 
 **heap alloc slice escapes**
@@ -751,7 +751,7 @@ test.met:5:9: reference escaping its allocation scope (via block result)
 {
     let x = {
         let @myalloc = Arena()
-        unsafe @myalloc.slice_uninit<Int>(5)
+        unsafe @myalloc.slice_uninit.<Int>(5)
     }
     x
 }
@@ -760,8 +760,8 @@ test.met:5:9: reference escaping its allocation scope (via block result)
 ```error
 test.met:4:16: reference escaping its allocation scope (via block result)
             let @myalloc = Arena()
-            unsafe @myalloc.slice_uninit<Int>(5)
-                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+            unsafe @myalloc.slice_uninit.<Int>(5)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
         }
     trace:
       test.met:3:24: arena created here
@@ -771,8 +771,8 @@ test.met:4:16: reference escaping its allocation scope (via block result)
                 let @myalloc = Arena()
                 ^^^^^^^^^^^^^^^^^^^^^^
       test.met:4:16: escapes here
-                unsafe @myalloc.slice_uninit<Int>(5)
-                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                unsafe @myalloc.slice_uninit.<Int>(5)
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ```
 
 **valid heap alloc through param**
@@ -780,7 +780,7 @@ test.met:4:16: reference escaping its allocation scope (via block result)
 ```metall
 {
     struct Foo { one Str }
-    fun foo(@a Arena) &Foo { @a.new<Foo>(Foo("hello")) }
+    fun foo(@a Arena) &Foo { @a.new.<Foo>(Foo("hello")) }
     let @a = Arena()
     let x = foo(@a)
 }
@@ -797,7 +797,7 @@ test.met:4:16: reference escaping its allocation scope (via block result)
     let @youralloc = Arena()
     let x = {
         let @myalloc = Arena()
-        @myalloc.new<Foo>(Foo("hello"))
+        @myalloc.new.<Foo>(Foo("hello"))
     }
     x
 }
@@ -806,8 +806,8 @@ test.met:4:16: reference escaping its allocation scope (via block result)
 ```error
 test.met:6:9: reference escaping its allocation scope (via block result)
             let @myalloc = Arena()
-            @myalloc.new<Foo>(Foo("hello"))
-            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+            @myalloc.new.<Foo>(Foo("hello"))
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
         }
     trace:
       test.met:5:24: arena created here
@@ -817,8 +817,8 @@ test.met:6:9: reference escaping its allocation scope (via block result)
                 let @myalloc = Arena()
                 ^^^^^^^^^^^^^^^^^^^^^^
       test.met:6:9: escapes here
-                @myalloc.new<Foo>(Foo("hello"))
-                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                @myalloc.new.<Foo>(Foo("hello"))
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ```
 
 **aliased inner allocator heap alloc escapes**
@@ -833,7 +833,7 @@ with `@inner` and cannot reach the outer binding `x`.
     let x = {
         let @inner = Arena()
         let @alias = @inner
-        @alias.new<Foo>(Foo("hello"))
+        @alias.new.<Foo>(Foo("hello"))
     }
 }
 ```
@@ -841,8 +841,8 @@ with `@inner` and cannot reach the outer binding `x`.
 ```error
 test.met:7:9: reference escaping its allocation scope (via block result)
             let @alias = @inner
-            @alias.new<Foo>(Foo("hello"))
-            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+            @alias.new.<Foo>(Foo("hello"))
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
         }
     trace:
       test.met:5:22: arena created here
@@ -855,8 +855,8 @@ test.met:7:9: reference escaping its allocation scope (via block result)
                 let @alias = @inner
                 ^^^^^^^^^^^^^^^^^^^
       test.met:7:9: escapes here
-                @alias.new<Foo>(Foo("hello"))
-                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                @alias.new.<Foo>(Foo("hello"))
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ```
 
 **aliased outer allocator heap alloc valid**
@@ -870,7 +870,7 @@ the outer binding `x`.
     let @outer = Arena()
     let x = {
         let @alias = @outer
-        @alias.new<Foo>(Foo("hello"))
+        @alias.new.<Foo>(Foo("hello"))
     }
 }
 ```
@@ -888,7 +888,7 @@ call and may be returned.
     struct Foo { one Str }
     fun foo(@a Arena) &Foo {
         let @b = @a
-        @b.new<Foo>(Foo("hello"))
+        @b.new.<Foo>(Foo("hello"))
     }
     let @a = Arena()
     let x = foo(@a)
@@ -903,7 +903,7 @@ call and may be returned.
 ```metall
 {
     struct Foo { one Str }
-    fun foo(@a Arena) &Foo { @a.new<Foo>(Foo("hello")) }
+    fun foo(@a Arena) &Foo { @a.new.<Foo>(Foo("hello")) }
     fun identity(a &Foo) &Foo { a }
     let x = {
         let @a = Arena()
@@ -951,7 +951,7 @@ test.met:9:9: reference escaping its allocation scope (via block result)
 ```metall
 {
     struct Foo { one Str }
-    fun foo(@a Arena) &Foo { @a.new<Foo>(Foo("hello")) }
+    fun foo(@a Arena) &Foo { @a.new.<Foo>(Foo("hello")) }
     let x = {
         let @youralloc = Arena()
         foo(@youralloc)
@@ -991,7 +991,7 @@ test.met:6:9: reference escaping its allocation scope (via block result)
     struct Foo { one Str }
     struct Bar { @myalloc Arena }
     fun foo(a Bar) &Foo {
-        a.@myalloc.new<Foo>(Foo("hello"))
+        a.@myalloc.new.<Foo>(Foo("hello"))
     }
     let x = {
         let @myalloc = Arena()
@@ -1037,7 +1037,7 @@ test.met:10:9: reference escaping its allocation scope (via block result)
     struct Bar { @myalloc Arena }
     let @myalloc = Arena()
     let x = Bar(@myalloc)
-    let y = x.@myalloc.new<Foo>(Foo("hello"))
+    let y = x.@myalloc.new.<Foo>(Foo("hello"))
 }
 ```
 
@@ -1052,7 +1052,7 @@ test.met:10:9: reference escaping its allocation scope (via block result)
     struct Bar { @myalloc Arena }
     struct Baz { one Bar }
     fun foo(a Baz) &Foo {
-        a.one.@myalloc.new<Foo>(Foo("hello"))
+        a.one.@myalloc.new.<Foo>(Foo("hello"))
     }
     let x = {
         let @myalloc = Arena()
@@ -1098,16 +1098,16 @@ test.met:11:9: reference escaping its allocation scope (via block result)
     let @a = Arena()
     let x = {
         let local = 123
-        @a.slice<Wrapper>(3, Wrapper(&local))
+        @a.slice.<Wrapper>(3, Wrapper(&local))
     }
 }
 ```
 
 ```error
-test.met:6:38: reference escaping its allocation scope (via arena allocation)
+test.met:6:39: reference escaping its allocation scope (via arena allocation)
             let local = 123
-            @a.slice<Wrapper>(3, Wrapper(&local))
-                                         ^^^^^^
+            @a.slice.<Wrapper>(3, Wrapper(&local))
+                                          ^^^^^^
         }
 ```
 
@@ -1119,16 +1119,16 @@ test.met:6:38: reference escaping its allocation scope (via arena allocation)
     let @a = Arena()
     let x = {
         let local = 123
-        @a.slice<Wrapper>(3, Wrapper(&local))
+        @a.slice.<Wrapper>(3, Wrapper(&local))
     }
 }
 ```
 
 ```error
-test.met:6:38: reference escaping its allocation scope (via arena allocation)
+test.met:6:39: reference escaping its allocation scope (via arena allocation)
             let local = 123
-            @a.slice<Wrapper>(3, Wrapper(&local))
-                                         ^^^^^^
+            @a.slice.<Wrapper>(3, Wrapper(&local))
+                                          ^^^^^^
         }
 ```
 
@@ -1139,16 +1139,16 @@ test.met:6:38: reference escaping its allocation scope (via arena allocation)
     let @a = Arena()
     let x = {
         let local = 123
-        @a.slice<&Int>(3, &local)
+        @a.slice.<&Int>(3, &local)
     }
 }
 ```
 
 ```error
-test.met:5:27: reference escaping its allocation scope (via arena allocation)
+test.met:5:28: reference escaping its allocation scope (via arena allocation)
             let local = 123
-            @a.slice<&Int>(3, &local)
-                              ^^^^^^
+            @a.slice.<&Int>(3, &local)
+                               ^^^^^^
         }
 ```
 
@@ -1159,16 +1159,16 @@ test.met:5:27: reference escaping its allocation scope (via arena allocation)
     let @a = Arena()
     let x = {
         let local = 123
-        @a.slice<&Int>(3, &local)
+        @a.slice.<&Int>(3, &local)
     }
 }
 ```
 
 ```error
-test.met:5:27: reference escaping its allocation scope (via arena allocation)
+test.met:5:28: reference escaping its allocation scope (via arena allocation)
             let local = 123
-            @a.slice<&Int>(3, &local)
-                              ^^^^^^
+            @a.slice.<&Int>(3, &local)
+                               ^^^^^^
         }
 ```
 
@@ -1814,7 +1814,7 @@ test.met:9:17: reference escaping its allocation scope (via mutation of outer va
     fun foo(a &mut Foo, b &Int) void { a.one = b }
     let @myalloc = Arena()
     mut x = 1
-    let y = @myalloc.new<Foo>(Foo(&mut x))
+    let y = @myalloc.new.<Foo>(Foo(&mut x))
     {
         mut z = 99
         foo(y, &z)
@@ -3913,10 +3913,10 @@ lib/lib.met:4:5: reference escaping its allocation scope (via block result)
 {
     struct W { data []Int }
     fun alloc_ints(@a Arena, n Int, default Int) []mut Int {
-        @a.slice<Int>(n, default)
+        @a.slice.<Int>(n, default)
     }
     fun alloc_ws(@a Arena, n Int, default W) []mut W {
-        @a.slice<W>(n, default)
+        @a.slice.<W>(n, default)
     }
     fun process(items []Int) void {
         let @a = Arena()
@@ -4131,7 +4131,7 @@ test.met:3:9: reference escaping its allocation scope (via block result)
 ```metall
 fun foo() void {
     let @a = Arena()
-    let alloc = fun[@a]() []Int { @a.slice<Int>(3, 0) }
+    let alloc = fun[@a]() []Int { @a.slice.<Int>(3, 0) }
     _ = alloc()
 }
 ```
@@ -4144,21 +4144,21 @@ fun foo() void {
 ```metall
 fun foo() fun() []Int {
     let @a = Arena()
-    fun[@a]() []Int { @a.slice<Int>(3, 0) }
+    fun[@a]() []Int { @a.slice.<Int>(3, 0) }
 }
 ```
 
 ```error
 test.met:3:5: a closure cannot outlive the frame its captures live on (via block result): box it with Arena.closure()
         let @a = Arena()
-        fun[@a]() []Int { @a.slice<Int>(3, 0) }
-        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        fun[@a]() []Int { @a.slice.<Int>(3, 0) }
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     }
 
 test.met:3:5: reference escaping its allocation scope (via block result)
         let @a = Arena()
-        fun[@a]() []Int { @a.slice<Int>(3, 0) }
-        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        fun[@a]() []Int { @a.slice.<Int>(3, 0) }
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     }
     trace:
       test.met:2:14: arena created here
@@ -4168,11 +4168,11 @@ test.met:3:5: reference escaping its allocation scope (via block result)
             let @a = Arena()
             ^^^^^^^^^^^^^^^^
       test.met:3:5: captured by a closure here
-            fun[@a]() []Int { @a.slice<Int>(3, 0) }
-            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+            fun[@a]() []Int { @a.slice.<Int>(3, 0) }
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       test.met:3:5: escapes here
-            fun[@a]() []Int { @a.slice<Int>(3, 0) }
-            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+            fun[@a]() []Int { @a.slice.<Int>(3, 0) }
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ```
 
 **closure with inferred types escapes ref via return**
@@ -4407,17 +4407,17 @@ use std.ffi
 
 fun leak() ffi.Ptr<Int> {
     let x = 42
-    ffi.ref_ptr<Int>(&x)
+    ffi.ref_ptr.<Int>(&x)
 }
 
 fun main() void { _ = leak() }
 ```
 
 ```error
-test.met:5:22: reference escaping its allocation scope (via block result)
+test.met:5:23: reference escaping its allocation scope (via block result)
         let x = 42
-        ffi.ref_ptr<Int>(&x)
-                         ^^
+        ffi.ref_ptr.<Int>(&x)
+                          ^^
     }
 ```
 
@@ -4428,8 +4428,8 @@ use std.ffi
 
 fun get_slice() []Int {
     let @a = Arena()
-    let data = @a.slice<Int>(3, 0)
-    let p = ffi.slice_ptr<Int>(data)
+    let data = @a.slice.<Int>(3, 0)
+    let p = ffi.slice_ptr.<Int>(data)
     unsafe p.as_slice(3)
 }
 
@@ -4438,7 +4438,7 @@ fun main() void { _ = get_slice() }
 
 ```error
 test.met:7:12: reference escaping its allocation scope (via block result)
-        let p = ffi.slice_ptr<Int>(data)
+        let p = ffi.slice_ptr.<Int>(data)
         unsafe p.as_slice(3)
                ^^^^^^^^^^^^^
     }
@@ -4450,11 +4450,11 @@ test.met:7:12: reference escaping its allocation scope (via block result)
             let @a = Arena()
             ^^^^^^^^^^^^^^^^
       test.met:5:5: stored into `data` here
-            let data = @a.slice<Int>(3, 0)
-            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+            let data = @a.slice.<Int>(3, 0)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       test.met:6:5: stored into `p` here
-            let p = ffi.slice_ptr<Int>(data)
-            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+            let p = ffi.slice_ptr.<Int>(data)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       test.met:7:12: escapes here
             unsafe p.as_slice(3)
                    ^^^^^^^^^^^^^
@@ -4485,9 +4485,9 @@ use std.ffi
 
 fun leak() ffi.Ptr<U8> {
     let @a = Arena()
-    let data = @a.slice<Int>(3, 0)
-    let p = ffi.slice_ptr<Int>(data)
-    unsafe p.cast_ptr<U8>()
+    let data = @a.slice.<Int>(3, 0)
+    let p = ffi.slice_ptr.<Int>(data)
+    unsafe p.cast_ptr.<U8>()
 }
 
 fun main() void { _ = leak() }
@@ -4495,9 +4495,9 @@ fun main() void { _ = leak() }
 
 ```error
 test.met:7:12: reference escaping its allocation scope (via block result)
-        let p = ffi.slice_ptr<Int>(data)
-        unsafe p.cast_ptr<U8>()
-               ^^^^^^^^^^^^^^^^
+        let p = ffi.slice_ptr.<Int>(data)
+        unsafe p.cast_ptr.<U8>()
+               ^^^^^^^^^^^^^^^^^
     }
     trace:
       test.met:4:14: arena created here
@@ -4507,14 +4507,14 @@ test.met:7:12: reference escaping its allocation scope (via block result)
             let @a = Arena()
             ^^^^^^^^^^^^^^^^
       test.met:5:5: stored into `data` here
-            let data = @a.slice<Int>(3, 0)
-            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+            let data = @a.slice.<Int>(3, 0)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       test.met:6:5: stored into `p` here
-            let p = ffi.slice_ptr<Int>(data)
-            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+            let p = ffi.slice_ptr.<Int>(data)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       test.met:7:12: escapes here
-            unsafe p.cast_ptr<U8>()
-                   ^^^^^^^^^^^^^^^^
+            unsafe p.cast_ptr.<U8>()
+                   ^^^^^^^^^^^^^^^^^
 ```
 
 **PtrMut.cast_ptr keeps the receiver's borrow of the arena**
@@ -4524,9 +4524,9 @@ use std.ffi
 
 fun leak() ffi.PtrMut<U8> {
     let @a = Arena()
-    let data = @a.slice<Int>(3, 0)
-    let p = ffi.slice_ptr_mut<Int>(data)
-    unsafe p.cast_ptr<U8>()
+    let data = @a.slice.<Int>(3, 0)
+    let p = ffi.slice_ptr_mut.<Int>(data)
+    unsafe p.cast_ptr.<U8>()
 }
 
 fun main() void { _ = leak() }
@@ -4534,9 +4534,9 @@ fun main() void { _ = leak() }
 
 ```error
 test.met:7:12: reference escaping its allocation scope (via block result)
-        let p = ffi.slice_ptr_mut<Int>(data)
-        unsafe p.cast_ptr<U8>()
-               ^^^^^^^^^^^^^^^^
+        let p = ffi.slice_ptr_mut.<Int>(data)
+        unsafe p.cast_ptr.<U8>()
+               ^^^^^^^^^^^^^^^^^
     }
     trace:
       test.met:4:14: arena created here
@@ -4546,14 +4546,14 @@ test.met:7:12: reference escaping its allocation scope (via block result)
             let @a = Arena()
             ^^^^^^^^^^^^^^^^
       test.met:5:5: stored into `data` here
-            let data = @a.slice<Int>(3, 0)
-            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+            let data = @a.slice.<Int>(3, 0)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       test.met:6:5: stored into `p` here
-            let p = ffi.slice_ptr_mut<Int>(data)
-            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+            let p = ffi.slice_ptr_mut.<Int>(data)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       test.met:7:12: escapes here
-            unsafe p.cast_ptr<U8>()
-                   ^^^^^^^^^^^^^^^^
+            unsafe p.cast_ptr.<U8>()
+                   ^^^^^^^^^^^^^^^^^
 ```
 
 **ffi.Ptr inside a struct keeps its lifetime through a `try` unwrap**
@@ -4568,8 +4568,8 @@ use std.ffi
 struct Box { p ffi.Ptr<Int> }
 
 fun alloc(@a Arena) !Box {
-    let s = unsafe @a.slice_uninit<Int>(1)
-    Box(ffi.slice_ptr_mut<Int>(s).as_ptr())
+    let s = unsafe @a.slice_uninit.<Int>(1)
+    Box(ffi.slice_ptr_mut.<Int>(s).as_ptr())
 }
 
 fun leak() !Box {
@@ -4627,7 +4627,7 @@ test.met:12:5: reference escaping its allocation scope (via block result)
     }
     let r = {
         let f = Foo()
-        bar<Foo>(f)
+        bar.<Foo>(f)
     }
     r
 }
@@ -4654,7 +4654,7 @@ test.met:9:18: reference escaping its allocation scope (via block result)
     mut y = Bar(&x)
     {
         let z = 99
-        baz<Foo>(Foo(&z), &mut y)
+        baz.<Foo>(Foo(&z), &mut y)
     }
 }
 ```
@@ -4675,16 +4675,16 @@ test.met:9:18: reference escaping its allocation scope (via block result)
     mut y = Bar(&x)
     {
         let z = 99
-        baz<Foo>(Foo(&z), &mut y)
+        baz.<Foo>(Foo(&z), &mut y)
     }
 }
 ```
 
 ```error
-test.met:11:22: reference escaping its allocation scope (via mutation of outer variable)
+test.met:11:23: reference escaping its allocation scope (via mutation of outer variable)
             let z = 99
-            baz<Foo>(Foo(&z), &mut y)
-                         ^^
+            baz.<Foo>(Foo(&z), &mut y)
+                          ^^
         }
 ```
 
@@ -4711,7 +4711,7 @@ does not reach `f`. A `&mut self` parameter alone is not a store.
     }
 
     mut f = Foo(0)
-    bar<Foo>(&mut f)
+    bar.<Foo>(&mut f)
 }
 ```
 
@@ -4759,7 +4759,7 @@ does not reach `f`. A `&mut self` parameter alone is not a store.
     }
     let z = 0
     mut f = Foo(&z)
-    bar<Foo>(&mut f)
+    bar.<Foo>(&mut f)
 }
 ```
 
@@ -5082,7 +5082,7 @@ test.met:9:31: parameter "inner" must not escape through a capture
         t.do(&a)
     }
     mut f = Foo(0)
-    bar<Foo>(&mut f)
+    bar.<Foo>(&mut f)
 }
 ```
 
@@ -5339,7 +5339,7 @@ test.met:8:9: reference escaping its allocation scope (via mutation of outer var
 let g = 0
 fun id<T>(x &T) noescape &T { x }
 fun keep<T>(x &T) noescape T { x.* }
-fun main() void { let _ = id<Int>(&g).* }
+fun main() void { let _ = id.<Int>(&g).* }
 ```
 
 ```error
@@ -5662,16 +5662,16 @@ fun main() void {
     mut sink = &g
     {
         let inner = 5
-        sink = unbox<&Int>(Box<&Int>(&inner))
+        sink = unbox.<&Int>(Box<&Int>(&inner))
     }
 }
 ```
 
 ```error
-test.met:8:38: reference escaping its allocation scope (via mutation of outer variable)
+test.met:8:39: reference escaping its allocation scope (via mutation of outer variable)
             let inner = 5
-            sink = unbox<&Int>(Box<&Int>(&inner))
-                                         ^^^^^^
+            sink = unbox.<&Int>(Box<&Int>(&inner))
+                                          ^^^^^^
         }
 ```
 
@@ -5683,7 +5683,7 @@ fun borrow<T>(x &T) noescape &T { x }
 fun main() void {
     mut sink = &g
     {
-        sink = borrow<Int>(&g)
+        sink = borrow.<Int>(&g)
     }
 }
 ```
@@ -5691,8 +5691,8 @@ fun main() void {
 ```error
 test.met:6:9: reference escaping its allocation scope (via mutation of outer variable)
         {
-            sink = borrow<Int>(&g)
-            ^^^^^^^^^^^^^^^^^^^^^^
+            sink = borrow.<Int>(&g)
+            ^^^^^^^^^^^^^^^^^^^^^^^
         }
 ```
 
@@ -5702,7 +5702,7 @@ test.met:6:9: reference escaping its allocation scope (via mutation of outer var
 let g = 0
 fun borrow<T>(x &T) noescape &T { x }
 fun main() void {
-    let _ = borrow<Int>(&g).*
+    let _ = borrow.<Int>(&g).*
 }
 ```
 
@@ -5714,18 +5714,18 @@ fun main() void {
 ```metall module
 let g = 0
 fun deep<T>(x &T, n Int) noescape &T {
-    if n <= 0 { x } else { deep<T>(x, n - 1) }
+    if n <= 0 { x } else { deep.<T>(x, n - 1) }
 }
 fun main() void {
-    let _ = deep<Int>(&g, 3).*
+    let _ = deep.<Int>(&g, 3).*
 }
 ```
 
 ```error
 test.met:3:28: reference escaping its allocation scope (via block result)
     fun deep<T>(x &T, n Int) noescape &T {
-        if n <= 0 { x } else { deep<T>(x, n - 1) }
-                               ^^^^^^^^^^^^^^^^^
+        if n <= 0 { x } else { deep.<T>(x, n - 1) }
+                               ^^^^^^^^^^^^^^^^^^
     }
 ```
 
@@ -5779,7 +5779,7 @@ fun peek<T Reader>(r &T) Int {
 
 fun main() void {
     let f = File(3)
-    DebugIntern.print_int(peek<File>(&f))
+    DebugIntern.print_int(peek.<File>(&f))
 }
 ```
 
@@ -5878,7 +5878,7 @@ test.met:6:24: reference escaping its allocation scope (via block result)
         t.do(&a)
     }
     mut b = Bag(&0)
-    caller<Bag>(&mut b)
+    caller.<Bag>(&mut b)
 }
 ```
 
@@ -5926,7 +5926,7 @@ test.met:8:16: reference escaping its allocation scope (via deref assignment)
     struct Box { p &Int }
     let @a = Arena()
     mut seed = 0
-    let b = @a.new<Box>(Box(&seed))
+    let b = @a.new.<Box>(Box(&seed))
     {
         mut w = 99
         let pp = &mut b.p
@@ -5949,7 +5949,7 @@ test.met:9:16: reference escaping its allocation scope (via deref assignment)
 {
     struct Box { p &Int }
     let @a = Arena()
-    let inner = @a.new<Int>(0)
+    let inner = @a.new.<Int>(0)
     mut holder = Box(inner)
     let b = &mut holder
     {
@@ -5980,7 +5980,7 @@ that is an escape.
     struct Box { p &Int }
     let @a = Arena()
     mut seed = 0
-    let b = @a.new<Box>(Box(&seed))
+    let b = @a.new.<Box>(Box(&seed))
     for &x in [1, 2, 3] {
         let pp = &mut b.p
         pp.* = x
@@ -6000,8 +6000,8 @@ write. `pp` still names the arena field, and `&w` dies with the inner block.
 {
     struct Box { p &Int }
     let @a = Arena()
-    let inner = @a.new<Int>(0)
-    let b = @a.new<Box>(Box(inner))
+    let inner = @a.new.<Int>(0)
+    let b = @a.new.<Box>(Box(inner))
     {
         mut w = 99
         let pp = &mut b.p
@@ -6024,8 +6024,8 @@ test.met:9:16: reference escaping its allocation scope (via deref assignment)
 {
     struct Box { p &Int }
     let @a = Arena()
-    let inner = @a.new<Int>(0)
-    let b = @a.new<Box>(Box(inner))
+    let inner = @a.new.<Int>(0)
+    let b = @a.new.<Box>(Box(inner))
     mut w = 99
     let pp = &mut b.p
     pp.* = &w
@@ -6045,14 +6045,14 @@ route is reported.
 {
     struct Box { p &Int }
     let @outer = Arena()
-    let oi = @outer.new<Int>(0)
-    let bo = @outer.new<Box>(Box(oi))
+    let oi = @outer.new.<Int>(0)
+    let bo = @outer.new.<Box>(Box(oi))
     {
         mut mid = 7
         {
             let @inner = Arena()
-            let ii = @inner.new<Int>(0)
-            let bi = @inner.new<Box>(Box(ii))
+            let ii = @inner.new.<Int>(0)
+            let bi = @inner.new.<Box>(Box(ii))
             let sel = if true { bo } else { bi }
             let pp = &mut sel.p
             pp.* = &mid
@@ -6106,8 +6106,8 @@ because on the `@outer` route the reference stays readable after `mid` is gone.
 {
     struct Box { p &Int }
     let @outer = Arena()
-    let oi = @outer.new<Int>(0)
-    let bh = @outer.new<Box>(Box(oi))
+    let oi = @outer.new.<Int>(0)
+    let bh = @outer.new.<Box>(Box(oi))
     {
         mut mid = 7
         {
@@ -6298,14 +6298,14 @@ The array the source slice covers is not, and no copy points into it.
     struct Shape { points []Int }
     struct Sprite { shapes []Shape }
     fun new_sprite(shapes []Shape, @a Arena) Sprite {
-        let copy = unsafe @a.slice_uninit<Shape>(shapes.len)
+        let copy = unsafe @a.slice_uninit.<Shape>(shapes.len)
         for i in 0..shapes.len {
             copy[i] = shapes[i]
         }
         Sprite(copy)
     }
     fun make_shape(@a Arena) Shape {
-        let pts = @a.slice<Int>(3, 0)
+        let pts = @a.slice.<Int>(3, 0)
         Shape(pts)
     }
     fun build(@a Arena) Sprite {
@@ -6328,7 +6328,7 @@ not dangle.
     fun first(s []&Int) &Int { s[0] }
     fun get(target &Int) &Int {
         let @a = Arena()
-        let arr = @a.slice<&Int>(1, target)
+        let arr = @a.slice.<&Int>(1, target)
         first(arr)
     }
 }
@@ -6348,14 +6348,14 @@ longer-lived `@a` still escapes.
     struct Shape { points []Int }
     struct Sprite { shapes []Shape }
     fun new_sprite(shapes []Shape, @a Arena) Sprite {
-        let copy = unsafe @a.slice_uninit<Shape>(shapes.len)
+        let copy = unsafe @a.slice_uninit.<Shape>(shapes.len)
         for i in 0..shapes.len {
             copy[i] = shapes[i]
         }
         Sprite(copy)
     }
     fun make_shape(@a Arena) Shape {
-        let pts = @a.slice<Int>(3, 0)
+        let pts = @a.slice.<Int>(3, 0)
         Shape(pts)
     }
     fun bad(@a Arena) Sprite {
@@ -6407,17 +6407,17 @@ slice's backing, or a stack-backed slice would outlive its frame inside the box.
     fun leak(@a Arena) void {
         let b = {
             mut buf = [U8(1), U8(2)]
-            @a.new<Box>(Box(buf[..]))
+            @a.new.<Box>(Box(buf[..]))
         }
     }
 }
 ```
 
 ```error
-test.met:6:29: reference escaping its allocation scope (via arena allocation)
+test.met:6:30: reference escaping its allocation scope (via arena allocation)
                 mut buf = [U8(1), U8(2)]
-                @a.new<Box>(Box(buf[..]))
-                                ^^^^^^^
+                @a.new.<Box>(Box(buf[..]))
+                                 ^^^^^^^
             }
 ```
 
@@ -6431,7 +6431,7 @@ box, and none of the argument's borrow may be dropped on the way in.
 {
     struct Box { p &Int }
     fun boxed(p &Int, @a Arena) &Box {
-        @a.new<Box>(Box(p))
+        @a.new.<Box>(Box(p))
     }
     fun leak(@a Arena) void {
         let b = {
@@ -6865,7 +6865,7 @@ test.met:5:21: reference escaping its allocation scope (via block result)
 {
     struct H { f fun() &Int }
     fun boxit(c fun() &Int, @a Arena) &H {
-        @a.new<H>(H(c))
+        @a.new.<H>(H(c))
     }
     fun leak(@a Arena) &Int {
         mut x = 1
@@ -7620,9 +7620,9 @@ arena memory is fine. What would not be fine is the arena coming to point at
         count Int
     }
     fun fill(@a Arena) Bag {
-        mut bag = Bag(@a.slice<Int>(1, 0), 0)
+        mut bag = Bag(@a.slice.<Int>(1, 0), 0)
         let g = fun[@a, &mut bag]() void {
-            bag.items = @a.slice<Int>(3, 7)
+            bag.items = @a.slice.<Int>(3, 7)
         }
         g()
         bag
@@ -7646,9 +7646,9 @@ carry slices of `@local`, which is gone by then.
     }
     fun leak(@outer Arena) Bag {
         let @local = Arena()
-        mut bag = Bag(@outer.slice<Int>(1, 0), 0)
+        mut bag = Bag(@outer.slice.<Int>(1, 0), 0)
         let g = fun[@local, &mut bag]() void {
-            bag.items = @local.slice<Int>(3, 7)
+            bag.items = @local.slice.<Int>(3, 7)
         }
         g()
         bag
@@ -7672,13 +7672,13 @@ test.met:13:9: reference escaping its allocation scope (via block result)
       test.met:9:17: captured by a closure here
                 let g = fun[@local, &mut bag]() void {
                         ^
-                    bag.items = @local.slice<Int>(3, 7)
+                    bag.items = @local.slice.<Int>(3, 7)
                 }
                 ^
       test.met:9:17: written through a capture here
                 let g = fun[@local, &mut bag]() void {
                         ^
-                    bag.items = @local.slice<Int>(3, 7)
+                    bag.items = @local.slice.<Int>(3, 7)
                 }
                 ^
       test.met:13:9: escapes here

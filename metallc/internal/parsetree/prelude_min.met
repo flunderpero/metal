@@ -268,7 +268,7 @@ pub nocopy struct StrWriter {
 }
 
 pub fun StrWriter.new(capacity Int, @a Arena) &mut StrWriter {
-    let out = unsafe @a.slice_uninit<U8>(capacity)
+    let out = unsafe @a.slice_uninit.<U8>(capacity)
     @a.new(StrWriter(out, 0, @a))
 }
 
@@ -315,7 +315,7 @@ pub fun StrWriter.advance(sw &mut StrWriter, n Int) void {
 
 fun StrWriter.ensure_capacity(sw &mut StrWriter, n Int) void {
     if sw.out.len - sw.len < n {
-        sw.out = unsafe sw.@a.grow_uninit<U8>(sw.out, (sw.len + n) * 2)
+        sw.out = unsafe sw.@a.grow_uninit.<U8>(sw.out, (sw.len + n) * 2)
     }
 }
 

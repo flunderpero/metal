@@ -828,7 +828,7 @@ fun main() void {
     let fmt_into_suite = test.Suite.new("fmt_into", @local)
     fmt_into_suite.test("Int.fmt_into (happy path)", fun() !void {
         let @local = Arena()
-        mut buf = @local.slice<U8>(66, 0)
+        mut buf = @local.slice.<U8>(66, 0)
 
         try test.eq(Option(4), 1234.fmt_into(buf))
         try test.eq("1234", Str.from_utf8_lossy(buf[0..4], @local))
@@ -841,14 +841,14 @@ fun main() void {
     })
     fmt_into_suite.test("Int.fmt_into (dst too small)", fun() !void {
         let @local = Arena()
-        mut buf = @local.slice<U8>(2, 0)
+        mut buf = @local.slice.<U8>(2, 0)
 
         try test.eq(Option<Int>(None()), 1234.fmt_into(buf))
         try test.eq([U8(0), 0][..], buf)
     })
     fmt_into_suite.test("Int.fmt_into (min_width)", fun() !void {
         let @local = Arena()
-        mut buf = @local.slice<U8>(66, 0)
+        mut buf = @local.slice.<U8>(66, 0)
 
         -- Less that actual width is just ignored.
         try test.eq(Option(4), 1234.fmt_into(buf, 10, false, 3))
@@ -869,7 +869,7 @@ fun main() void {
     })
     fmt_into_suite.test("Int.fmt_into (min and max, all bases)", fun() !void {
         let @local = Arena()
-        mut buf = @local.slice<U8>(66, 0)
+        mut buf = @local.slice.<U8>(66, 0)
 
         -- Max value, all bases.
         try test.eq(Option(63), Int(0x7FFF_FFFF_FFFF_FFFF).fmt_into(buf, 2))
@@ -901,7 +901,7 @@ fun main() void {
     })
     fmt_into_suite.test("U64.fmt_into (happy path)", fun() !void {
         let @local = Arena()
-        mut buf = @local.slice<U8>(66, 0)
+        mut buf = @local.slice.<U8>(66, 0)
 
         try test.eq(Option(4), U64(1234).fmt_into(buf))
         try test.eq("1234", Str.from_utf8_lossy(buf[0..4], @local))
@@ -911,14 +911,14 @@ fun main() void {
     })
     fmt_into_suite.test("U64.fmt_into (dst too small)", fun() !void {
         let @local = Arena()
-        mut buf = @local.slice<U8>(2, 0)
+        mut buf = @local.slice.<U8>(2, 0)
 
         try test.eq(Option<Int>(None()), U64(1234).fmt_into(buf))
         try test.eq([U8(0), 0][..], buf)
     })
     fmt_into_suite.test("U64.fmt_into (min_width)", fun() !void {
         let @local = Arena()
-        mut buf = @local.slice<U8>(66, 0)
+        mut buf = @local.slice.<U8>(66, 0)
 
         -- Less that actual width is just ignored.
         try test.eq(Option(4), U64(1234).fmt_into(buf, 10, false, 3))
@@ -935,7 +935,7 @@ fun main() void {
     })
     fmt_into_suite.test("U64.fmt_into (min and max, all bases)", fun() !void {
         let @local = Arena()
-        mut buf = @local.slice<U8>(66, 0)
+        mut buf = @local.slice.<U8>(66, 0)
 
         -- Min value (0), all bases.
         try test.eq(Option(1), U64(0).fmt_into(buf, 2))
@@ -963,7 +963,7 @@ fun main() void {
     })
     fmt_into_suite.test("I8.fmt_into", fun() !void {
         let @local = Arena()
-        mut buf = @local.slice<U8>(66, 0)
+        mut buf = @local.slice.<U8>(66, 0)
 
         try test.eq(Option(3), I8(127).fmt_into(buf))
         try test.eq("127", Str.from_utf8_lossy(buf[0..3], @local))
@@ -973,7 +973,7 @@ fun main() void {
     })
     fmt_into_suite.test("I16.fmt_into", fun() !void {
         let @local = Arena()
-        mut buf = @local.slice<U8>(66, 0)
+        mut buf = @local.slice.<U8>(66, 0)
 
         try test.eq(Option(5), I16(32767).fmt_into(buf))
         try test.eq("32767", Str.from_utf8_lossy(buf[0..5], @local))
@@ -983,7 +983,7 @@ fun main() void {
     })
     fmt_into_suite.test("I32.fmt_into", fun() !void {
         let @local = Arena()
-        mut buf = @local.slice<U8>(66, 0)
+        mut buf = @local.slice.<U8>(66, 0)
 
         try test.eq(Option(10), I32(2147483647).fmt_into(buf))
         try test.eq("2147483647", Str.from_utf8_lossy(buf[0..10], @local))
@@ -993,7 +993,7 @@ fun main() void {
     })
     fmt_into_suite.test("U8.fmt_into", fun() !void {
         let @local = Arena()
-        mut buf = @local.slice<U8>(66, 0)
+        mut buf = @local.slice.<U8>(66, 0)
 
         try test.eq(Option(3), U8(255).fmt_into(buf))
         try test.eq("255", Str.from_utf8_lossy(buf[0..3], @local))
@@ -1003,7 +1003,7 @@ fun main() void {
     })
     fmt_into_suite.test("U16.fmt_into", fun() !void {
         let @local = Arena()
-        mut buf = @local.slice<U8>(66, 0)
+        mut buf = @local.slice.<U8>(66, 0)
 
         try test.eq(Option(5), U16(65535).fmt_into(buf))
         try test.eq("65535", Str.from_utf8_lossy(buf[0..5], @local))
@@ -1013,7 +1013,7 @@ fun main() void {
     })
     fmt_into_suite.test("U32.fmt_into", fun() !void {
         let @local = Arena()
-        mut buf = @local.slice<U8>(66, 0)
+        mut buf = @local.slice.<U8>(66, 0)
 
         try test.eq(Option(10), U32(4294967295).fmt_into(buf))
         try test.eq("4294967295", Str.from_utf8_lossy(buf[0..10], @local))
@@ -1024,7 +1024,7 @@ fun main() void {
 
     fmt_into_suite.test("U128.fmt_into", fun() !void {
         let @local = Arena()
-        mut buf = @local.slice<U8>(140, 0)
+        mut buf = @local.slice.<U8>(140, 0)
 
         try test.eq(Option(1), U128(0).fmt_into(buf))
         try test.eq("0", Str.from_utf8_lossy(buf[0..1], @local))
@@ -1045,7 +1045,7 @@ fun main() void {
     })
     fmt_into_suite.test("I128.fmt_into", fun() !void {
         let @local = Arena()
-        mut buf = @local.slice<U8>(140, 0)
+        mut buf = @local.slice.<U8>(140, 0)
 
         try test.eq(Option(1), I128(0).fmt_into(buf))
         try test.eq("0", Str.from_utf8_lossy(buf[0..1], @local))

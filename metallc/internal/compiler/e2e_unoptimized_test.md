@@ -21,10 +21,10 @@ fun foo() Int {
     let @a = Arena()
     if true {
         let @b = Arena()
-        let x = @b.new<Int>(42)
+        let x = @b.new.<Int>(42)
         return x.*
     }
-    let x = @a.new<Int>(137)
+    let x = @a.new.<Int>(137)
     x.*
 }
 
@@ -48,7 +48,7 @@ fun main() void {
     mut sum = 0
     for i in 0..10 {
         let @a = Arena()
-        let x = @a.new<Int>(i)
+        let x = @a.new.<Int>(i)
         if x.* == 5 {
             continue
         }
@@ -77,7 +77,7 @@ sanitizer can see.
 ```metall
 fun test() void {
     let @a = Arena()
-    _ = @a.slice<U8>(1000000, U8(0))
+    _ = @a.slice.<U8>(1000000, U8(0))
     mut i = 0
     for i < 1 {
         i = i + 1
@@ -105,7 +105,7 @@ iterations.
 ```metall
 fun test() void {
     let @a = Arena()
-    _ = @a.slice<U8>(1000000, U8(0))
+    _ = @a.slice.<U8>(1000000, U8(0))
     for i in 0..3 {
         if true {
             continue
@@ -140,7 +140,7 @@ fun fallible(fail Bool) !Int {
 
 fun test(fail Bool) !void {
     let @a = Arena()
-    let x = @a.new<Int>(try fallible(fail))
+    let x = @a.new.<Int>(try fallible(fail))
     defer { DebugIntern.print_int(x.*) }
     DebugIntern.print_str("ok")
     Result(void)
@@ -249,7 +249,7 @@ extern fun strlen(s ffi.Ptr<U8>) Int
 
 fun main() void {
     let text = [U8(65), 65, 65, 0][..]
-    let ptr = ffi.slice_ptr<U8>(text)
+    let ptr = ffi.slice_ptr.<U8>(text)
     let len = unsafe strlen(ptr)
     DebugIntern.print_int(len)
 }
@@ -321,7 +321,7 @@ use std.ffi
 extern fun strchr(s ffi.Ptr<U8>, c I32) ffi.Ptr<U8>
 
 fun main() void {
-    let haystack = ffi.slice_ptr<U8>([U8('h'), 'i', 0][..])
+    let haystack = ffi.slice_ptr.<U8>([U8('h'), 'i', 0][..])
     let not_found = unsafe strchr(haystack, U8('z').to_i32())
     DebugIntern.print_bool(not_found.is_null())
     let found = unsafe strchr(haystack, U8('h').to_i32())

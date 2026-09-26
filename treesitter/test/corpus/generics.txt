@@ -38,7 +38,7 @@ fun show<T Showable>(t T) void { t }
 Generic function call
 ================================================================================
 
-fun f() void { show<Guitar>(g) }
+fun f() void { id.<Int>(x) }
 
 --------------------------------------------------------------------------------
 
@@ -48,8 +48,9 @@ fun f() void { show<Guitar>(g) }
     return_type: (simple_type)
     body: (block
       (call_expression
-        callee: (identifier)
-        type_arguments: (type_arguments (simple_type (type_identifier)))
+        callee: (instantiation
+          function: (identifier)
+          type_arguments: (type_arguments (simple_type (type_identifier))))
         arguments: (argument_list (identifier))))))
 
 ================================================================================
@@ -81,8 +82,9 @@ fun f() void { Box<Int>(42) }
     return_type: (simple_type)
     body: (block
       (type_construction
-        type: (type_identifier)
-        type_arguments: (type_arguments (simple_type (type_identifier)))
+        type: (generic_type
+          (type_identifier)
+          (type_arguments (simple_type (type_identifier))))
         arguments: (argument_list (integer_literal))))))
 
 ================================================================================
@@ -127,7 +129,86 @@ fun pair<A, B>(a A, b B) void {}
 Method with type arguments
 ================================================================================
 
-fun f() void { x.foo<Int>(42) }
+fun f() void { p.map.<Int>(f) }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (function_name (identifier))
+    return_type: (simple_type)
+    body: (block
+      (call_expression
+        callee: (instantiation
+          function: (field_access
+            object: (identifier)
+            field: (identifier))
+          type_arguments: (type_arguments (simple_type (type_identifier))))
+        arguments: (argument_list (identifier))))))
+
+================================================================================
+Value argument after the separator
+================================================================================
+
+fun f() void { zero.<32>() }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (function_name (identifier))
+    return_type: (simple_type)
+    body: (block
+      (call_expression
+        callee: (instantiation
+          function: (identifier)
+          type_arguments: (type_arguments (integer_literal)))))))
+
+================================================================================
+Explicit type arguments as a value
+================================================================================
+
+fun f() void { let f = id.<Int> }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (function_name (identifier))
+    return_type: (simple_type)
+    body: (block
+      (let_binding
+        name: (identifier)
+        value: (instantiation
+          function: (identifier)
+          type_arguments: (type_arguments (simple_type (type_identifier))))))))
+
+================================================================================
+Member of a generic type
+================================================================================
+
+fun f() void { List<Int>.new(3) }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (function_name (identifier))
+    return_type: (simple_type)
+    body: (block
+      (call_expression
+        callee: (qualified_name
+          (generic_type
+            (type_identifier)
+            (type_arguments (simple_type (type_identifier))))
+          (identifier))
+        arguments: (argument_list (integer_literal))))))
+
+================================================================================
+Member of a generic type through a module
+================================================================================
+
+fun f() void { io.Buffer<Int>.new(3) }
 
 --------------------------------------------------------------------------------
 
@@ -138,7 +219,115 @@ fun f() void { x.foo<Int>(42) }
     body: (block
       (call_expression
         callee: (field_access
-          object: (identifier)
+          object: (field_access
+            object: (identifier)
+            field: (generic_type
+              (type_identifier)
+              (type_arguments (simple_type (type_identifier)))))
           field: (identifier))
-        type_arguments: (type_arguments (simple_type (type_identifier)))
         arguments: (argument_list (integer_literal))))))
+
+================================================================================
+Construction with a value argument
+================================================================================
+
+fun f() void { Digest<32>(x) }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (function_name (identifier))
+    return_type: (simple_type)
+    body: (block
+      (type_construction
+        type: (generic_type
+          (type_identifier)
+          (type_arguments (integer_literal)))
+        arguments: (argument_list (identifier))))))
+
+================================================================================
+Value parameter on a struct
+================================================================================
+
+struct Digest<size Int> { data [size]U8 }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (struct_declaration
+    name: (type_identifier)
+    type_parameters: (type_parameters
+      (type_parameter name: (identifier) type: (simple_type (type_identifier))))
+    (struct_field
+      name: (identifier)
+      type: (array_type (identifier) (simple_type (type_identifier))))))
+
+================================================================================
+Value parameter on a fun
+================================================================================
+
+fun zero<size Int>() [size]U8 { [size of U8(0)] }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (function_name (identifier))
+    type_parameters: (type_parameters
+      (type_parameter name: (identifier) type: (simple_type (type_identifier))))
+    return_type: (array_type (identifier) (simple_type (type_identifier)))
+    body: (block
+      (array_construction
+        length: (identifier)
+        value: (type_construction
+          type: (type_identifier)
+          arguments: (argument_list (integer_literal)))))))
+
+================================================================================
+Value parameter with a default
+================================================================================
+
+struct Ring<T, size Int = 16> { items [size]T }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (struct_declaration
+    name: (type_identifier)
+    type_parameters: (type_parameters
+      (type_parameter name: (type_identifier))
+      (type_parameter
+        name: (identifier)
+        type: (simple_type (type_identifier))
+        default: (integer_literal)))
+    (struct_field
+      name: (identifier)
+      type: (array_type (identifier) (simple_type (type_identifier))))))
+
+================================================================================
+Comparisons are not generics
+================================================================================
+
+fun f() Bool {
+    a < b
+    f(a < b, c > d)
+    x < 32 >> 1
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (function_name (identifier))
+    return_type: (simple_type (type_identifier))
+    body: (block
+      (binary_expression (identifier) (identifier))
+      (call_expression
+        callee: (identifier)
+        arguments: (argument_list
+          (binary_expression (identifier) (identifier))
+          (binary_expression (identifier) (identifier))))
+      (binary_expression
+        (identifier)
+        (binary_expression (integer_literal) (integer_literal))))))

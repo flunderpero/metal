@@ -215,7 +215,7 @@ pub fun poll_event(renderer ?Renderer, @a Arena) ?Event {
     }
 
     mut buf = (unsafe [16 uninit U64])[..]
-    let ptr = unsafe ffi.slice_ptr_mut(buf).cast_ptr<void>()
+    let ptr = unsafe ffi.slice_ptr_mut(buf).cast_ptr.<void>()
     if not unsafe poll_event_(ptr) {
         return None()
     }
@@ -223,10 +223,10 @@ pub fun poll_event(renderer ?Renderer, @a Arena) ?Event {
         case None:
         else r: r.convert_event_coords(SDLEvent(ptr))
     }
-    let type = unsafe (unsafe ptr.cast_ptr<U32>()).read()
+    let type = unsafe (unsafe ptr.cast_ptr.<U32>()).read()
     when {
     case type == EventType.key_up.tag or type == EventType.key_down.tag:
-        let e = unsafe (unsafe ptr.cast_ptr<SDLKeyboardEvent>()).read()
+        let e = unsafe (unsafe ptr.cast_ptr.<SDLKeyboardEvent>()).read()
         return Event(KeyEvent(
             scancode=e.scancode,
             key=e.key,
@@ -235,7 +235,7 @@ pub fun poll_event(renderer ?Renderer, @a Arena) ?Event {
             repeat=e.repeat
         ))
     case type == EventType.mouse_motion.tag:
-        let e = unsafe (unsafe ptr.cast_ptr<SDLMouseMotionEvent>()).read()
+        let e = unsafe (unsafe ptr.cast_ptr.<SDLMouseMotionEvent>()).read()
         return Event(MouseMotionEvent(
             state=e.state,
             x=e.x,
@@ -244,8 +244,8 @@ pub fun poll_event(renderer ?Renderer, @a Arena) ?Event {
             yrel=e.yrel
         ))
     case type == EventType.mouse_button_down.tag or type == EventType.mouse_button_up.tag:
-        let e = unsafe (unsafe ptr.cast_ptr<SDLMouseButtonEvent>()).read()
-        match enums.from_tag<MouseButton>(e.button) {
+        let e = unsafe (unsafe ptr.cast_ptr.<SDLMouseButtonEvent>()).read()
+        match enums.from_tag.<MouseButton>(e.button) {
         case None:
         else button:
             return Event(MouseButtonEvent(
@@ -338,7 +338,7 @@ pub struct Renderer {
 pub fun Window.create_renderer(w Window, name ?Str = None()) !Renderer {
     let @local = Arena()
     let name = match name {
-        case None: Ptr.null<U8>()
+        case None: Ptr<U8>.null()
         else s: ffi.cstr(s.as_bytes(), @local)
     }
     let handle = unsafe create_renderer_(w.handle, name)
@@ -453,7 +453,7 @@ pub fun Renderer.fill_rects(r Renderer, rects []FRect) void {
 }
 
 pub fun Renderer.geometry(r Renderer, vertices []Vertex) void {
-    if not unsafe render_geometry_(r.handle, Ptr.null<void>(), ffi.slice_ptr(vertices), vertices.len.to_i32_clamped(), Ptr.null<I32>(), I32(0)) {
+    if not unsafe render_geometry_(r.handle, Ptr<void>.null(), ffi.slice_ptr(vertices), vertices.len.to_i32_clamped(), Ptr<I32>.null(), I32(0)) {
         -- Can only fail on an invalid renderer/args (ruled out by our types) or OOM.
         let @local = Arena()
         panic(sdl_panic_message(@local))
@@ -462,7 +462,7 @@ pub fun Renderer.geometry(r Renderer, vertices []Vertex) void {
 
 --- Draw textured triangles sampling `t`. Vertices' tex_coords are in 0..1. ---
 pub fun Renderer.geometry_textured(r Renderer, t Texture, vertices []Vertex) void {
-    if not unsafe render_geometry_(r.handle, t.handle, ffi.slice_ptr(vertices), vertices.len.to_i32_clamped(), Ptr.null<I32>(), I32(0)) {
+    if not unsafe render_geometry_(r.handle, t.handle, ffi.slice_ptr(vertices), vertices.len.to_i32_clamped(), Ptr<I32>.null(), I32(0)) {
         -- Can only fail on an invalid renderer/texture/args, ruled out by our types.
         let @local = Arena()
         panic(sdl_panic_message(@local))
@@ -535,7 +535,7 @@ pub fun Texture.destroy(t Texture) void {
 
 --- Draw the whole texture into `dst`. ---
 pub fun Renderer.texture(r Renderer, t Texture, dst FRect) void {
-    if not unsafe render_texture_(r.handle, t.handle, Ptr.null<FRect>(), ffi.ref_ptr(&dst)) {
+    if not unsafe render_texture_(r.handle, t.handle, Ptr<FRect>.null(), ffi.ref_ptr(&dst)) {
         -- Can only fail on an invalid renderer/texture, ruled out by our types.
         let @local = Arena()
         panic(sdl_panic_message(@local))
@@ -595,7 +595,7 @@ pub fun Renderer.set_target(r Renderer, target Texture) void {
 
 --- Restore drawing to the window. ---
 pub fun Renderer.reset_target(r Renderer) void {
-    if not unsafe set_render_target_(r.handle, Ptr.null<void>()) {
+    if not unsafe set_render_target_(r.handle, Ptr<void>.null()) {
         -- Can only fail on an invalid renderer, ruled out by our typed Renderer.
         let @local = Arena()
         panic(sdl_panic_message(@local))
@@ -605,7 +605,7 @@ pub fun Renderer.reset_target(r Renderer) void {
 --- Save the current render target to a BMP file. For debugging. ---
 pub fun Renderer.save_target(r Renderer, path fs.Path) !void {
     let @local = Arena()
-    let surf = unsafe render_read_pixels_(r.handle, Ptr.null<void>())
+    let surf = unsafe render_read_pixels_(r.handle, Ptr<void>.null())
     if surf.is_null() {
         return SDLErr.render_read_pixels_failed
     }
@@ -667,7 +667,7 @@ pub nocopy struct AudioBuf {
 pub fun AudioBuf.load_wav(path fs.Path, @a Arena) !&AudioBuf {
     let buf = @a.new(AudioBuf(
         spec=AudioSpec(AudioFormat.unknown, I32(0), I32(0)),
-        audio_buf=Ptr.null<void>(),
+        audio_buf=Ptr<void>.null(),
         audio_len=0
     ))
     let @local = Arena()
@@ -675,7 +675,7 @@ pub fun AudioBuf.load_wav(path fs.Path, @a Arena) !&AudioBuf {
         path=ffi.cstr(path.as_bytes(), @local),
         spec=ffi.ref_ptr_mut(&mut buf.spec),
         audio_buf=ffi.ref_ptr_mut(&mut buf.audio_buf),
-        audio_len=unsafe ffi.ref_ptr_mut(&mut buf.audio_len).cast_ptr<U32>()) {
+        audio_len=unsafe ffi.ref_ptr_mut(&mut buf.audio_len).cast_ptr.<U32>()) {
         return SDLErr.load_wav_failed
     }
     buf
@@ -685,7 +685,7 @@ pub fun AudioBuf.load_wav(path fs.Path, @a Arena) !&AudioBuf {
 
     Note: The source audio is not destroyed. ---
 pub fun AudioBuf.convert(a &AudioBuf, spec AudioSpec, @a Arena) !&AudioBuf {
-    let new = @a.new(AudioBuf(spec=spec, audio_buf=Ptr.null<void>(), audio_len=0))
+    let new = @a.new(AudioBuf(spec=spec, audio_buf=Ptr<void>.null(), audio_len=0))
     if not unsafe convert_audio_samples_(
         src_spec=ffi.ref_ptr(&a.spec),
         src_data=a.audio_buf,
@@ -701,7 +701,7 @@ pub fun AudioBuf.convert(a &AudioBuf, spec AudioSpec, @a Arena) !&AudioBuf {
 }
 
 pub fun AudioBuf.destroy(a &AudioBuf) void {
-    unsafe free_(unsafe a.audio_buf.cast_ptr<void>())
+    unsafe free_(unsafe a.audio_buf.cast_ptr.<void>())
 }
 
 pub struct AudioDeviceStream {
@@ -713,8 +713,8 @@ pub fun AudioDeviceStream.open(spec AudioSpec) !AudioDeviceStream {
     let handle = unsafe open_audio_device_stream_(
         devid=0xFFFFFFFF, 
         spec=ffi.ref_ptr(&spec),
-        callback=Ptr.null<void>(),
-        userdata=Ptr.null<void>())
+        callback=Ptr<void>.null(),
+        userdata=Ptr<void>.null())
     if handle.is_null() {
         return SDLErr.open_audio_device_stream_failed
     }

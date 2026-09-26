@@ -124,7 +124,7 @@ pub fun sleep(d Duration) void {
     mut remaining = d.nsec
     for {
         let ts = TimeSpec(remaining / second.nsec, remaining % second.nsec)
-        let res = unsafe nanosleep(ffi.ref_ptr<TimeSpec>(&ts), PtrMut.null<TimeSpec>())
+        let res = unsafe nanosleep(ffi.ref_ptr.<TimeSpec>(&ts), PtrMut<TimeSpec>.null())
         if res != 0 {
             #if os.wasm
             panic("failed to sleep")
@@ -152,7 +152,7 @@ let clock_id_realtime = I32(0)
 let clock_id_monotonic_raw = I32(4)
 
 fun call_clock_gettime(ts &mut TimeSpec, clock_id I32) void {
-    let res = unsafe clock_gettime(clock_id, ffi.ref_ptr_mut<TimeSpec>(ts))
+    let res = unsafe clock_gettime(clock_id, ffi.ref_ptr_mut.<TimeSpec>(ts))
     if res != 0 {
         #if os.wasm
         panic("failed to call clock_gettime")

@@ -21,17 +21,17 @@ pub struct SHA256 {
     total U64
 }
 
---- The 32-byte result of a SHA-256 hash.
+--- The byte-slice result of a SHA-256 hash.
 
     todo: We *really* need const-generics to support multiple digest sizes. ---
-pub struct Digest {
-    data [32]U8
+pub struct Digest<size Int> {
+    data [size]U8
 }
 
 pub fun Digest.fmt(d &Digest, sw &mut StrWriter) void {
-    let buf = unsafe sw.reserve(64)
+    let buf = unsafe sw.reserve(size * 2)
     _ = fmt.hex(d.data[..], buf)
-    sw.advance(64)
+    sw.advance(size * 2)
 }
 
 --- A constant-time comparison of two digests. ---
@@ -62,7 +62,7 @@ pub fun SHA256.new() SHA256 {
         0)
 }
 
-pub fun sha256(data []U8) Digest {
+pub fun sha256(data []U8) Digest<32> {
     mut s = SHA256.new()
     s.update(data)
     s.digest()
@@ -215,7 +215,7 @@ fun SHA256.compress(s &mut SHA256, block []U8) void {
     time-constant which `Slice.eq()` isn't.
 
     It is safe to continue with `update()` calls afterwards. ---
-pub fun SHA256.digest(s SHA256) Digest {
+pub fun SHA256.digest(s SHA256) Digest<32> {
     -- Padding closes the message: a 0x80 end marker, zeros, and the message
     -- length in bits in the final 8 bytes of the last block. It makes the
     -- total a multiple of 64 and, more importantly, makes "abc" and
@@ -304,7 +304,7 @@ pub fun HMAC256.update(h &mut HMAC256, data []U8) void {
     time-constant which `Slice.eq()` isn't.
 
     It is safe to continue with `update()` calls afterwards. ---
-pub fun HMAC256.digest(h HMAC256) Digest {
+pub fun HMAC256.digest(h HMAC256) Digest<32> {
     -- The outer half of RFC 2104's H((K ^ opad) || H((K ^ ipad) || m)). The
     -- inner hash was opened with the ipad block in `new` and has been eating
     -- the message ever since.
@@ -314,7 +314,7 @@ pub fun HMAC256.digest(h HMAC256) Digest {
     hash.digest()
 } 
 
-pub fun hmac256(key []U8, data []U8) Digest {
+pub fun hmac256(key []U8, data []U8) Digest<32> {
     mut hmac = HMAC256.new(key)
     hmac.update(data)
     hmac.digest()

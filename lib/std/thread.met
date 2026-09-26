@@ -13,13 +13,13 @@ extern fun __errtrace_buf() PtrMut<U8>
 --- Copy the current error trace buffer into `dst` (sized for an `errors.ETrace`). ---
 fun snapshot_errtrace(dst PtrMut<U8>) void {
     let src = unsafe __errtrace_buf()
-    unsafe ffi.memcopy<U8>(dst, src.as_ptr(), ffi.sizeof<errors.ETrace>())
+    unsafe ffi.memcopy.<U8>(dst, src.as_ptr(), ffi.sizeof.<errors.ETrace>())
 }
 
 --- Overwrite the current error trace buffer with the contents of `src`. ---
 fun restore_errtrace(src Ptr<U8>) void {
     let dst = unsafe __errtrace_buf()
-    unsafe ffi.memcopy<U8>(dst, src, ffi.sizeof<errors.ETrace>())
+    unsafe ffi.memcopy.<U8>(dst, src, ffi.sizeof.<errors.ETrace>())
 }
 #end
 
@@ -34,16 +34,16 @@ pub unsync struct Thread<T> {
 }
 
 pub fun spawn<T>(@a Arena, f sync fun() T) !Thread<T> {
-    let res_bytes = unsafe @a.slice_uninit<U8>(ffi.sizeof<T>())
-    let res_ptr = unsafe ffi.slice_ptr_mut<U8>(res_bytes).cast_ptr<T>()
-    mut error_trace = PtrMut.null<U8>()
+    let res_bytes = unsafe @a.slice_uninit.<U8>(ffi.sizeof.<T>())
+    let res_ptr = unsafe ffi.slice_ptr_mut.<U8>(res_bytes).cast_ptr.<T>()
+    mut error_trace = PtrMut<U8>.null()
     #if flags.errtrace
-    let error_trace_bytes = unsafe @a.slice_uninit<U8>(ffi.sizeof<errors.ETrace>())
-    error_trace = ffi.slice_ptr_mut<U8>(error_trace_bytes)
+    let error_trace_bytes = unsafe @a.slice_uninit.<U8>(ffi.sizeof.<errors.ETrace>())
+    error_trace = ffi.slice_ptr_mut.<U8>(error_trace_bytes)
     #end
     let spawn_fun = @a.closure(fun[f, res_ptr, error_trace]() void {
         let res = f()
-        let ptr = ffi.ref_ptr<T>(&res)
+        let ptr = ffi.ref_ptr.<T>(&res)
         unsafe res_ptr.write(unsafe ptr.read())
         #if flags.errtrace
         -- Carry this thread's error trace out before its thread-local buffer dies.
@@ -53,7 +53,7 @@ pub fun spawn<T>(@a Arena, f sync fun() T) !Thread<T> {
     let fun_ptr = ffi.fun_ptr(spawn_fun)
     mut thread U64 = 0
     let status = unsafe pthread_create(
-        ffi.ref_ptr_mut<U64>(&mut thread), Ptr.null<void>(), fun_ptr.fun_ptr, fun_ptr.data_ptr)
+        ffi.ref_ptr_mut.<U64>(&mut thread), Ptr<void>.null(), fun_ptr.fun_ptr, fun_ptr.data_ptr)
     if status != 0 {
         return io.IOErr.from_errno(posix.Errno(status))
     }
@@ -61,7 +61,7 @@ pub fun spawn<T>(@a Arena, f sync fun() T) !Thread<T> {
 }
 
 pub fun Thread.join(t Thread) !T {
-    let status = unsafe pthread_join(t.thread, PtrMut.null<Ptr<void>>())
+    let status = unsafe pthread_join(t.thread, PtrMut<Ptr<void>>.null())
     if status != 0 {
         return io.IOErr.from_errno(posix.Errno(status))
     }
@@ -78,7 +78,7 @@ pub unsync struct ThreadGroup<T> {
 }
 
 pub fun ThreadGroup.new(@a Arena) &mut ThreadGroup {
-    let l = List.new<Thread<T>>(16, @a)
+    let l = List<Thread<T>>.new(16, @a)
     @a.new(ThreadGroup<T>(@a, l))
 }
 
@@ -89,7 +89,7 @@ pub fun ThreadGroup.spawn(tg &mut ThreadGroup, f sync fun() T) !void {
 
 --- Join all threads in this thread group and return all results. ---
 pub fun ThreadGroup.join(tg &mut ThreadGroup, @a Arena) []!T {
-    let results = unsafe @a.slice_uninit<!T>(tg.threads.len)
+    let results = unsafe @a.slice_uninit.<!T>(tg.threads.len)
     for i in 0..tg.threads.len {
         results[i] = tg.threads.get(i).join()
     }
@@ -107,9 +107,9 @@ pub unsafe sync struct Mutex<sync T> {
 
 pub fun Mutex.new(value T, @a Arena) Mutex {
     -- todo: The size of pthread_mutex_t is platform dependent.
-    let lock = unsafe @a.slice_uninit<U8>(64)
-    let lock_ptr = unsafe ffi.slice_ptr_mut<U8>(lock).cast_ptr<void>()
-    let res = unsafe pthread_mutex_init(lock_ptr, Ptr.null<void>())
+    let lock = unsafe @a.slice_uninit.<U8>(64)
+    let lock_ptr = unsafe ffi.slice_ptr_mut.<U8>(lock).cast_ptr.<void>()
+    let res = unsafe pthread_mutex_init(lock_ptr, Ptr<void>.null())
     if res != 0 {
         -- pthread_mutex_init always succeeds:
         -- https://man7.org/linux/man-pages/man3/pthread_mutex_lock.3.html 

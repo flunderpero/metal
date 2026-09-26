@@ -47,6 +47,33 @@ func (c *Checker) checkConstraints(
 			// are still checked.
 			continue
 		}
+		// A value parameter takes a value and a type parameter takes a type.
+		if tp.Value != nil && !types.IsValue(args[i]) {
+			c.errorf(at, "type argument %s must be a value, got %s", tp.Name, args[i])
+			return nil, false
+		}
+		if tp.Value == nil && types.IsValue(args[i]) {
+			c.errorf(at, "type argument %s must be a type, got %s", tp.Name, args[i])
+			return nil, false
+		}
+		// A literal must fit the parameter's type, and a forwarded value
+		// parameter must have been declared with that type, or a literal that
+		// fit the forwarding declaration could reach this one.
+		if tp.Value != nil && !isError(tp.Value) {
+			switch ak := args[i].Kind.(type) {
+			case types.ValueType:
+				k := base.Cast[types.IntType](tp.Value.Kind)
+				if ak.Value.Cmp(k.Min) < 0 || ak.Value.Cmp(k.Max) > 0 {
+					c.errorf(at, "literal %s out of range for %s", ak.Value, tp.Value)
+					return nil, false
+				}
+			case types.TypeParamType:
+				if ak.Value != tp.Value && !isError(ak.Value) {
+					c.errorf(at, "type mismatch: expected %s, got %s", tp.Value, ak.Value)
+					return nil, false
+				}
+			}
+		}
 		// A `sync` param promises that whatever binds it is safe to share
 		// across threads, and the declaration's body relies on the promise.
 		if tp.Sync && !c.isSync(args[i]) {

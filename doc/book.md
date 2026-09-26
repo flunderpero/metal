@@ -33,7 +33,7 @@ fun main() void {
 
         -- `i` is bound to the scope of `@inner` and cannot outlive it.
         -- We could not yield `i` from this block.
-        let i = @inner.new<U64>(137)
+        let i = @inner.new.<U64>(137)
         -- But we can pass it to functions. Yes, that's Zig-style deref.
         io.println(i.*)
         
@@ -641,7 +641,7 @@ move
 not a mouse event
 ```
 
-`enums.variants<T>()` returns every variant of an enum.
+`enums.variants.<T>()` returns every variant of an enum.
 
 ```metall
 use std.io
@@ -653,7 +653,7 @@ enum Planet(label Str, moons U8) U8 =
     | mars("Mars", 2)
 
 fun main() void {
-    let all = enums.variants<Planet>()
+    let all = enums.variants.<Planet>()
     for i in 0..all.len {
         io.println(all[i].label)
     }
@@ -1031,6 +1031,8 @@ A name declared by a generic declaration. In `Box<T>`, `T` is a type parameter.
 **Type argument**
 
 A type supplied for a type parameter. In `Box<Int>`, `Int` is a type argument.
+A type takes its arguments directly, `List<Int>.new(8, @a)`, and a function
+takes them after a `.`, `id.<Int>(x)`, which is what keeps `a < b` a comparison.
 
 **Type constraint**
 
@@ -1288,6 +1290,44 @@ The compiler pass that performs monomorphization.
 **Instantiation**
 
 The act of applying type arguments to a generic declaration, e.g. `Box<Int>`.
+
+**Value parameter**
+
+A lowercase parameter of a generic declaration. It is a constant of the type
+written after it, fixed per instance, and it stands wherever a type argument
+does, as an array length included. In `Digest<size Int>`, `size` is a value
+parameter, and a method reads it as a value.
+
+```metall
+use std.io
+
+struct Digest<size Int> {
+    data [size]U8
+}
+
+fun Digest.bits(d &Digest) Int {
+    size * 8
+}
+
+fun main() void {
+    let d = Digest<4>([4 of U8(0)])
+    io.println(d.bits())
+    io.println(d.data[..])
+}
+```
+
+```output
+32
+[0, 0, 0, 0]
+```
+
+**Value argument**
+
+A value supplied for a value parameter: an integer literal, or a value
+parameter of the enclosing declaration. In `Digest<32>`, `32` is a value
+argument. A construction infers it from an array the way it infers a type
+argument, so `Digest([8 of U8(0)])` is a `Digest<8>`, and `Digest<4>` and
+`Digest<8>` are two types.
 
 **Synthetic type parameter**
 

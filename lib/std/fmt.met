@@ -22,7 +22,7 @@ pub fun hex(bytes []U8, out []mut U8, upper Bool = false) []U8 {
 
 --- Same as `hex()` but allocates a Str. ---
 pub fun hex_str(bytes []U8, @a Arena, upper Bool = false) Str {
-    mut out = unsafe @a.slice_uninit<U8>(bytes.len*2)
+    mut out = unsafe @a.slice_uninit.<U8>(bytes.len*2)
     _ = hex(bytes, out, upper)
     unsafe out.as_str()
 }

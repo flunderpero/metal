@@ -1640,7 +1640,8 @@ func (c *Checker) isSyncIn(t *types.Type, seen map[*types.Type]bool) bool { //no
 	}
 	seen[t] = true
 	switch k := t.Kind.(type) {
-	case types.VoidType, types.NeverType, types.BoolType, types.IntType, types.FloatType, types.EnumType:
+	case types.VoidType, types.NeverType, types.BoolType, types.IntType, types.FloatType, types.EnumType,
+		types.ValueType:
 		return true
 	case types.StructType:
 		if decl, isStruct := c.typeDecls[c.resolveBaseType(t)].(*hir.Struct); isStruct &&
@@ -2051,7 +2052,7 @@ func (c *Checker) registerTypeParams(decl hir.Node, tps []*hir.TypeParam) []*typ
 	}
 	for _, tp := range tps {
 		params = append(params, c.reg.New(tp.Origin(), types.TypeParamType{
-			Name: tp.Name.Name, Shape: nil, Default: nil, Sync: tp.Sync == hir.SyncSync,
+			Name: tp.Name.Name, Shape: nil, Default: nil, Value: nil, Sync: tp.Sync == hir.SyncSync,
 		}))
 	}
 	c.typeParams[decl] = params
@@ -2085,16 +2086,30 @@ func (c *Checker) bindTypeParams(decl hir.Node, tps []*hir.TypeParam) []*types.T
 				constraint = nil
 			}
 			kind := base.Cast[types.TypeParamType](params[i].Kind)
-			kind.Shape = c.resolveConstraintShape(constraint)
+			if tp.Value {
+				// A value parameter's constraint is the value's type, kept
+				// even when it could not be read: the param still IS a value
+				// parameter, so an argument is still held to being a value.
+				valueType, ok := c.resolveType(constraint)
+				if ok && !isIntType(valueType) {
+					c.errorf(constraint, "value parameter %s must have an integer type, got %s", tp.Name, valueType)
+					valueType = c.reg.Error
+				}
+				kind.Value = valueType
+			} else {
+				kind.Shape = c.resolveConstraintShape(constraint)
+			}
 			// A default whose type could not be read is kept: the param still
 			// HAS a default, so a use site that leaves it out does not have
 			// to spell out an argument it was never meant to write.
-			kind.Default, _ = c.resolveOptType(tp.Default)
+			if tp.Default != nil {
+				kind.Default, _ = c.resolveTypeArg(tp.Default)
+			}
 			params[i].Kind = kind
-			// A default stands in wherever the param is left out, so it has
-			// to hold up to the same constraint every written argument does.
-			if kind.Shape != nil && kind.Default != nil {
-				c.checkSatisfies(kind.Default, kind.Shape, tp.Default)
+			// A default stands in wherever the param is left out, so it is
+			// held to everything a written argument is.
+			if kind.Default != nil {
+				_, _ = c.checkConstraints(params[i:i+1], []*types.Type{kind.Default}, 0, tp.Default)
 			}
 		}
 		c.scope.bind(&Binding{Name: tp.Name.Name, Type: params[i], Decl: tp, Mut: false, Module: c.module, Shape: nil})

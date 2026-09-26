@@ -17,9 +17,9 @@ pub nocopy unsync struct Pool<T> {
 
 pub fun Pool.new(size U32, @a Arena) &mut Pool {
     let size = size.to_int()
-    let slot_value = unsafe @a.slice_uninit<T>(size)
-    let slot_gen = @a.slice<Int>(size, 0)
-    let free = unsafe @a.slice_uninit<Int>(size)
+    let slot_value = unsafe @a.slice_uninit.<T>(size)
+    let slot_gen = @a.slice.<Int>(size, 0)
+    let free = unsafe @a.slice_uninit.<Int>(size)
     for i in 0..size {
         free[i] = i
     }

@@ -3,8 +3,8 @@ Arena new
 ================================================================================
 
 fun f(@a Arena) void {
-    @a.new<Foo>(Foo(1))
-    @a.new<Foo>(Foo())
+    @a.new.<Foo>(Foo(1))
+    @a.new.<Foo>(Foo())
 }
 
 --------------------------------------------------------------------------------
@@ -17,17 +17,19 @@ fun f(@a Arena) void {
     return_type: (simple_type)
     body: (block
       (call_expression
-        callee: (field_access
-          object: (allocator_identifier)
-          field: (identifier))
-        type_arguments: (type_arguments (simple_type (type_identifier)))
+        callee: (instantiation
+          function: (field_access
+            object: (allocator_identifier)
+            field: (identifier))
+          type_arguments: (type_arguments (simple_type (type_identifier))))
         arguments: (argument_list
           (type_construction type: (type_identifier) arguments: (argument_list (integer_literal)))))
       (call_expression
-        callee: (field_access
-          object: (allocator_identifier)
-          field: (identifier))
-        type_arguments: (type_arguments (simple_type (type_identifier)))
+        callee: (instantiation
+          function: (field_access
+            object: (allocator_identifier)
+            field: (identifier))
+          type_arguments: (type_arguments (simple_type (type_identifier))))
         arguments: (argument_list
           (type_construction type: (type_identifier)))))))
 
@@ -35,7 +37,7 @@ fun f(@a Arena) void {
 Arena slice with default
 ================================================================================
 
-fun f(@a Arena) void { @a.slice<Int>(10, 0) }
+fun f(@a Arena) void { @a.slice.<Int>(10, 0) }
 
 --------------------------------------------------------------------------------
 
@@ -47,17 +49,18 @@ fun f(@a Arena) void { @a.slice<Int>(10, 0) }
     return_type: (simple_type)
     body: (block
       (call_expression
-        callee: (field_access
-          object: (allocator_identifier)
-          field: (identifier))
-        type_arguments: (type_arguments (simple_type (type_identifier)))
+        callee: (instantiation
+          function: (field_access
+            object: (allocator_identifier)
+            field: (identifier))
+          type_arguments: (type_arguments (simple_type (type_identifier))))
         arguments: (argument_list (integer_literal) (integer_literal))))))
 
 ================================================================================
 Arena slice_uninit
 ================================================================================
 
-fun f(@a Arena) void { @a.slice_uninit<Int>(5) }
+fun f(@a Arena) void { @a.slice_uninit.<Int>(5) }
 
 --------------------------------------------------------------------------------
 
@@ -69,17 +72,18 @@ fun f(@a Arena) void { @a.slice_uninit<Int>(5) }
     return_type: (simple_type)
     body: (block
       (call_expression
-        callee: (field_access
-          object: (allocator_identifier)
-          field: (identifier))
-        type_arguments: (type_arguments (simple_type (type_identifier)))
+        callee: (instantiation
+          function: (field_access
+            object: (allocator_identifier)
+            field: (identifier))
+          type_arguments: (type_arguments (simple_type (type_identifier))))
         arguments: (argument_list (integer_literal))))))
 
 ================================================================================
 Allocator from field access
 ================================================================================
 
-fun f(x Foo) void { x.@a.new<Bar>(Bar()) }
+fun f(x Foo) void { x.@a.new.<Bar>(Bar()) }
 
 --------------------------------------------------------------------------------
 
@@ -91,9 +95,10 @@ fun f(x Foo) void { x.@a.new<Bar>(Bar()) }
     return_type: (simple_type)
     body: (block
       (call_expression
-        callee: (field_access
-          object: (field_access object: (identifier) field: (allocator_identifier))
-          field: (identifier))
-        type_arguments: (type_arguments (simple_type (type_identifier)))
+        callee: (instantiation
+          function: (field_access
+            object: (field_access object: (identifier) field: (allocator_identifier))
+            field: (identifier))
+          type_arguments: (type_arguments (simple_type (type_identifier))))
         arguments: (argument_list
           (type_construction type: (type_identifier)))))))

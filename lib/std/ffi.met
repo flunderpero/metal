@@ -44,12 +44,12 @@ pub unsafe fun Ptr.read(p Ptr) T {
     The caller needs to make sure they take alignment into account
     - or not if reading from packed structs. ---
 pub unsafe fun Ptr.read_at<Target>(p Ptr, byte_offset Int) Target {
-    let op = (unsafe p.cast_ptr<U8>()).offset(byte_offset)
-    let tp = unsafe op.cast_ptr<Target>()
+    let op = (unsafe p.cast_ptr.<U8>()).offset(byte_offset)
+    let tp = unsafe op.cast_ptr.<Target>()
     unsafe tp.read()
 }
 
---- Add the given offset as `sizeof<T> * offset` to the raw pointer. ---
+--- Add the given offset as `sizeof.<T> * offset` to the raw pointer. ---
 pub fun Ptr.offset(p Ptr, offset Int) Ptr {
     panic("this is implemented by the runtime")
 }
@@ -115,7 +115,7 @@ pub unsafe fun PtrMut.read(p PtrMut) T {
     The caller needs to make sure they take alignment into account
     - or not if reading from packed structs. ---
 pub unsafe fun PtrMut.read_at<Target>(p PtrMut, byte_offset Int) Target {
-    unsafe p.as_ptr().read_at<Target>(byte_offset)
+    unsafe p.as_ptr().read_at.<Target>(byte_offset)
 }
 
 --- Re-interpret `p` as `Target` and write to the *byte* offset.
@@ -123,8 +123,8 @@ pub unsafe fun PtrMut.read_at<Target>(p PtrMut, byte_offset Int) Target {
     The caller needs to make sure they take alignment into account
     - or not if reading from packed structs. ---
 pub unsafe fun PtrMut.write_at<Target>(p PtrMut, byte_offset Int, v Target) void {
-    let op = (unsafe p.cast_ptr<U8>()).offset(byte_offset)
-    let tp = unsafe op.cast_ptr<Target>()
+    let op = (unsafe p.cast_ptr.<U8>()).offset(byte_offset)
+    let tp = unsafe op.cast_ptr.<Target>()
     unsafe tp.write(v)
 }
 
@@ -138,7 +138,7 @@ pub unsafe fun PtrMut.as_slice(p PtrMut, len Int) []mut T {
     panic("this is implemented by the runtime")
 }
 
---- Add the given offset as `sizeof<T> * offset` to the raw pointer. ---
+--- Add the given offset as `sizeof.<T> * offset` to the raw pointer. ---
 pub fun PtrMut.offset(p PtrMut, offset Int) PtrMut {
     panic("this is implemented by the runtime")
 }
@@ -220,24 +220,24 @@ pub fun FunPtr.call(f FunPtr) void {
 
 --- Take the given byte array and convert it to a C-style 0-terminated string. ---
 pub fun cstr(b []U8, @a Arena) Ptr<U8> {
-    mut s = unsafe @a.slice_uninit<U8>(b.len + 1)
+    mut s = unsafe @a.slice_uninit.<U8>(b.len + 1)
     -- We don't use `s.set(b)` to not depend on the full prelude.
     for byte, i in b {
         s[i] = byte
     }
     s[s.len - 1] = 0
-    slice_ptr<U8>(s)
+    slice_ptr.<U8>(s)
 }
 
 --- Take the given byte array and convert it to a mutable C-style 0-terminated string. ---
 pub fun cstr_mut(b []U8, @a Arena) PtrMut<U8> {
-    mut s = unsafe @a.slice_uninit<U8>(b.len + 1)
+    mut s = unsafe @a.slice_uninit.<U8>(b.len + 1)
     -- We don't use `s.set(b)` to not depend on the full prelude.
     for byte, i in b {
         s[i] = byte
     }
     s[s.len - 1] = 0
-    slice_ptr_mut<U8>(s)
+    slice_ptr_mut.<U8>(s)
 }
 
 --- Treat a C-style string as a Metall []U8.
@@ -261,11 +261,11 @@ pub unsafe fun from_cstr(p Ptr<U8>) []U8 {
     unsafe p.as_slice(i)
 }
 
---- Copy `n * sizeof<T>()` bytes from `src` to `dst`. ---
+--- Copy `n * sizeof.<T>()` bytes from `src` to `dst`. ---
 pub unsafe fun memcopy<T>(dst PtrMut<T>, src Ptr<T>, n Int) void {
-    let n = n * sizeof<T>()
-    let dst = unsafe dst.cast_ptr<U8>()
-    let src = unsafe src.cast_ptr<U8>()
+    let n = n * sizeof.<T>()
+    let dst = unsafe dst.cast_ptr.<U8>()
+    let src = unsafe src.cast_ptr.<U8>()
     unsafe memcpy(dst, src, n, false)
 }
 

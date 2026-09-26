@@ -283,7 +283,7 @@ ok
 
 **a closure built two generic calls deep and never called**
 
-`invoke<T>` captures its parameter `f` in `inner` and never calls `inner`, so
+`invoke.<T>` captures its parameter `f` in `inner` and never calls `inner`, so
 the function literal `main` passes in never runs and nothing is printed. The
 captured `f` has the type `wrapper` handed to `invoke` as a type argument, two
 generic calls away from where the literal was written.
@@ -788,13 +788,13 @@ fun main() void {
     let @a = Arena()
     let i = b"abc"
 
-    let a = if true { i } else { @a.slice<U8>(2, 7) }
+    let a = if true { i } else { @a.slice.<U8>(2, 7) }
     DebugIntern.print_int(a.len)
-    let b = if false { @a.slice<U8>(2, 7) } else { i }
+    let b = if false { @a.slice.<U8>(2, 7) } else { i }
     DebugIntern.print_int(b.len)
 
     let c = when {
-        case false: @a.slice<U8>(2, 7)
+        case false: @a.slice.<U8>(2, 7)
         else: i
     }
     DebugIntern.print_int(c.len)
@@ -803,7 +803,7 @@ fun main() void {
     let u = Foo(true)
     let d = match u {
         case Int: i
-        case Bool: @a.slice<U8>(2, 7)
+        case Bool: @a.slice.<U8>(2, 7)
     }
     DebugIntern.print_int(d.len)
     DebugIntern.print_int(d[0].to_int())
@@ -1276,9 +1276,9 @@ struct Box<T> { value T }
 fun id<T>(x T) T { x }
 
 fun main() void {
-    DebugIntern.print_int(id<Int>(42))
-    DebugIntern.print_str(id<Str>("hello"))
-    let b = id<Box<Int>>(Box<Int>(99))
+    DebugIntern.print_int(id.<Int>(42))
+    DebugIntern.print_str(id.<Str>("hello"))
+    let b = id.<Box<Int>>(Box<Int>(99))
     DebugIntern.print_int(b.value)
 }
 ```
@@ -1295,9 +1295,9 @@ hello
 fun id<T>(x T) T { x }
 
 fun main() void {
-    let f = id<Int>
+    let f = id.<Int>
     DebugIntern.print_int(f(42))
-    let g = id<Str>
+    let g = id.<Str>
     DebugIntern.print_str(g("hello"))
 }
 ```
@@ -1333,8 +1333,8 @@ fun Foo.get<T>(f Foo, x T) T { x }
 
 fun main() void {
     let f = Foo(42)
-    DebugIntern.print_int(f.get<Int>(1))
-    DebugIntern.print_str(f.get<Str>("hello"))
+    DebugIntern.print_int(f.get.<Int>(1))
+    DebugIntern.print_str(f.get.<Str>("hello"))
 }
 ```
 
@@ -1351,8 +1351,8 @@ fun Foo.bar<U>(f Foo, a U) U { a }
 
 fun main() void {
     let x = Foo<Int>(42)
-    DebugIntern.print_str(x.bar<Str>("hello"))
-    DebugIntern.print_int(x.bar<Int>(99))
+    DebugIntern.print_str(x.bar.<Str>("hello"))
+    DebugIntern.print_int(x.bar.<Int>(99))
 }
 ```
 
@@ -1394,7 +1394,7 @@ fun main() void {
     let s = p.swap()
     DebugIntern.print_str(s.first)
     DebugIntern.print_int(s.second)
-    let m = p.map_first<Str>(to_str)
+    let m = p.map_first.<Str>(to_str)
     DebugIntern.print_str(m.first)
     DebugIntern.print_str(m.second)
 }
@@ -1429,7 +1429,7 @@ fun main() void {
 ```metall
 struct Box<T> { value T }
 fun id<T>(x T) T { x }
-fun Box.get_id(b Box) T { id<T>(b.value) }
+fun Box.get_id(b Box) T { id.<T>(b.value) }
 
 fun main() void {
     let b = Box<Int>(7)
@@ -1448,12 +1448,12 @@ struct Box<T> { value T }
 fun id<T>(x T) T { x }
 
 fun main() void {
-    DebugIntern.print_int(id<Int>(1))
+    DebugIntern.print_int(id.<Int>(1))
     DebugIntern.print_int(Box<Int>(2).value)
     {
         struct Box<T> { value T value2 T }
         fun id<T>(x T) T { x }
-        DebugIntern.print_int(id<Int>(3))
+        DebugIntern.print_int(id.<Int>(3))
         DebugIntern.print_int(Box<Int>(4, 5).value2)
     }
 }
@@ -1478,14 +1478,14 @@ fun Box.len(b &Box) Int {
 }
 
 fun wrap<V>(@a Arena, v V) Int {
-    let items = @a.slice<V>(2, v)
-    let b = @a.new<Box<V>>(Box<V>(items))
+    let items = @a.slice.<V>(2, v)
+    let b = @a.new.<Box<V>>(Box<V>(items))
     b.len()
 }
 
 fun main() void {
     let @a = Arena()
-    DebugIntern.print_int(wrap<Str>(@a, "x"))
+    DebugIntern.print_int(wrap.<Str>(@a, "x"))
 }
 ```
 
@@ -1517,16 +1517,16 @@ struct Foo {
 }
 
 fun foo(@a Arena) &Foo {
-    @a.new<Foo>(Foo("hello"))
+    @a.new.<Foo>(Foo("hello"))
 }
 
 fun main() void {
     let @a = Arena()
-    let x = @a.new<Foo>(Foo("x"))
-    let y = @a.new<Foo>(Foo("y"))
+    let x = @a.new.<Foo>(Foo("x"))
+    let y = @a.new.<Foo>(Foo("y"))
     {
         let @b = Arena()
-        let z = @b.new<Foo>(Foo("z"))
+        let z = @b.new.<Foo>(Foo("z"))
         DebugIntern.print_str(z.one)
     }
     DebugIntern.print_str(y.one)
@@ -1552,12 +1552,12 @@ struct Holder {
 
 fun alloc_from_field(h &Holder, v Int) &mut Int {
     let @b = h.@a
-    @b.new<Int>(v)
+    @b.new.<Int>(v)
 }
 
 fun alloc_from_param(@a Arena, v Int) &mut Int {
     let @b = @a
-    @b.new<Int>(v)
+    @b.new.<Int>(v)
 }
 
 fun main() void {
@@ -1577,7 +1577,7 @@ fun main() void {
 
 **allocator unwrapped from option and result**
 
-`try` on a `?Arena` or an `!Arena` binds the arena it holds, so `@x.new<Int>(v)`
+`try` on a `?Arena` or an `!Arena` binds the arena it holds, so `@x.new.<Int>(v)`
 allocates from that arena and not from a copy of it. `a` and `b` are read after
 both functions have returned, which works only because the storage belongs to
 `@owned`.
@@ -1585,12 +1585,12 @@ both functions have returned, which works only because the storage belongs to
 ```metall
 fun via_option(@maybe ?Arena, v Int) &mut Int {
     let @x = try @maybe else { panic("none") }
-    @x.new<Int>(v)
+    @x.new.<Int>(v)
 }
 
 fun via_result(@maybe !Arena, v Int) &mut Int {
     let @x = try @maybe else { panic("err") }
-    @x.new<Int>(v)
+    @x.new.<Int>(v)
 }
 
 fun main() void {
@@ -1796,7 +1796,7 @@ z
 ```metall
 fun main() void {
     let @a = Arena()
-    let x = @a.slice<Int>(5, 0)
+    let x = @a.slice.<Int>(5, 0)
     x[1] = 1
     x[2] = 2
 
@@ -1821,7 +1821,7 @@ struct Foo {
 
 fun main() void {
     let @a = Arena()
-    mut x = @a.new<Foo>(Foo("hello"))
+    mut x = @a.new.<Foo>(Foo("hello"))
     mut y = x
     y.one = "world"
     DebugIntern.print_str(x.one)
@@ -1839,7 +1839,7 @@ world
 ```metall
 fun main() void {
     let @a = Arena()
-    let x = unsafe @a.slice_uninit<Int>(3)
+    let x = unsafe @a.slice_uninit.<Int>(3)
     x[0] = 42
     let y = x
     y[0] = 99
@@ -1862,7 +1862,7 @@ struct Foo {
 
 fun main() void {
     let @a = Arena()
-    let x = @a.new<Foo>(Foo("hello"))
+    let x = @a.new.<Foo>(Foo("hello"))
     DebugIntern.print_str(x.one)
 }
 ```
@@ -1884,7 +1884,7 @@ fun set(a &mut Foo, b Str) void {
 
 fun main() void {
     let @a = Arena()
-    let x = @a.new<Foo>(Foo("hello"))
+    let x = @a.new.<Foo>(Foo("hello"))
     set(x, "world")
     DebugIntern.print_str(x.one)
 }
@@ -1899,7 +1899,7 @@ world
 ```metall
 fun main() void {
     let @a = Arena()
-    let x = unsafe @a.slice_uninit<Int>(3)
+    let x = unsafe @a.slice_uninit.<Int>(3)
     x[0] = 42
     DebugIntern.print_int(x[0])
 }
@@ -1914,7 +1914,7 @@ fun main() void {
 ```metall
 fun main() void {
     let @a = Arena()
-    let x = unsafe @a.slice_uninit<Int>(3)
+    let x = unsafe @a.slice_uninit.<Int>(3)
     x[0] = 42
     let y = x
     y[0] = 99
@@ -1934,7 +1934,7 @@ fun main() void {
 fun main() void {
     let @a = Arena()
     let size = 3
-    let x = unsafe @a.slice_uninit<Int>(size)
+    let x = unsafe @a.slice_uninit.<Int>(size)
     x[0] = 10
     x[1] = 20
     x[2] = 30
@@ -1958,7 +1958,7 @@ fun main() void {
 ```metall
 fun main() void {
     let @a = Arena()
-    let x = unsafe @a.slice_uninit<Int>(3)
+    let x = unsafe @a.slice_uninit.<Int>(3)
     x[0] = 10
     x[1] = 20
     x[2] = 30
@@ -1979,7 +1979,7 @@ fun main() void {
 ```metall
 fun main() void {
     let @a = Arena()
-    let x = @a.slice<Int>(100, 77)
+    let x = @a.slice.<Int>(100, 77)
     DebugIntern.print_int(x[0])
     DebugIntern.print_int(x[50])
     DebugIntern.print_int(x[99])
@@ -1997,7 +1997,7 @@ fun main() void {
 ```metall
 fun main() void {
     let @a = Arena()
-    let x = @a.slice<Int>(100, 77)
+    let x = @a.slice.<Int>(100, 77)
     DebugIntern.print_int(x[0])
     DebugIntern.print_int(x[50])
     DebugIntern.print_int(x[99])
@@ -2015,8 +2015,8 @@ fun main() void {
 ```metall
 fun main() void {
     let @a = Arena()
-    let xs = @a.slice<Float>(3, 1.5)
-    let ys = @a.slice<F32>(2, 2.5)
+    let xs = @a.slice.<Float>(3, 1.5)
+    let ys = @a.slice.<F32>(2, 2.5)
     DebugIntern.print_float(xs[2])
     DebugIntern.print_f32(ys[1])
 }
@@ -2065,7 +2065,7 @@ fun main() void {
 ```metall
 fun main() void {
     let @a = Arena()
-    let x = unsafe @a.slice_uninit<Int>(100)
+    let x = unsafe @a.slice_uninit.<Int>(100)
     x[99] = 42
     DebugIntern.print_int(x[99])
 }
@@ -2080,7 +2080,7 @@ fun main() void {
 ```metall
 fun main() void {
     let @a = Arena()
-    let x = unsafe @a.slice_uninit<Int>(100)
+    let x = unsafe @a.slice_uninit.<Int>(100)
     x[99] = 42
     DebugIntern.print_int(x[99])
 }
@@ -2100,7 +2100,7 @@ struct Foo {
 
 fun main() void {
     let @a = Arena()
-    let x = @a.slice<Foo>(100, Foo(42, "hello"))
+    let x = @a.slice.<Foo>(100, Foo(42, "hello"))
     DebugIntern.print_int(x[0].one)
     DebugIntern.print_str(x[0].two)
     DebugIntern.print_int(x[50].one)
@@ -2129,7 +2129,7 @@ struct Foo {
 
 fun main() void {
     let @a = Arena()
-    let x = @a.slice<Foo>(100, Foo(42, "hello"))
+    let x = @a.slice.<Foo>(100, Foo(42, "hello"))
     DebugIntern.print_int(x[0].one)
     DebugIntern.print_str(x[0].two)
     DebugIntern.print_int(x[50].one)
@@ -2158,8 +2158,8 @@ struct Foo {
 
 fun main() void {
     let @a = Arena()
-    let def = @a.new<Foo>(Foo(42, "hello"))
-    let x = @a.slice<&mut Foo>(3, def)
+    let def = @a.new.<Foo>(Foo(42, "hello"))
+    let x = @a.slice.<&mut Foo>(3, def)
     DebugIntern.print_int(x[0].one)
     DebugIntern.print_int(x[2].one)
     x[0].one = 99
@@ -2185,8 +2185,8 @@ struct Foo {
 
 fun main() void {
     let @a = Arena()
-    let def = @a.new<Foo>(Foo(42, "hello"))
-    let x = @a.slice<&mut Foo>(3, def)
+    let def = @a.new.<Foo>(Foo(42, "hello"))
+    let x = @a.slice.<&mut Foo>(3, def)
     DebugIntern.print_int(x[0].one)
     DebugIntern.print_int(x[2].one)
     x[0].one = 99
@@ -2207,9 +2207,9 @@ fun main() void {
 ```metall
 fun main() void {
     let @a = Arena()
-    let m = @a.slice<[]Int>(2, [])
-    m[0] = @a.slice<Int>(3, 10)
-    m[1] = @a.slice<Int>(3, 40)
+    let m = @a.slice.<[]Int>(2, [])
+    m[0] = @a.slice.<Int>(3, 10)
+    m[1] = @a.slice.<Int>(3, 40)
     DebugIntern.print_int(m[0][1])
     DebugIntern.print_int(m[1][2])
 }
@@ -2225,9 +2225,9 @@ fun main() void {
 ```metall
 fun main() void {
     let @a = Arena()
-    let m = @a.slice<[]Int>(2, [])
-    m[0] = @a.slice<Int>(3, 20)
-    m[1] = @a.slice<Int>(3, 60)
+    let m = @a.slice.<[]Int>(2, [])
+    m[0] = @a.slice.<Int>(3, 20)
+    m[1] = @a.slice.<Int>(3, 60)
     DebugIntern.print_int(m[0][1])
     DebugIntern.print_int(m[1][2])
 }
@@ -2243,7 +2243,7 @@ fun main() void {
 ```metall
 fun main() void {
     let @a = Arena()
-    mut x = @a.slice<Int>(3, 42)
+    mut x = @a.slice.<Int>(3, 42)
     DebugIntern.print_int(x[1])
     x = []
     DebugIntern.print_int(x.len)
@@ -2276,7 +2276,7 @@ fun main() void {
 fun main() void {
     let @a = Arena()
     struct Foo { one Int }
-    let a = unsafe @a.slice_uninit<Foo>(1)
+    let a = unsafe @a.slice_uninit.<Foo>(1)
     a[0] = Foo(1)
     a[0].one = 42
     DebugIntern.print_int(a[0].one)
@@ -2309,7 +2309,7 @@ fun main() void {
 fun main() void {
     let @a = Arena()
     struct Foo { one Int }
-    let a = unsafe @a.slice_uninit<Foo>(1)
+    let a = unsafe @a.slice_uninit.<Foo>(1)
     a[0] = Foo(1)
     let b = &mut a[0]
     b.one = 42
@@ -2328,10 +2328,10 @@ struct Padded { flag Bool value Int }
 
 fun main() void {
     let @a = Arena()
-    let p = @a.new<Padded>(Padded(true, 42))
+    let p = @a.new.<Padded>(Padded(true, 42))
     DebugIntern.print_bool(p.flag)
     DebugIntern.print_int(p.value)
-    let s = @a.slice<Padded>(3, Padded(false, 99))
+    let s = @a.slice.<Padded>(3, Padded(false, 99))
     DebugIntern.print_bool(s[0].flag)
     DebugIntern.print_int(s[0].value)
     DebugIntern.print_bool(s[2].flag)
@@ -2356,12 +2356,12 @@ struct Padded { flag Bool value Int }
 
 fun main() void {
     let @a = Arena()
-    let s = @a.slice<Padded>(2, Padded(true, 10))
+    let s = @a.slice.<Padded>(2, Padded(true, 10))
     DebugIntern.print_bool(s[0].flag)
     DebugIntern.print_int(s[0].value)
     DebugIntern.print_bool(s[1].flag)
     DebugIntern.print_int(s[1].value)
-    let s2 = @a.grow<Padded>(s, 4, Padded(false, 99))
+    let s2 = @a.grow.<Padded>(s, 4, Padded(false, 99))
     DebugIntern.print_bool(s2[0].flag)
     DebugIntern.print_int(s2[0].value)
     DebugIntern.print_bool(s2[1].flag)
@@ -2397,8 +2397,8 @@ struct Padded { flag Bool value Int }
 
 fun main() void {
     let @a = Arena()
-    let s = @a.slice<Padded>(2, Padded(true, 42))
-    let s2 = unsafe @a.grow_uninit<Padded>(s, 4)
+    let s = @a.slice.<Padded>(2, Padded(true, 42))
+    let s2 = unsafe @a.grow_uninit.<Padded>(s, 4)
     s2[2] = Padded(false, 77)
     s2[3] = Padded(false, 88)
     DebugIntern.print_bool(s2[0].flag)
@@ -2536,7 +2536,7 @@ fun main() void {
 ```metall
 fun main() void {
     let @a = Arena()
-    let sl = unsafe @a.slice_uninit<Int>(5)
+    let sl = unsafe @a.slice_uninit.<Int>(5)
     sl[0] = 100
     sl[1] = 200
     sl[2] = 300
@@ -2578,7 +2578,7 @@ fun main() void {
 ```metall
 fun main() void {
     let @a = Arena()
-    let sl = unsafe @a.slice_uninit<Int>(4)
+    let sl = unsafe @a.slice_uninit.<Int>(4)
     sl[0] = 1
     sl[1] = 2
     sl[2] = 3
@@ -3851,7 +3851,7 @@ fun Pair.first(p Pair) Str { p.one }
 fun first<T HasPair>(t T) Str { t.first() }
 fun main() void {
     let p = Pair("hello", 42)
-    DebugIntern.print_str(first<Pair>(p))
+    DebugIntern.print_str(first.<Pair>(p))
 }
 ```
 
@@ -3871,7 +3871,7 @@ struct Guitar {
 fun Guitar.show(g Guitar) Str { g.name }
 fun display<T Showable>(t T) Str { t.show() }
 fun main() void {
-    DebugIntern.print_str(display<Guitar>(Guitar("Telecaster")))
+    DebugIntern.print_str(display.<Guitar>(Guitar("Telecaster")))
 }
 ```
 
@@ -4400,8 +4400,8 @@ fun main() void {
     DebugIntern.print_bool(p.hi == I128.min_value)
 
     let @local = Arena()
-    mut s = @local.slice<?U128>(4, None())
-    mut guard = @local.slice<U8>(16, 7)
+    mut s = @local.slice.<?U128>(4, None())
+    mut guard = @local.slice.<U8>(16, 7)
     for i in 0..4 {
         s[i] = U128(1) << U128(100)
     }
@@ -5294,7 +5294,7 @@ fun main() void {
 ```metall
 fun main() void {
     let @a = Arena()
-    let make_slice = fun[@a]() []Int { @a.slice<Int>(3, 42) }
+    let make_slice = fun[@a]() []Int { @a.slice.<Int>(3, 42) }
     let items = make_slice()
     DebugIntern.print_int(items[0])
     DebugIntern.print_int(items[1])
@@ -5320,8 +5320,8 @@ fun wrap<T>(f fun() T) void {
 }
 
 fun main() void {
-    wrap<Str>(fun() Str { DebugIntern.print_str("hello") "ok" })
-    wrap<Int>(fun() Int { DebugIntern.print_str("world") 42 })
+    wrap.<Str>(fun() Str { DebugIntern.print_str("hello") "ok" })
+    wrap.<Int>(fun() Int { DebugIntern.print_str("world") 42 })
 }
 ```
 
@@ -5339,8 +5339,8 @@ fun apply<T>(x T, f fun(T) T) T {
 }
 
 fun main() void {
-    DebugIntern.print_int(apply<Int>(10, fun(x Int) Int { x * 2 }))
-    DebugIntern.print_str(apply<Str>("hi", fun(s Str) Str { s }))
+    DebugIntern.print_int(apply.<Int>(10, fun(x Int) Int { x * 2 }))
+    DebugIntern.print_str(apply.<Str>("hi", fun(s Str) Str { s }))
 }
 ```
 
@@ -5358,12 +5358,12 @@ fun wrap<T>(val T) Int {
     struct W { inner T }
     let w = W(val)
     _ = w
-    ffi.sizeof<W>()
+    ffi.sizeof.<W>()
 }
 
 fun main() void {
-    DebugIntern.print_int(wrap<Int>(42))
-    DebugIntern.print_int(wrap<Str>("hi"))
+    DebugIntern.print_int(wrap.<Int>(42))
+    DebugIntern.print_int(wrap.<Str>("hi"))
 }
 ```
 
@@ -5383,8 +5383,8 @@ fun call_and_print<T>(f fun() T, print fun(T) void) void {
 }
 
 fun main() void {
-    call_and_print<Int>(fun() Int { 42 }, fun(x Int) void { DebugIntern.print_int(x) })
-    call_and_print<Str>(fun() Str { "hello" }, fun(s Str) void { DebugIntern.print_str(s) })
+    call_and_print.<Int>(fun() Int { 42 }, fun(x Int) void { DebugIntern.print_int(x) })
+    call_and_print.<Str>(fun() Str { "hello" }, fun(s Str) void { DebugIntern.print_str(s) })
 }
 ```
 
@@ -5712,7 +5712,7 @@ fun main() void {
 ```metall
 fun foo() void {
     let @a = Arena()
-    let x = @a.new<Int>(42)
+    let x = @a.new.<Int>(42)
     defer { DebugIntern.print_int(x.*) }
     DebugIntern.print_int(1)
 }
@@ -5733,10 +5733,10 @@ fun main() void {
 fun foo() void {
     let @a = Arena()
     defer {
-        let x = @a.new<Int>(99)
+        let x = @a.new.<Int>(99)
         DebugIntern.print_int(x.*)
     }
-    let y = @a.new<Int>(1)
+    let y = @a.new.<Int>(1)
     DebugIntern.print_int(y.*)
 }
 
@@ -5939,6 +5939,57 @@ test.UnicodeErr.surrogate
 no binding
 ```
 
+## Value Parameters
+
+**a struct over a size: constructed, inferred, read in bodies, and empty**
+
+`size` is a constant per instance: `Digest<4>` and `Digest<0>` are two types
+with two layouts, and every method reads the value the instance was made with.
+
+```metall
+struct Digest<size Int> { data [size]U8 }
+
+fun Digest.zero() Digest { Digest([size of U8(0)]) }
+
+fun Digest.bytes(d &Digest) Int { size * 2 }
+
+fun Digest.eq(d &Digest, other &Digest) Bool {
+    mut diff = U8(0)
+    for i in 0..size {
+        diff = diff | (d.data[i] ^ other.data[i])
+    }
+    diff == 0
+}
+
+fun count<size Int>(a [size]U8) Int { size + a.len }
+
+fun main() void {
+    let a = Digest<4>([4 of U8(7)])
+    let b = Digest([U8(7), 7, 7, 7])
+    let z = Digest<4>.zero()
+    DebugIntern.print_int(a.data.len)
+    DebugIntern.print_int(a.bytes())
+    DebugIntern.print_bool(a.eq(&b))
+    DebugIntern.print_bool(a.eq(&z))
+    DebugIntern.print_int(count(z.data))
+    DebugIntern.print_int(count.<2>([U8(1), 2]))
+    let empty = Digest<0>.zero()
+    DebugIntern.print_int(empty.data.len)
+    DebugIntern.print_bool(empty.eq(&empty))
+}
+```
+
+```output
+4
+8
+true
+false
+8
+4
+0
+true
+```
+
 ## Generic Unions
 
 **a type argument that repeats a variant leaves a single variant**
@@ -5979,8 +6030,8 @@ fun main() void {
         case Str s: DebugIntern.print_str(s)
     }
 
-    DebugIntern.print_int(tell<Int>(wrap<Int>(7)))
-    DebugIntern.print_int(tell<Str>(wrap<Str>("x")))
+    DebugIntern.print_int(tell.<Int>(wrap.<Int>(7)))
+    DebugIntern.print_int(tell.<Str>(wrap.<Str>("x")))
 }
 ```
 
@@ -6132,7 +6183,7 @@ test.met:4:27: index out of bounds
 ```metall
 fun main() void {
     let @a = Arena()
-    let s = @a.slice<Int>(3, 0)
+    let s = @a.slice.<Int>(3, 0)
     DebugIntern.print_int(s[3])
 }
 ```
@@ -6185,7 +6236,7 @@ test.met:3:13: slice out of bounds
 ```metall
 fun main() void {
     let @a = Arena()
-    let s = @a.slice<Int>(3, 0)
+    let s = @a.slice.<Int>(3, 0)
     let sub = s[0..4]
 }
 ```
@@ -6550,7 +6601,7 @@ use local.gmod
 
 fun main() void {
     DebugIntern.print_int(gmod.identity(5))
-    DebugIntern.print_int(gmod.identity<Int>(7))
+    DebugIntern.print_int(gmod.identity.<Int>(7))
     let b gmod.Box<Int> = gmod.mk_box(41)
     DebugIntern.print_int(b.v)
     let p = gmod.Pair<Int, Str>(1, "hi")
@@ -6717,7 +6768,7 @@ fun main() void {
 ```metall
 fun main() void {
     let @a = Arena()
-    let x = unsafe @a.slice_uninit<&Int>(3)
+    let x = unsafe @a.slice_uninit.<&Int>(3)
     mut v = 42
     x[0] = &v
     DebugIntern.print_int(x[0].*)
@@ -6940,30 +6991,30 @@ from arena
 use std.ffi
 
 fun main() void {
-    DebugIntern.print_int(ffi.sizeof<U8>())
-    DebugIntern.print_int(ffi.sizeof<I32>())
-    DebugIntern.print_int(ffi.sizeof<Int>())
-    DebugIntern.print_int(ffi.sizeof<Bool>())
-    DebugIntern.print_int(ffi.sizeof<[]U8>())
-    DebugIntern.print_int(ffi.sizeof<Str>())
+    DebugIntern.print_int(ffi.sizeof.<U8>())
+    DebugIntern.print_int(ffi.sizeof.<I32>())
+    DebugIntern.print_int(ffi.sizeof.<Int>())
+    DebugIntern.print_int(ffi.sizeof.<Bool>())
+    DebugIntern.print_int(ffi.sizeof.<[]U8>())
+    DebugIntern.print_int(ffi.sizeof.<Str>())
     struct Pair { a Int b Int }
-    DebugIntern.print_int(ffi.sizeof<Pair>())
+    DebugIntern.print_int(ffi.sizeof.<Pair>())
 
     struct Bytes { a U8 b U8 c U8 }
-    DebugIntern.print_int(ffi.alignof<U8>())
-    DebugIntern.print_int(ffi.alignof<I32>())
-    DebugIntern.print_int(ffi.alignof<Int>())
-    DebugIntern.print_int(ffi.alignof<[]U8>())
-    DebugIntern.print_int(ffi.alignof<Pair>())
-    DebugIntern.print_int(ffi.alignof<Bytes>())
+    DebugIntern.print_int(ffi.alignof.<U8>())
+    DebugIntern.print_int(ffi.alignof.<I32>())
+    DebugIntern.print_int(ffi.alignof.<Int>())
+    DebugIntern.print_int(ffi.alignof.<[]U8>())
+    DebugIntern.print_int(ffi.alignof.<Pair>())
+    DebugIntern.print_int(ffi.alignof.<Bytes>())
 
     let x = 42
-    let p = ffi.ref_ptr<Int>(&x)
-    DebugIntern.print_bool(ffi.sizeof<Int>() > 0)
+    let p = ffi.ref_ptr.<Int>(&x)
+    DebugIntern.print_bool(ffi.sizeof.<Int>() > 0)
 
     let text = [U8(65), 65, 65, 0][..]
-    let ptr = ffi.slice_ptr<U8>(text)
-    DebugIntern.print_bool(ffi.sizeof<ffi.Ptr<U8>>() > 0)
+    let ptr = ffi.slice_ptr.<U8>(text)
+    DebugIntern.print_bool(ffi.sizeof.<ffi.Ptr<U8>>() > 0)
 }
 ```
 
@@ -6991,7 +7042,7 @@ true
 use std.ffi
 
 fun main() void {
-    DebugIntern.print_int(ffi.sizeof<void>())
+    DebugIntern.print_int(ffi.sizeof.<void>())
 }
 ```
 
@@ -7006,7 +7057,7 @@ use std.ffi
 
 fun main() void {
     mut x = void
-    let p = ffi.ref_ptr_mut<void>(&mut x)
+    let p = ffi.ref_ptr_mut.<void>(&mut x)
     unsafe p.write(void)
     let v = unsafe p.read()
     _ = v
@@ -7027,13 +7078,13 @@ struct Pair { a Int b Int }
 
 fun main() void {
     mut x = 0
-    let p = ffi.ref_ptr_mut<Int>(&mut x)
+    let p = ffi.ref_ptr_mut.<Int>(&mut x)
     unsafe p.write(42)
     DebugIntern.print_int(x)
 
     -- PtrMut.write copies the value; mutating the source doesn't affect the target.
     mut target = Pair(0, 0)
-    let tp = ffi.ref_ptr_mut<Pair>(&mut target)
+    let tp = ffi.ref_ptr_mut.<Pair>(&mut target)
     mut source = Pair(1, 2)
     unsafe tp.write(source)
     source.a = 99
@@ -7059,17 +7110,17 @@ struct Pair { a Int b Int }
 fun main() void {
     -- Ptr.read on immutable reference
     let x = 42
-    let p = ffi.ref_ptr<Int>(&x)
+    let p = ffi.ref_ptr.<Int>(&x)
     DebugIntern.print_int(unsafe p.read())
 
     -- PtrMut.read on mutable reference
     mut y = 99
-    let pm = ffi.ref_ptr_mut<Int>(&mut y)
+    let pm = ffi.ref_ptr_mut.<Int>(&mut y)
     DebugIntern.print_int(unsafe pm.read())
 
     -- read a struct through a pointer
     let pair = Pair(1, 2)
-    let pp = ffi.ref_ptr<Pair>(&pair)
+    let pp = ffi.ref_ptr.<Pair>(&pair)
     let copy = unsafe pp.read()
     DebugIntern.print_int(copy.a)
     DebugIntern.print_int(copy.b)
@@ -7092,8 +7143,8 @@ struct Vec2 { x Int y Int }
 
 fun main() void {
     let @a = Arena()
-    let data = @a.slice<Vec2>(3, Vec2(0, 0))
-    let base = ffi.slice_ptr_mut<Vec2>(data)
+    let data = @a.slice.<Vec2>(3, Vec2(0, 0))
+    let base = ffi.slice_ptr_mut.<Vec2>(data)
 
     -- write all elements via pointer arithmetic
     unsafe base.offset(0).write(Vec2(10, 20))
@@ -7101,7 +7152,7 @@ fun main() void {
     unsafe base.offset(2).write(Vec2(50, 60))
 
     -- read all elements back via pointer arithmetic on immutable ptr
-    let rp = ffi.slice_ptr<Vec2>(data)
+    let rp = ffi.slice_ptr.<Vec2>(data)
     let v0 = unsafe rp.offset(0).read()
     let v1 = unsafe rp.offset(1).read()
     let v2 = unsafe rp.offset(2).read()
@@ -7113,11 +7164,11 @@ fun main() void {
     DebugIntern.print_int(v2.y)
 
     -- also works on primitive types
-    let ints = @a.slice<Int>(2, 0)
-    let ip = ffi.slice_ptr_mut<Int>(ints)
+    let ints = @a.slice.<Int>(2, 0)
+    let ip = ffi.slice_ptr_mut.<Int>(ints)
     unsafe ip.offset(0).write(100)
     unsafe ip.offset(1).write(200)
-    let irp = ffi.slice_ptr<Int>(ints)
+    let irp = ffi.slice_ptr.<Int>(ints)
     DebugIntern.print_int(unsafe irp.offset(0).read())
     DebugIntern.print_int(unsafe irp.offset(1).read())
 }
@@ -7141,14 +7192,14 @@ use std.ffi
 
 fun main() void {
     let @a = Arena()
-    let data = @a.slice<Int>(3, 0)
+    let data = @a.slice.<Int>(3, 0)
 
     -- write via PtrMut, read back via as_slice
-    let wp = ffi.slice_ptr_mut<Int>(data)
+    let wp = ffi.slice_ptr_mut.<Int>(data)
     unsafe wp.offset(0).write(10)
     unsafe wp.offset(1).write(20)
     unsafe wp.offset(2).write(30)
-    let rp = ffi.slice_ptr<Int>(data)
+    let rp = ffi.slice_ptr.<Int>(data)
     let s = unsafe rp.as_slice(3)
     DebugIntern.print_int(s[0])
     DebugIntern.print_int(s[1])
@@ -7184,10 +7235,10 @@ fun main() void {
     mut n = 7
     let p = ffi.ref_ptr(&n)
     DebugIntern.print_bool(p.is_null())
-    DebugIntern.print_bool(ffi.Ptr.null<Int>().is_null())
-    DebugIntern.print_bool(ffi.PtrMut.null<Int>().is_null())
+    DebugIntern.print_bool(ffi.Ptr<Int>.null().is_null())
+    DebugIntern.print_bool(ffi.PtrMut<Int>.null().is_null())
     DebugIntern.print_int((unsafe p.cast()).*)
-    let bytes = unsafe p.cast_ptr<U8>()
+    let bytes = unsafe p.cast_ptr.<U8>()
     DebugIntern.print_int((unsafe bytes.read()).to_int())
     mut m = 3
     let q = ffi.ref_ptr_mut(&mut m)
@@ -7214,7 +7265,7 @@ use std.ffi
 
 fun main() void {
     mut buf = (unsafe [16 uninit U8])[..]
-    let p = unsafe ffi.slice_ptr_mut(buf).offset(1).cast_ptr<U64>()
+    let p = unsafe ffi.slice_ptr_mut(buf).offset(1).cast_ptr.<U64>()
     _ = unsafe p.read()
 }
 ```
@@ -7761,11 +7812,11 @@ fun main() void {
     DebugIntern.print_int(Cmp.less.tag.to_int())
     DebugIntern.print_int(Cmp.greater.tag.to_int())
     DebugIntern.print_str(label(Cmp.less))
-    match enums.from_tag<Cmp>(-1) {
+    match enums.from_tag.<Cmp>(-1) {
         case None: DebugIntern.print_str("none")
         else c: DebugIntern.print_str(c.debug_name)
     }
-    match enums.from_tag<Cmp>(2) {
+    match enums.from_tag.<Cmp>(2) {
         case None: DebugIntern.print_str("out of range")
         else c: DebugIntern.print_str("BAD")
     }

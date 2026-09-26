@@ -2,6 +2,7 @@ package types
 
 import (
 	"fmt"
+	"math/big"
 	"slices"
 	"strings"
 
@@ -26,6 +27,7 @@ type Registry struct {
 	slices   map[refKey]*Type
 	ptrs     map[refKey]*Type
 	arrays   map[arrayKey]*Type
+	values   map[string]*Type // one per integer value, keyed by its digits
 	funs     map[string]*Type
 	// Interned projections: the type standing for `S.Item` where S is a
 	// constrained type param. One per (param, associated type).
@@ -70,7 +72,7 @@ type resolvedAssocKey struct {
 
 type arrayKey struct {
 	elem *Type
-	len  int64
+	len  *Type
 }
 
 func NewRegistry() *Registry {
@@ -86,6 +88,7 @@ func NewRegistry() *Registry {
 		slices:   map[refKey]*Type{},
 		ptrs:     map[refKey]*Type{},
 		arrays:   map[arrayKey]*Type{},
+		values:   map[string]*Type{},
 		funs:     map[string]*Type{},
 		assocs:   map[projectionKey]*Type{},
 
@@ -170,13 +173,25 @@ func (r *Registry) Ptr(elem *Type, mut bool, origin base.Origin) *Type {
 	return t
 }
 
-func (r *Registry) Array(elem *Type, length int64, origin base.Origin) *Type {
+func (r *Registry) Array(elem *Type, length *Type, origin base.Origin) *Type {
 	key := arrayKey{elem, length}
 	if t, ok := r.arrays[key]; ok {
 		return t
 	}
 	t := r.New(origin, ArrayType{elem, length})
 	r.arrays[key] = t
+	return t
+}
+
+// Intern the integer constant standing as a type argument or an array length,
+// so equal values are one type.
+func (r *Registry) Value(value *big.Int, origin base.Origin) *Type {
+	key := value.String()
+	if t, ok := r.values[key]; ok {
+		return t
+	}
+	t := r.New(origin, ValueType{value})
+	r.values[key] = t
 	return t
 }
 

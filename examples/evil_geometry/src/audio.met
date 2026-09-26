@@ -13,7 +13,7 @@ pub nocopy struct Audio {
 }
 
 pub fun Audio.new(spec sdl.AudioSpec, num_streams Int, @a Arena) !&mut Audio {
-    let streams = unsafe @a.slice_uninit<AudioStream>(num_streams)
+    let streams = unsafe @a.slice_uninit.<AudioStream>(num_streams)
     for i in 0..streams.len {
         streams[i] = AudioStream(try sdl.AudioDeviceStream.open(spec), false)
     }

@@ -67,6 +67,7 @@ func TestDescribe(t *testing.T) {
 					"Constraint hir.TypeExpr",
 					"Default hir.TypeExpr",
 					"Sync hir.SyncMode",
+					"Value bool",
 				},
 			},
 			{
@@ -201,7 +202,7 @@ func TestDescribe(t *testing.T) {
 				reflect.TypeFor[ArrayConstruct](),
 				[]string{
 					"origin hir.origin",
-					"Len int64",
+					"Len hir.TypeExpr",
 					"Fill hir.Expr",
 					"Elem hir.TypeExpr",
 					"Unsafe bool",
@@ -251,7 +252,8 @@ func TestDescribe(t *testing.T) {
 			},
 			{reflect.TypeFor[RefType](), []string{"origin hir.origin", "Mut bool", "Elem hir.TypeExpr"}},
 			{reflect.TypeFor[SliceType](), []string{"origin hir.origin", "Mut bool", "Elem hir.TypeExpr"}},
-			{reflect.TypeFor[ArrayType](), []string{"origin hir.origin", "Len int64", "Elem hir.TypeExpr"}},
+			{reflect.TypeFor[ArrayType](), []string{"origin hir.origin", "Len hir.TypeExpr", "Elem hir.TypeExpr"}},
+			{reflect.TypeFor[ValueType](), []string{"origin hir.origin", "Value *big.Int"}},
 			{
 				reflect.TypeFor[FunType](),
 				[]string{
@@ -269,6 +271,6 @@ func TestDescribe(t *testing.T) {
 		for _, s := range shapes {
 			assert.Fields(s.fields, s.typ, s.typ.Name())
 		}
-		assert.Equal(64, len(shapes), "every node type is pinned")
+		assert.Equal(65, len(shapes), "every node type is pinned")
 	})
 }

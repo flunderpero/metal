@@ -63,7 +63,7 @@ fun main() void {
     let fmt_into_suite = test.Suite.new("fmt_into", @local)
     fmt_into_suite.test("Float.fmt_into", fun() !void {
         let @local = Arena()
-        mut buf = @local.slice<U8>(32, 0)
+        mut buf = @local.slice.<U8>(32, 0)
         try test.eq(Option(3), Float(1.5).fmt_into(buf))
         try test.eq("1.5", Str.from_utf8_lossy(buf[0..3], @local))
         try test.eq(Option(4), Float(0.25).fmt_into(buf))
@@ -75,7 +75,7 @@ fun main() void {
     })
     fmt_into_suite.test("Float.fmt_into precision", fun() !void {
         let @local = Arena()
-        mut buf = @local.slice<U8>(32, 0)
+        mut buf = @local.slice.<U8>(32, 0)
         -- precision >= 0 forces fixed-point with exactly that many fractional digits.
         try test.eq(Option(4), Float(3.14159).fmt_into(buf, 2))
         try test.eq("3.14", Str.from_utf8_lossy(buf[0..4], @local))
@@ -94,7 +94,7 @@ fun main() void {
     })
     fmt_into_suite.test("Float.fmt_into width", fun() !void {
         let @local = Arena()
-        mut buf = @local.slice<U8>(32, 0)
+        mut buf = @local.slice.<U8>(32, 0)
         -- width right-justifies with leading spaces; the sign stays next to the digits.
         try test.eq(Option(8), Float(3.14).fmt_into(buf, -1, 8))
         try test.eq("    3.14", Str.from_utf8_lossy(buf[0..8], @local))
@@ -115,12 +115,12 @@ fun main() void {
         try test.eq(Option(8), Float(-3.14).fmt_into(buf, -1, 8, '0'))
         try test.eq("000-3.14", Str.from_utf8_lossy(buf[0..8], @local))
         -- A width wider than `dst` reports no fit.
-        mut tiny = @local.slice<U8>(4, 0)
+        mut tiny = @local.slice.<U8>(4, 0)
         try test.ok(Float(3.14).fmt_into(tiny, -1, 8).is_none())
     })
     fmt_into_suite.test("F32.fmt_into precision and width", fun() !void {
         let @local = Arena()
-        mut buf = @local.slice<U8>(32, 0)
+        mut buf = @local.slice.<U8>(32, 0)
         try test.eq(Option(3), F32(2.5).fmt_into(buf, 1))
         try test.eq("2.5", Str.from_utf8_lossy(buf[0..3], @local))
         try test.eq(Option(7), F32(2.5).fmt_into(buf, 3, 7))

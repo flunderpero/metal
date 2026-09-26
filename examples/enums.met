@@ -112,9 +112,9 @@ fun main() void {
     -- Associated data, read from a variant constant and from a value.
     io.println(describe_color(Color.green, @a))
 
-    -- `variants<T>()` yields every variant of a closed enum as a slice.
+    -- `variants.<T>()` yields every variant of a closed enum as a slice.
     let sw = StrWriter.new(64, @a)
-    let all = enums.variants<Color>()
+    let all = enums.variants.<Color>()
     for color in all {
         sw.write(color.name)
         sw.write(" ")

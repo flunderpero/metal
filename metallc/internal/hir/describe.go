@@ -101,6 +101,7 @@ func (n *Param) describe(v visitor) {
 
 func (n *TypeParam) describe(v visitor) {
 	v.attr("name", n.Name)
+	v.attr("value", n.Value)
 	if n.Constraint != nil {
 		v.child("constraint", n.Constraint)
 	}
@@ -379,7 +380,7 @@ func (n *ArrayLit) describe(v visitor) {
 }
 
 func (n *ArrayConstruct) describe(v visitor) {
-	v.attr("len", n.Len)
+	v.child("len", n.Len)
 	if n.Fill != nil {
 		v.child("fill", n.Fill)
 	}
@@ -541,10 +542,14 @@ func (n *SliceType) describe(v visitor) {
 }
 
 func (n *ArrayType) describe(v visitor) {
-	v.attr("len", n.Len)
+	v.child("len", n.Len)
 	if n.Elem != nil {
 		v.child("elem", n.Elem)
 	}
+}
+
+func (n *ValueType) describe(v visitor) {
+	v.attr("value", n.Value)
 }
 
 func (n *FunType) describe(v visitor) {

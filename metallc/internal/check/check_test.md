@@ -326,6 +326,24 @@ test.met:1:42: enum associated value must be a constant expression
 Block: Int
 ```
 
+**A type name is not a value**
+
+`Str` names a type, so reading it as a value is rejected, like `never` is.
+
+```metall
+{
+    let x = Str
+}
+```
+
+```error
+test.met:2:13: Str is a type, not a value
+    {
+        let x = Str
+                ^^^
+    }
+```
+
 **A let binding cannot be assigned to**
 
 ```metall
@@ -1205,7 +1223,7 @@ test.met:3:5: unreachable code
 ```metall
 {
     let @a = Arena()
-    if true { b"ab" } else { @a.slice<U8>(2, 0) }
+    if true { b"ab" } else { @a.slice.<U8>(2, 0) }
 }
 ```
 
@@ -1217,7 +1235,7 @@ test.met:3:5: unreachable code
 ```metall
 {
     let @a = Arena()
-    if true { @a.slice<U8>(2, 0) } else { b"ab" }
+    if true { @a.slice.<U8>(2, 0) } else { b"ab" }
 }
 ```
 
@@ -1328,7 +1346,7 @@ fun pick(ok Bool) Int {
 {
     let @a = Arena()
     when {
-        case true: @a.slice<U8>(2, 0)
+        case true: @a.slice.<U8>(2, 0)
         else: b"ab"
     }
 }
@@ -3111,7 +3129,7 @@ test.met:3:22: default value must be a constant expression
 {
     fun bar(x Int) void {}
     fun foo<T>(x Int) void {}
-    foo<Str>(1)
+    foo.<Str>(1)
 }
 ```
 
@@ -3432,7 +3450,7 @@ recursive call resolves.
     fun Foo.fmt(f Foo) Str { "foo" }
     fun show<T Fmt>(t T, prefix Str = "") Str { t.fmt() }
 
-    show<Foo>(Foo(1))
+    show.<Foo>(Foo(1))
 }
 ```
 
@@ -4048,7 +4066,7 @@ test.met:1:10: capture: symbol not defined: y
 ```metall
 fun foo() void {
     let @a = Arena()
-    _ = fun[@a]() []Int { @a.slice<Int>(1, 0) }
+    _ = fun[@a]() []Int { @a.slice.<Int>(1, 0) }
 }
 ```
 
@@ -4286,9 +4304,9 @@ test.met:5:23: type parameter T without a constraint does not satisfy shape test
     struct Box<T> { value T }
     fun id<T>(x T) T { x }
 
-    _ = id<Int>(42)
-    _ = id<Str>("hello")
-    let b = id<Box<Int>>(Box<Int>(99))
+    _ = id.<Int>(42)
+    _ = id.<Str>("hello")
+    let b = id.<Box<Int>>(Box<Int>(99))
     b.value
 }
 ```
@@ -4301,7 +4319,7 @@ test.met:5:23: type parameter T without a constraint does not satisfy shape test
 ```metall
 {
     fun first<A, B>(a A, b B) A { a }
-    first<Int, Str>(1, "x")
+    first.<Int, Str>(1, "x")
 }
 ```
 
@@ -4313,8 +4331,8 @@ test.met:5:23: type parameter T without a constraint does not satisfy shape test
 ```metall
 {
     fun id<T>(x T) T { x }
-    _ = id<Int>(1)
-    id<Int>(2)
+    _ = id.<Int>(1)
+    id.<Int>(2)
 }
 ```
 
@@ -4344,7 +4362,7 @@ test.met:5:23: type parameter T without a constraint does not satisfy shape test
     fun Foo.get<T>(f Foo, x T) T { x }
 
     let f = Foo(42)
-    f.get<Str>("hello")
+    f.get.<Str>("hello")
 }
 ```
 
@@ -4359,7 +4377,7 @@ test.met:5:23: type parameter T without a constraint does not satisfy shape test
     fun Foo.bar<U>(f Foo, a U) U { a }
 
     let x = Foo<Int>(42)
-    x.bar<Str>("hello")
+    x.bar.<Str>("hello")
 }
 ```
 
@@ -4371,8 +4389,8 @@ test.met:5:23: type parameter T without a constraint does not satisfy shape test
 ```metall
 {
     fun id<T>(x T) T { x }
-    fun wrap<T>(x T) T { id<T>(x) }
-    wrap<Int>(42)
+    fun wrap<T>(x T) T { id.<T>(x) }
+    wrap.<Int>(42)
 }
 ```
 
@@ -4385,10 +4403,10 @@ test.met:5:23: type parameter T without a constraint does not satisfy shape test
 {
     fun foo<T>(x T) T { x }
 
-    let a = foo<Int>(1)
+    let a = foo.<Int>(1)
     {
         fun foo<T>(x T) Int { 99 }
-        let b = foo<Str>("hi")
+        let b = foo.<Str>("hi")
         b
     }
 }
@@ -4404,7 +4422,7 @@ test.met:5:23: type parameter T without a constraint does not satisfy shape test
     struct Box<T> { value T }
     fun box<T>(x T) Box<T> { Box<T>(x) }
 
-    let b = box<Int>(42)
+    let b = box.<Int>(42)
     b.value
 }
 ```
@@ -4418,7 +4436,7 @@ test.met:5:23: type parameter T without a constraint does not satisfy shape test
 {
     fun deref<T>(x &T) T { x.* }
     let x = 42
-    deref<Int>(&x)
+    deref.<Int>(&x)
 }
 ```
 
@@ -4430,7 +4448,7 @@ test.met:5:23: type parameter T without a constraint does not satisfy shape test
 ```metall
 {
     fun id<T>(x T) T { x }
-    let f = id<Int>
+    let f = id.<Int>
     f(42)
 }
 ```
@@ -4445,9 +4463,9 @@ test.met:5:23: type parameter T without a constraint does not satisfy shape test
     struct Foo { value Int }
     fun Foo.get<T>(f Foo, x T) T { x }
 
-    let g = Foo.get<Str>
+    let g = Foo.get.<Str>
     _ = g(Foo(1), "hello")
-    let h = Foo.get<Int>
+    let h = Foo.get.<Int>
     h(Foo(1), 42)
 }
 ```
@@ -4461,7 +4479,7 @@ test.met:5:23: type parameter T without a constraint does not satisfy shape test
 {
     fun set<T>(x &mut T, v T) void { x.* = v }
     mut x = 1
-    set<Int>(&mut x, 42)
+    set.<Int>(&mut x, 42)
 }
 ```
 
@@ -4477,7 +4495,7 @@ test.met:5:23: type parameter T without a constraint does not satisfy shape test
     fun wrap<V>(b &Box<V>) V { b.get() }
 
     let b = Box<Int>(42)
-    wrap<Int>(&b)
+    wrap.<Int>(&b)
 }
 ```
 
@@ -4493,9 +4511,9 @@ test.met:5:23: type parameter T without a constraint does not satisfy shape test
     fun count<V>(b &Bag<V>) Int { b.len() }
 
     let @a = Arena()
-    let items = @a.slice<Str>(2, "")
+    let items = @a.slice.<Str>(2, "")
     let b = Bag<Str>(items)
-    count<Str>(&b)
+    count.<Str>(&b)
 }
 ```
 
@@ -4508,7 +4526,7 @@ test.met:5:23: type parameter T without a constraint does not satisfy shape test
 {
     fun apply<T>(x T, f fun(T) Int) Int { f(x) }
     fun to_len(s Str) Int { s.data.len }
-    apply<Str>("hi", to_len)
+    apply.<Str>("hi", to_len)
 }
 ```
 
@@ -4774,19 +4792,19 @@ test.met:3:34: unknown type: U
 ```error
 ```
 
-**A type argument on a receiver-less method fills the owner's type parameter**
+**A type argument on the owner fills its type parameter for a receiver-less method**
 
-`echo` declares no type parameter of its own, so the argument on the call
-binds the one `Box` declares. Written without the brackets, `Box.echo(42)`
-would take `T` from the value instead.
+`echo` declares no type parameter of its own, so the argument goes on `Box`,
+whose parameter it binds. Written bare, `Box.echo(42)` would take `T` from
+the value instead.
 
 ```metall
 {
     struct Box<T> { value T }
     fun Box.echo(value T) T { value }
 
-    let x Int = Box.echo<Int>(42)
-    let y Str = Box.echo<Str>("echo")
+    let x Int = Box<Int>.echo(42)
+    let y Str = Box<Str>.echo("echo")
 }
 ```
 
@@ -4877,7 +4895,7 @@ struct Pair<T> {
 }
 
 fun main() void {
-    let a = id<Nope>(missing_name)
+    let a = id.<Nope>(missing_name)
     let b = Box<Nope>(other_missing)
     let c = Box<Nope>(1, 2)
     let d = Pair<Nope>(1)
@@ -4885,26 +4903,26 @@ fun main() void {
 ```
 
 ```error
-test.met:15:16: unknown type: Nope
+test.met:15:17: unknown type: Nope
     fun main() void {
-        let a = id<Nope>(missing_name)
-                   ^^^^
+        let a = id.<Nope>(missing_name)
+                    ^^^^
         let b = Box<Nope>(other_missing)
 
-test.met:15:22: unknown identifier: missing_name
+test.met:15:23: unknown identifier: missing_name
     fun main() void {
-        let a = id<Nope>(missing_name)
-                         ^^^^^^^^^^^^
+        let a = id.<Nope>(missing_name)
+                          ^^^^^^^^^^^^
         let b = Box<Nope>(other_missing)
 
 test.met:16:17: unknown type: Nope
-        let a = id<Nope>(missing_name)
+        let a = id.<Nope>(missing_name)
         let b = Box<Nope>(other_missing)
                     ^^^^
         let c = Box<Nope>(1, 2)
 
 test.met:16:23: unknown identifier: other_missing
-        let a = id<Nope>(missing_name)
+        let a = id.<Nope>(missing_name)
         let b = Box<Nope>(other_missing)
                           ^^^^^^^^^^^^^
         let c = Box<Nope>(1, 2)
@@ -4947,7 +4965,7 @@ fun broken<T>(x T, y Nope) T {
 }
 
 fun main() void {
-    let c = broken<Nope>(missing_name)
+    let c = broken.<Nope>(missing_name)
 }
 ```
 
@@ -4959,20 +4977,20 @@ test.met:1:22: unknown type: Nope
 
 test.met:6:13: missing argument: y
     fun main() void {
-        let c = broken<Nope>(missing_name)
-                ^^^^^^^^^^^^^^^^^^^^^^^^^^
+        let c = broken.<Nope>(missing_name)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
     }
 
-test.met:6:20: unknown type: Nope
+test.met:6:21: unknown type: Nope
     fun main() void {
-        let c = broken<Nope>(missing_name)
-                       ^^^^
+        let c = broken.<Nope>(missing_name)
+                        ^^^^
     }
 
-test.met:6:26: unknown identifier: missing_name
+test.met:6:27: unknown identifier: missing_name
     fun main() void {
-        let c = broken<Nope>(missing_name)
-                             ^^^^^^^^^^^^
+        let c = broken.<Nope>(missing_name)
+                              ^^^^^^^^^^^^
     }
 ```
 
@@ -5184,15 +5202,15 @@ test.met:3:15: type argument count mismatch: expected 1, got 0
 ```metall
 {
     fun foo<A, B>(a A, b B) A { a }
-    foo<Int>(1, 2)
+    foo.<Int>(1, 2)
 }
 ```
 
 ```error
 test.met:3:5: type argument count mismatch: expected 2, got 1
         fun foo<A, B>(a A, b B) A { a }
-        foo<Int>(1, 2)
-        ^^^^^^^^
+        foo.<Int>(1, 2)
+        ^^^^^^^^^
     }
 ```
 
@@ -5204,15 +5222,300 @@ test.met:3:5: type argument count mismatch: expected 2, got 1
     fun Foo.bar(f Foo) T { f.one }
 
     let x = Foo<Int>(1)
-    x.bar<Int, Str>()
+    x.bar.<Int, Str>()
 }
 ```
 
 ```error
 test.met:6:5: type argument count mismatch: expected 0, got 2
         let x = Foo<Int>(1)
-        x.bar<Int, Str>()
-        ^^^^^^^^^^^^^^^
+        x.bar.<Int, Str>()
+        ^^^^^^^^^^^^^^^^
+    }
+```
+
+## Value parameters
+
+A lowercase parameter of a generic declaration is a value parameter: a
+constant of the type written after it, fixed per instance. It stands wherever
+a type argument does, as an array length included, and a body reads it as a
+value.
+
+**A struct with a value parameter is constructed at a value, or infers it from an array**
+
+```metall
+{
+    struct Digest<size Int> { data [size]U8 }
+    let a = Digest<4>([4 of U8(0)])
+    let b Digest<8> = Digest([8 of U8(0)])
+    a.data.len + b.data.len
+}
+```
+
+```types
+Block: Int
+```
+
+**Two values are two types**
+
+```metall
+{
+    struct Digest<size Int> { data [size]U8 }
+    let d Digest<4> = Digest([8 of U8(0)])
+}
+```
+
+```error
+test.met:3:23: type mismatch: expected Digest<4>, got Digest<8>
+        struct Digest<size Int> { data [size]U8 }
+        let d Digest<4> = Digest([8 of U8(0)])
+                          ^^^^^^^^^^^^^^^^^^^^
+    }
+```
+
+**The receiver fixes the value for every other parameter of the method**
+
+```metall
+{
+    struct Digest<size Int> { data [size]U8 }
+    fun Digest.eq(d &Digest, other &Digest) Bool { true }
+    let a = Digest([8 of U8(0)])
+    let b = Digest([12 of U8(0)])
+    a.eq(&b)
+}
+```
+
+```error
+test.met:6:10: type mismatch: expected &Digest<8>, got &Digest<12>
+        let b = Digest([12 of U8(0)])
+        a.eq(&b)
+             ^^
+    }
+```
+
+**A value parameter takes a value and a type parameter takes a type**
+
+```metall
+{
+    struct Digest<size Int> { data [size]U8 }
+    struct Box<T> { value T }
+    let a Digest<Str> = Digest([4 of U8(0)])
+    let b Box<32> = Box(1)
+}
+```
+
+```error
+test.met:4:11: type argument size must be a value, got Str
+        struct Box<T> { value T }
+        let a Digest<Str> = Digest([4 of U8(0)])
+              ^^^^^^^^^^^
+        let b Box<32> = Box(1)
+
+test.met:5:11: type argument T must be a type, got 32
+        let a Digest<Str> = Digest([4 of U8(0)])
+        let b Box<32> = Box(1)
+              ^^^^^^^
+    }
+```
+
+**A value argument must fit the parameter's type**
+
+```metall
+{
+    struct Small<n U8> { data [n]U8 }
+    fun f(s Small<300>) void {}
+}
+```
+
+```error
+test.met:3:13: literal 300 out of range for U8
+        struct Small<n U8> { data [n]U8 }
+        fun f(s Small<300>) void {}
+                ^^^^^^^^^^
+    }
+```
+
+**A value parameter has an integer type**
+
+```metall
+{
+    struct Bad<n Str> { x Int }
+}
+```
+
+```error
+test.met:2:18: value parameter n must have an integer type, got Str
+    {
+        struct Bad<n Str> { x Int }
+                     ^^^
+    }
+```
+
+**A body reads a value parameter as a constant of its type**
+
+```metall
+{
+    struct Digest<size Int> { data [size]U8 }
+    fun Digest.bytes(d &Digest) Int { size * 2 }
+    fun zero<size Int>() [size]U8 { [size of U8(0)] }
+    Digest(zero.<4>()).bytes()
+}
+```
+
+```types
+Block: Int
+```
+
+**A value parameter is not a type**
+
+A lowercase name never parses where a type must stand, so the one slot that
+reads a written argument as a type is a raw pointer's.
+
+```metall module
+use std.ffi
+
+struct Digest<size Int> { p ffi.Ptr<size> }
+
+fun main() void {}
+```
+
+```error
+test.met:3:37: size is a value, not a type
+    
+    struct Digest<size Int> { p ffi.Ptr<size> }
+                                        ^^^^
+```
+
+**An array length is a value**
+
+```metall
+{
+    struct S<T> { a [T]U8 }
+}
+```
+
+```error
+test.met:2:22: array length must be an integer literal or a value parameter, got T
+    {
+        struct S<T> { a [T]U8 }
+                         ^
+    }
+```
+
+**A value parameter reaches a method through a parameter of the owner's type**
+
+`bytes` takes no `Digest`, so no instance ever reaches it and there is no
+value for `size` to be. `fun Digest.bytes(d &Digest)` would read it.
+
+```metall
+{
+    struct Digest<size Int> { data [size]U8 }
+    fun Digest.bytes() Int { size }
+}
+```
+
+```error
+test.met:3:30: size belongs to Digest, but this method has no Digest parameter to read it from: add `d &Digest`
+        struct Digest<size Int> { data [size]U8 }
+        fun Digest.bytes() Int { size }
+                                 ^^^^
+    }
+```
+
+**A forwarded value parameter keeps its type**
+
+```metall
+{
+    struct Wide<n Int> { data [n]U8 }
+    struct Narrow<n U8> { inner Wide<n> }
+}
+```
+
+```error
+test.met:3:33: type mismatch: expected Int, got U8
+        struct Wide<n Int> { data [n]U8 }
+        struct Narrow<n U8> { inner Wide<n> }
+                                    ^^^^^^^
+    }
+```
+
+**A value parameter may default**
+
+```metall
+{
+    struct Ring<T, size Int = 16> { items [size]T }
+    let r Ring<Int> = Ring([16 of Int(0)])
+    r.items.len
+}
+```
+
+```types
+Block: Int
+```
+
+**A default must fit the parameter's type**
+
+```metall
+{
+    struct Small<n U8 = 300> { data [n]U8 }
+}
+```
+
+```error
+test.met:2:25: literal 300 out of range for U8
+    {
+        struct Small<n U8 = 300> { data [n]U8 }
+                            ^^^
+    }
+```
+
+**A static member through an instance takes the owner's value**
+
+```metall
+{
+    struct Digest<size Int> { data [size]U8 }
+    fun Digest.zero() Digest { Digest([size of U8(0)]) }
+    let d = Digest<4>.zero()
+    d.data.len
+}
+```
+
+```types
+Block: Int
+```
+
+**Explicit arguments fill the function's own parameters, the owner's go on the owner**
+
+```metall
+{
+    struct Box<T> { value T }
+    fun Box.make(v T) Box { Box(v) }
+    let a = Box<Int>.make(1)
+    let b = Box.make.<Int>(1)
+}
+```
+
+```error
+test.met:5:13: type argument count mismatch: expected 0, got 1
+        let a = Box<Int>.make(1)
+        let b = Box.make.<Int>(1)
+                ^^^^^^^^^^^^^^
+    }
+```
+
+**An array length must fit Int**
+
+```metall
+{
+    let a = [99999999999999999999 of U8(0)]
+}
+```
+
+```error
+test.met:2:14: literal 99999999999999999999 out of range for Int
+    {
+        let a = [99999999999999999999 of U8(0)]
+                 ^^^^^^^^^^^^^^^^^^^^
     }
 ```
 
@@ -6092,14 +6395,14 @@ promise, so the prelude builds one through `Str.from_utf8_lossy` instead.
 ```metall
 {
     let @a = Arena()
-    let d = @a.slice<U8>(1, 0)
+    let d = @a.slice.<U8>(1, 0)
     Str(d)
 }
 ```
 
 ```error
 test.met:4:5: Str cannot be constructed directly; use Str.from_utf8_lossy() instead
-        let d = @a.slice<U8>(1, 0)
+        let d = @a.slice.<U8>(1, 0)
         Str(d)
         ^^^^^^
     }
@@ -8771,7 +9074,7 @@ fun foo() Int {
 
     let x = Foo("hello")
     match x {
-        case Str: @a.slice<U8>(2, 0)
+        case Str: @a.slice.<U8>(2, 0)
         case Int: b"ab"
     }
 }
@@ -8913,7 +9216,7 @@ fun foo() Int {
 
     let c = Color.red
     match c {
-        case Color.red: @a.slice<U8>(2, 0)
+        case Color.red: @a.slice.<U8>(2, 0)
         case Color.green: b"ab"
     }
 }
@@ -10454,7 +10757,7 @@ test.met:3:5: cannot assign to this expression
 ```metall
 {
     let @myalloc = Arena()
-    let x = unsafe @myalloc.slice_uninit<Int>(3)
+    let x = unsafe @myalloc.slice_uninit.<Int>(3)
     x[1]
 }
 ```
@@ -10467,7 +10770,7 @@ test.met:3:5: cannot assign to this expression
 ```metall
 {
     let @myalloc = Arena()
-    let x = unsafe @myalloc.slice_uninit<Int>(3)
+    let x = unsafe @myalloc.slice_uninit.<Int>(3)
     x[1] = 5
 }
 ```
@@ -10480,7 +10783,7 @@ test.met:3:5: cannot assign to this expression
 ```metall
 {
     let @myalloc = Arena()
-    let x = unsafe @myalloc.slice_uninit<Int>(3)
+    let x = unsafe @myalloc.slice_uninit.<Int>(3)
     x.len
 }
 ```
@@ -10495,7 +10798,7 @@ test.met:3:5: cannot assign to this expression
     let @a = Arena()
     fun foo(s []Int) Int { s[0] }
 
-    let x = unsafe @a.slice_uninit<Int>(3)
+    let x = unsafe @a.slice_uninit.<Int>(3)
     foo(x)
 }
 ```
@@ -10510,7 +10813,7 @@ test.met:3:5: cannot assign to this expression
     let @a = Arena()
     fun foo(s []Int) []Int { s }
 
-    let x = unsafe @a.slice_uninit<Int>(3)
+    let x = unsafe @a.slice_uninit.<Int>(3)
     foo(x)
 }
 ```
@@ -10525,7 +10828,7 @@ test.met:3:5: cannot assign to this expression
     let @a = Arena()
     struct Foo { one []Int }
 
-    let s = unsafe @a.slice_uninit<Int>(3)
+    let s = unsafe @a.slice_uninit.<Int>(3)
     let x = Foo(s)
     x.one[0]
 }
@@ -10539,7 +10842,7 @@ test.met:3:5: cannot assign to this expression
 ```metall
 {
     let @a = Arena()
-    let x = unsafe @a.slice_uninit<Int>(3)
+    let x = unsafe @a.slice_uninit.<Int>(3)
     &x
 }
 ```
@@ -10552,7 +10855,7 @@ test.met:3:5: cannot assign to this expression
 ```metall
 {
     let @a = Arena()
-    let x = unsafe @a.slice_uninit<Int>(3)
+    let x = unsafe @a.slice_uninit.<Int>(3)
     let y = &x
     y[0]
 }
@@ -10566,7 +10869,7 @@ test.met:3:5: cannot assign to this expression
 ```metall
 {
     let @a = Arena()
-    let x = unsafe @a.slice_uninit<Int>(3)
+    let x = unsafe @a.slice_uninit.<Int>(3)
     let y = &x
     y.len
 }
@@ -10580,7 +10883,7 @@ test.met:3:5: cannot assign to this expression
 ```metall
 {
     let @a = Arena()
-    mut x = unsafe @a.slice_uninit<Int>(3)
+    mut x = unsafe @a.slice_uninit.<Int>(3)
     let y = &mut x
     y[0] = 42
 }
@@ -10594,7 +10897,7 @@ test.met:3:5: cannot assign to this expression
 ```metall
 {
     let @a = Arena()
-    unsafe @a.slice_uninit<Int>(5)
+    unsafe @a.slice_uninit.<Int>(5)
 }
 ```
 
@@ -10606,7 +10909,7 @@ test.met:3:5: cannot assign to this expression
 ```metall
 {
     let @a = Arena()
-    let x = unsafe @a.slice_uninit<Int>(3)
+    let x = unsafe @a.slice_uninit.<Int>(3)
     x[0] = 5
 }
 ```
@@ -10631,7 +10934,7 @@ test.met:3:5: cannot assign to this expression
 ```metall
 {
     let @a = Arena()
-    let x = unsafe @a.slice_uninit<Int>(5)
+    let x = unsafe @a.slice_uninit.<Int>(5)
     x[1..3]
 }
 ```
@@ -10644,7 +10947,7 @@ test.met:3:5: cannot assign to this expression
 ```metall
 {
     let @a = Arena()
-    mut x = unsafe @a.slice_uninit<Int>(5)
+    mut x = unsafe @a.slice_uninit.<Int>(5)
     let y = &mut x
     y[1..3]
 }
@@ -10658,7 +10961,7 @@ test.met:3:5: cannot assign to this expression
 ```metall
 {
     let @a = Arena()
-    let x = unsafe @a.slice_uninit<Int>(5)
+    let x = unsafe @a.slice_uninit.<Int>(5)
     let y = &x
     y[1..3]
 }
@@ -10685,7 +10988,7 @@ test.met:3:5: cannot assign to this expression
 ```metall
 {
     let @a = Arena()
-    let x = @a.slice<[]Int>(2, [])
+    let x = @a.slice.<[]Int>(2, [])
 }
 ```
 
@@ -10697,7 +11000,7 @@ test.met:3:5: cannot assign to this expression
 ```metall
 {
     let @a = Arena()
-    mut x = unsafe @a.slice_uninit<Int>(3)
+    mut x = unsafe @a.slice_uninit.<Int>(3)
     x = []
 }
 ```
@@ -10734,7 +11037,7 @@ test.met:3:5: cannot assign to this expression
 ```metall
 {
     let @a = Arena()
-    let x = @a.slice<[]Int>(3, [])
+    let x = @a.slice.<[]Int>(3, [])
 }
 ```
 
@@ -11082,14 +11385,14 @@ test.met:3:7: range bound must be Int, got Str
 ```metall
 {
     let @a = Arena()
-    let x = unsafe @a.slice_uninit<Int>(3)
+    let x = unsafe @a.slice_uninit.<Int>(3)
     x.foo
 }
 ```
 
 ```error
 test.met:4:5: unknown field or member: foo on []mut Int
-        let x = unsafe @a.slice_uninit<Int>(3)
+        let x = unsafe @a.slice_uninit.<Int>(3)
         x.foo
         ^^^^^
     }
@@ -11488,7 +11791,7 @@ and so does a slice of them.
 ```metall
 {
     let @a = Arena()
-    let buf = unsafe @a.slice_uninit<Int>(8)
+    let buf = unsafe @a.slice_uninit.<Int>(8)
 
     fun take(x [][]Int) Int { 1 }
 
@@ -11776,7 +12079,7 @@ let @myalloc = Arena()
     let @myalloc = Arena()
     struct Foo { one Str }
 
-    let x = @myalloc.new<Foo>(Foo("hello"))
+    let x = @myalloc.new.<Foo>(Foo("hello"))
     x
 }
 ```
@@ -11803,19 +12106,19 @@ let @myalloc = Arena()
 {
     let @a = Arena()
     struct Bar { one Str }
-    @a.new<Bar>(Bar("hello"))
+    @a.new.<Bar>(Bar("hello"))
 }
 ```
 
 ```error
 ```
 
-**`unsafe @a.slice_uninit<Int>(5)` gives a slice with nothing written**
+**`unsafe @a.slice_uninit.<Int>(5)` gives a slice with nothing written**
 
 ```metall
 {
     let @a = Arena()
-    unsafe @a.slice_uninit<Int>(5)
+    unsafe @a.slice_uninit.<Int>(5)
 }
 ```
 
@@ -11844,7 +12147,7 @@ let @myalloc = Arena()
 
     let @myalloc = Arena()
     let x = Bar(@myalloc)
-    let y = x.@myalloc.new<Foo>(Foo("hello"))
+    let y = x.@myalloc.new.<Foo>(Foo("hello"))
 }
 ```
 
@@ -11856,7 +12159,7 @@ let @myalloc = Arena()
 ```metall
 {
     let @a = Arena()
-    @a.slice<Int>(5, 42)
+    @a.slice.<Int>(5, 42)
 }
 ```
 
@@ -11868,7 +12171,7 @@ let @myalloc = Arena()
 ```metall
 {
     let @myalloc = Arena()
-    @myalloc.slice<Int>(5, 42)
+    @myalloc.slice.<Int>(5, 42)
 }
 ```
 
@@ -11880,7 +12183,7 @@ let @myalloc = Arena()
 ```metall
 {
     let @a = Arena()
-    let x = unsafe @a.slice_uninit<Int>(5)
+    let x = unsafe @a.slice_uninit.<Int>(5)
 }
 ```
 
@@ -11897,7 +12200,7 @@ let @myalloc = Arena()
     }
 
     let @a = Arena()
-    let x = unsafe @a.slice_uninit<Foo>(3)
+    let x = unsafe @a.slice_uninit.<Foo>(3)
 }
 ```
 
@@ -11909,7 +12212,7 @@ let @myalloc = Arena()
 ```metall
 {
     let @a = Arena()
-    let x = @a.slice<Bool>(5, false)
+    let x = @a.slice.<Bool>(5, false)
 }
 ```
 
@@ -12026,7 +12329,7 @@ closure still has to name `@a` in its capture list.
 ```metall module
 fun main() void {
     let @a = Nope()
-    _ = @a.slice<Int>(1, 0)
+    _ = @a.slice.<Int>(1, 0)
     _ = fun() void { @a }
 }
 ```
@@ -12036,10 +12339,10 @@ test.met:2:14: unknown type: Nope
     fun main() void {
         let @a = Nope()
                  ^^^^
-        _ = @a.slice<Int>(1, 0)
+        _ = @a.slice.<Int>(1, 0)
 
 test.met:4:22: cannot reference "@a" from outer scope
-        _ = @a.slice<Int>(1, 0)
+        _ = @a.slice.<Int>(1, 0)
         _ = fun() void { @a }
                          ^^
     }
@@ -12141,14 +12444,14 @@ test.met:1:11: allocator 'maybe' must be bound to an @-identifier
 ```metall
 {
     struct Foo { one Str }
-    let x = @myalloc.new<Foo>(Foo("hello"))
+    let x = @myalloc.new.<Foo>(Foo("hello"))
 }
 ```
 
 ```error
 test.met:3:13: unknown identifier: @myalloc
         struct Foo { one Str }
-        let x = @myalloc.new<Foo>(Foo("hello"))
+        let x = @myalloc.new.<Foo>(Foo("hello"))
                 ^^^^^^^^
     }
 ```
@@ -12158,15 +12461,15 @@ test.met:3:13: unknown identifier: @myalloc
 ```metall
 {
     let @a = Arena()
-    unsafe @a.slice_uninit<Int>("hello")
+    unsafe @a.slice_uninit.<Int>("hello")
 }
 ```
 
 ```error
-test.met:3:33: type mismatch: expected Int, got Str
+test.met:3:34: type mismatch: expected Int, got Str
         let @a = Arena()
-        unsafe @a.slice_uninit<Int>("hello")
-                                    ^^^^^^^
+        unsafe @a.slice_uninit.<Int>("hello")
+                                     ^^^^^^^
     }
 ```
 
@@ -12175,15 +12478,15 @@ test.met:3:33: type mismatch: expected Int, got Str
 ```metall
 {
     let @a = Arena()
-    @a.slice<Int>(5, "hello")
+    @a.slice.<Int>(5, "hello")
 }
 ```
 
 ```error
-test.met:3:22: type mismatch: expected Int, got Str
+test.met:3:23: type mismatch: expected Int, got Str
         let @a = Arena()
-        @a.slice<Int>(5, "hello")
-                         ^^^^^^^
+        @a.slice.<Int>(5, "hello")
+                          ^^^^^^^
     }
 ```
 
@@ -12538,7 +12841,7 @@ meaningless on the declaration.
 fun keep<T>(x noescape T) void {}
 
 fun main() void {
-    keep<Int>(1)
+    keep.<Int>(1)
 }
 ```
 
@@ -13260,11 +13563,11 @@ fun File.merge(f &File, other &File) Int { f.fd + other.fd }
 
 fun via_source<T Source>(x &T) Int { x.read() }
 
-fun via_reader<T Reader>(x &T) Int { via_source<T>(x) }
+fun via_reader<T Reader>(x &T) Int { via_source.<T>(x) }
 
 fun main() void {
     let f = File(3)
-    DebugIntern.print_int(via_reader<File>(&f))
+    DebugIntern.print_int(via_reader.<File>(&f))
 }
 ```
 
@@ -13311,7 +13614,7 @@ fun main() void {
     shape Reader {
         fun Reader.count(r &Reader) Int
     }
-    fun inner<T Reader>(x &T) Int { outer<T>(x) }
+    fun inner<T Reader>(x &T) Int { outer.<T>(x) }
     DebugIntern.print_int(0)
 }
 ```
@@ -13319,8 +13622,8 @@ fun main() void {
 ```error
 test.met:11:37: type parameter T with constraint Reader does not satisfy shape test.Reader
         }
-        fun inner<T Reader>(x &T) Int { outer<T>(x) }
-                                        ^^^^^^^^
+        fun inner<T Reader>(x &T) Int { outer.<T>(x) }
+                                        ^^^^^^^^^
         DebugIntern.print_int(0)
 ```
 
@@ -13391,7 +13694,7 @@ fun main() void {
     fun Guitar.show(g Guitar) Str { g.name }
     fun display<T Showable>(t T) Str { t.show() }
 
-    display<Guitar>(Guitar("Telecaster"))
+    display.<Guitar>(Guitar("Telecaster"))
 }
 ```
 
@@ -13410,7 +13713,7 @@ fun main() void {
     fun peek<T HasValue>(t &T) Int { t.val() }
 
     let f = Foo(42)
-    peek<Foo>(&f)
+    peek.<Foo>(&f)
 }
 ```
 
@@ -13429,7 +13732,7 @@ fun main() void {
     fun peek<T HasValue>(t &mut T) Int { t.val() }
 
     mut f = Foo(42)
-    peek<Foo>(&mut f)
+    peek.<Foo>(&mut f)
 }
 ```
 
@@ -13501,7 +13804,7 @@ parameter. It still takes the receiver, so the call passes `t` itself.
     fun Bar.age(b Bar) Int { b.a }
     fun combine<A HasName, B HasAge>(a A, b B) Str { a.name() }
 
-    combine<Foo, Bar>(Foo("x"), Bar(1))
+    combine.<Foo, Bar>(Foo("x"), Bar(1))
 }
 ```
 
@@ -13519,7 +13822,7 @@ parameter. It still takes the receiver, so the call passes `t` itself.
     fun Foo.clone(f Foo) Foo { Foo(f.x) }
     fun dup<T Clonable>(t T) T { t.clone() }
 
-    dup<Foo>(Foo(1))
+    dup.<Foo>(Foo(1))
 }
 ```
 
@@ -13537,7 +13840,7 @@ parameter. It still takes the receiver, so the call passes `t` itself.
     fun Num.eq(a Num, b Num) Bool { a.x == b.x }
     fun same<T Eq>(a T, b T) Bool { a.eq(b) }
 
-    same<Num>(Num(1), Num(1))
+    same.<Num>(Num(1), Num(1))
 }
 ```
 
@@ -13557,8 +13860,8 @@ parameter. It still takes the receiver, so the call passes `t` itself.
     fun B.show(b B) Str { "b" }
     fun display<T Showable>(t T) Str { t.show() }
 
-    let x = display<A>(A())
-    display<B>(B())
+    let x = display.<A>(A())
+    display.<B>(B())
 }
 ```
 
@@ -13578,7 +13881,7 @@ parameter. It still takes the receiver, so the call passes `t` itself.
     fun X.bar(x X) Str { "x" }
     fun test<T S>(t T) Str { let n = t.foo() t.bar() }
 
-    test<X>(X())
+    test.<X>(X())
 }
 ```
 
@@ -13595,7 +13898,7 @@ parameter. It still takes the receiver, so the call passes `t` itself.
     fun Int.display(i Int) Int { i }
     fun show<T Displayable>(t T) Int { t.display() }
 
-    show<Int>(42)
+    show.<Int>(42)
 }
 ```
 
@@ -13615,7 +13918,7 @@ parameter. It still takes the receiver, so the call passes `t` itself.
     fun describe<T Labeled>(t T) Str { t.label() }
 
     _ = IOErr.file_not_found.label()
-    describe<IOErr>(IOErr.broken_pipe)
+    describe.<IOErr>(IOErr.broken_pipe)
 }
 ```
 
@@ -13708,9 +14011,9 @@ fun main() void {
     }
     fun Int.display(i Int) Int { i }
     fun show<T Displayable>(t T) Int { t.display() }
-    fun wrap<K Displayable>(k K) Int { show<K>(k) }
+    fun wrap<K Displayable>(k K) Int { show.<K>(k) }
 
-    wrap<Int>(7)
+    wrap.<Int>(7)
 }
 ```
 
@@ -13732,10 +14035,10 @@ fun main() void {
     fun Int.eq(i Int, other Int) Bool { true }
     fun format<T Fmt>(t T, x Int) Int { t.fmt(x) }
     fun compare_and_format<T EqFmt>(a T, b T, x Int) Int {
-        if a.eq(b) { format<T>(a, x) } else { 0 }
+        if a.eq(b) { format.<T>(a, x) } else { 0 }
     }
 
-    compare_and_format<Int>(1, 2, 3)
+    compare_and_format.<Int>(1, 2, 3)
 }
 ```
 
@@ -13754,7 +14057,7 @@ fun main() void {
     fun Int.display(i Int) Int { i }
     fun show<T Displayable>(t T) Int { t.display() }
 
-    show<Wrapper<Int>>(Wrapper<Int>(42))
+    show.<Wrapper<Int>>(Wrapper<Int>(42))
 }
 ```
 
@@ -13775,7 +14078,7 @@ fun main() void {
     }
     fun sum<T Seq<Int>>(it T) Int { 0 }
 
-    sum<Counter>(Counter(0, 10))
+    sum.<Counter>(Counter(0, 10))
 }
 ```
 
@@ -13794,7 +14097,7 @@ fun main() void {
     fun first<E, T Seq<E>>(it &mut T) ?E { it.next() }
 
     mut n = Nums(0)
-    first<Int, Nums>(&mut n)
+    first.<Int, Nums>(&mut n)
 }
 ```
 
@@ -13995,7 +14298,7 @@ fun show<T Greet>(t &T) Str {
 
 fun main() void {
     let f = Foo("hi")
-    _ = show<Foo>(&f)
+    _ = show.<Foo>(&f)
 }
 ```
 
@@ -14014,8 +14317,8 @@ test.met:14:5: missing argument: x
 
 test.met:19:9: type test.Foo does not satisfy shape Greet: method greet must be public
         let f = Foo("hi")
-        _ = show<Foo>(&f)
-            ^^^^^^^^^
+        _ = show.<Foo>(&f)
+            ^^^^^^^^^^
     }
 ```
 
@@ -14373,7 +14676,7 @@ shape Greet { pub fun Greet.greet(g &Greet) Str }
 struct Foo { name Str }
 pub fun Foo.greet(f &Foo) Str { f.name }
 fun foo<T Greet>(t &T) Str { t.greet() }
-fun main() void { let f = Foo("hi") _ = foo<Foo>(&f) }
+fun main() void { let f = Foo("hi") _ = foo.<Foo>(&f) }
 ```
 
 ```error
@@ -14386,14 +14689,14 @@ shape Greet { pub fun Greet.greet(g &Greet) Str }
 struct Foo { name Str }
 fun Foo.greet(f &Foo) Str { f.name }
 fun foo<T Greet>(t &T) Str { t.greet() }
-fun main() void { let f = Foo("hi") _ = foo<Foo>(&f) }
+fun main() void { let f = Foo("hi") _ = foo.<Foo>(&f) }
 ```
 
 ```error
 test.met:5:41: type test.Foo does not satisfy shape Greet: method greet must be public
     fun foo<T Greet>(t &T) Str { t.greet() }
-    fun main() void { let f = Foo("hi") _ = foo<Foo>(&f) }
-                                            ^^^^^^^^
+    fun main() void { let f = Foo("hi") _ = foo.<Foo>(&f) }
+                                            ^^^^^^^^^
 ```
 
 **A shape demanding a private fun is not satisfied by a pub method**
@@ -14403,14 +14706,14 @@ shape Greet { fun Greet.greet(g &Greet) Str }
 struct Foo { name Str }
 pub fun Foo.greet(f &Foo) Str { f.name }
 fun foo<T Greet>(t &T) Str { t.greet() }
-fun main() void { let f = Foo("hi") _ = foo<Foo>(&f) }
+fun main() void { let f = Foo("hi") _ = foo.<Foo>(&f) }
 ```
 
 ```error
 test.met:5:41: type test.Foo does not satisfy shape Greet: method greet must not be public
     fun foo<T Greet>(t &T) Str { t.greet() }
-    fun main() void { let f = Foo("hi") _ = foo<Foo>(&f) }
-                                            ^^^^^^^^
+    fun main() void { let f = Foo("hi") _ = foo.<Foo>(&f) }
+                                            ^^^^^^^^^
 ```
 
 **A struct's constrained type parameter keeps its shape inside methods**
@@ -14947,7 +15250,7 @@ test.met:10:5: type mismatch: expected Source<Str>, got Source<Int>
         _ = s
     }
     fun forwards_str<S Source<Str>>(s &mut S) void {
-        needs_int<S>(s)
+        needs_int.<S>(s)
     }
 }
 ```
@@ -14955,8 +15258,8 @@ test.met:10:5: type mismatch: expected Source<Str>, got Source<Int>
 ```error
 test.met:7:9: type mismatch: expected Source<Int>, got Source<Str>
         fun forwards_str<S Source<Str>>(s &mut S) void {
-            needs_int<S>(s)
-            ^^^^^^^^^^^^
+            needs_int.<S>(s)
+            ^^^^^^^^^^^^^
         }
 ```
 
@@ -14976,7 +15279,7 @@ fun needs_int<S Source<Nope>>(s S) Int {
 }
 
 fun forwards_str<S Source<Str>>(s S) Int {
-    needs_int<S>(s)
+    needs_int.<S>(s)
 }
 
 fun main() void {
@@ -15004,7 +15307,7 @@ test.met:5:24: unknown type: Nope
         _ = s
     }
     fun forwards_rewindable_str<S Rewindable<Str>>(s &mut S) void {
-        needs_int<S>(s)
+        needs_int.<S>(s)
     }
 }
 ```
@@ -15012,8 +15315,8 @@ test.met:5:24: unknown type: Nope
 ```error
 test.met:11:9: type mismatch: expected Source<Int>, got Rewindable<Str>
         fun forwards_rewindable_str<S Rewindable<Str>>(s &mut S) void {
-            needs_int<S>(s)
-            ^^^^^^^^^^^^
+            needs_int.<S>(s)
+            ^^^^^^^^^^^^^
         }
 ```
 
@@ -15115,15 +15418,15 @@ test.met:11:13: type Foo does not satisfy shape S: method f has a type parameter
     fun first<E, T Seq<E>>(it &mut T) ?E { it.next() }
 
     mut f = Foo()
-    first<Int, Foo>(&mut f)
+    first.<Int, Foo>(&mut f)
 }
 ```
 
 ```error
 test.met:10:5: type mismatch: expected Seq<Int>, got Seq<Str>
         mut f = Foo()
-        first<Int, Foo>(&mut f)
-        ^^^^^^^^^^^^^^^
+        first.<Int, Foo>(&mut f)
+        ^^^^^^^^^^^^^^^^
     }
 ```
 
@@ -15205,15 +15508,15 @@ test.met:10:5: type mismatch: expected Seq<Int>, got Seq<Str>
     struct Foo { }
     fun bar<T S>(t T) Int { t.foo() }
 
-    bar<Foo>(Foo())
+    bar.<Foo>(Foo())
 }
 ```
 
 ```error
 test.met:6:5: type Foo does not satisfy shape S: missing method foo
     
-        bar<Foo>(Foo())
-        ^^^^^^^^
+        bar.<Foo>(Foo())
+        ^^^^^^^^^
     }
 ```
 
@@ -15233,15 +15536,15 @@ shape demands a fun, so `greet` counts as missing.
 
     fun call_it<T Greeter>(v T) Int { v.greet() }
 
-    call_it<Con>(Con(4))
+    call_it.<Con>(Con(4))
 }
 ```
 
 ```error
 test.met:11:5: type Con does not satisfy shape Greeter: missing method greet
     
-        call_it<Con>(Con(4))
-        ^^^^^^^^^^^^
+        call_it.<Con>(Con(4))
+        ^^^^^^^^^^^^^
     }
 ```
 
@@ -15254,15 +15557,15 @@ test.met:11:5: type Con does not satisfy shape Greeter: missing method greet
     fun Foo.foo(f Foo) Str { "x" }
     fun bar<T S>(t T) Int { t.foo() }
 
-    bar<Foo>(Foo())
+    bar.<Foo>(Foo())
 }
 ```
 
 ```error
 test.met:7:5: type Foo does not satisfy shape S: method foo has signature fun(Foo) Str, expected fun(Foo) Int
     
-        bar<Foo>(Foo())
-        ^^^^^^^^
+        bar.<Foo>(Foo())
+        ^^^^^^^^^
     }
 ```
 
@@ -15282,15 +15585,15 @@ argument the shape's `greet` is never given.
 
     fun call_it<T Greeter>(v T) Int { v.greet() }
 
-    call_it<Loud>(Loud(2))
+    call_it.<Loud>(Loud(2))
 }
 ```
 
 ```error
 test.met:11:5: type Loud does not satisfy shape Greeter: method greet has signature fun(Loud, Int) Int, expected fun(Loud) Int
     
-        call_it<Loud>(Loud(2))
-        ^^^^^^^^^^^^^
+        call_it.<Loud>(Loud(2))
+        ^^^^^^^^^^^^^^
     }
 ```
 
@@ -15310,15 +15613,15 @@ The shape's `zero` takes nothing: it is called on the type, `T.zero()`.
 
     fun mk<T HasZero>(witness T) Int { 5 }
 
-    mk<Q>(Q(6))
+    mk.<Q>(Q(6))
 }
 ```
 
 ```error
 test.met:11:5: type Q does not satisfy shape HasZero: method zero has signature fun(Q) Q, expected fun() Q
     
-        mk<Q>(Q(6))
-        ^^^^^
+        mk.<Q>(Q(6))
+        ^^^^^^
     }
 ```
 
@@ -16045,7 +16348,7 @@ pub shape Showable {
     pub fun Showable.show(self Showable) Int
 }
 pub fun show<T Showable>(x T) Int { x.show() }
-pub fun show_twice<T Showable>(x T) Int { show<T>(x) + show<T>(x) }
+pub fun show_twice<T Showable>(x T) Int { show.<T>(x) + show.<T>(x) }
 ```
 
 **A module may be imported and not used**
@@ -16152,7 +16455,7 @@ fun main() void { _ = l.get_lib() }
 
 ```metall module
 use generic
-fun main() void { let x = generic.identity<Int>(42) }
+fun main() void { let x = generic.identity.<Int>(42) }
 ```
 
 ```error
@@ -16539,7 +16842,7 @@ fun show_here<T shapes.Showable>(x T) Int { x.show() }
 
 fun main() void {
     let w = Widget(42)
-    let r = show_here<Widget>(w)
+    let r = show_here.<Widget>(w)
 }
 ```
 
@@ -16592,14 +16895,14 @@ test.met:2:19: type argument count mismatch: expected 2, got 1
 
 ```metall module
 use generic
-fun main() void { generic.identity<Int, Str>(42) }
+fun main() void { generic.identity.<Int, Str>(42) }
 ```
 
 ```error
 test.met:2:19: type argument count mismatch: expected 1, got 2
     use generic
-    fun main() void { generic.identity<Int, Str>(42) }
-                      ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    fun main() void { generic.identity.<Int, Str>(42) }
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ```
 
 **test module can access non-pub symbols in its subject module**
@@ -17531,7 +17834,7 @@ fun Guitar.show(g Guitar) Str { g.name }
 fun display<T Showable>(t T) Str { t.show() }
 
 fun main() void {
-    _ = display<Guitar>(Guitar(no_such_name()))
+    _ = display.<Guitar>(Guitar(no_such_name()))
 }
 ```
 
@@ -17542,10 +17845,10 @@ test.met:2:28: unknown type: Nope
                                ^^^^
     }
 
-test.met:14:32: unknown identifier: no_such_name
+test.met:14:33: unknown identifier: no_such_name
     fun main() void {
-        _ = display<Guitar>(Guitar(no_such_name()))
-                                   ^^^^^^^^^^^^
+        _ = display.<Guitar>(Guitar(no_such_name()))
+                                    ^^^^^^^^^^^^
     }
 ```
 
@@ -17691,7 +17994,7 @@ fun describe<T>(x T) Int {
 }
 
 fun main() void {
-    _ = describe<Int>(1)
+    _ = describe.<Int>(1)
 }
 ```
 
@@ -17862,21 +18165,21 @@ fun pair<A, B>(a A, b B) void {
 }
 
 fun main() void {
-    pair<NopeA, NopeB>(1, 2)
+    pair.<NopeA, NopeB>(1, 2)
 }
 ```
 
 ```error
-test.met:5:10: unknown type: NopeA
+test.met:5:11: unknown type: NopeA
     fun main() void {
-        pair<NopeA, NopeB>(1, 2)
-             ^^^^^
+        pair.<NopeA, NopeB>(1, 2)
+              ^^^^^
     }
 
-test.met:5:17: unknown type: NopeB
+test.met:5:18: unknown type: NopeB
     fun main() void {
-        pair<NopeA, NopeB>(1, 2)
-                    ^^^^^
+        pair.<NopeA, NopeB>(1, 2)
+                     ^^^^^
     }
 ```
 

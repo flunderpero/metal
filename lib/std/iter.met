@@ -294,7 +294,7 @@ pub fun Pipeline.fold<B>(p Pipeline, initial B, f fun(B, A) B) B {
 
 --- Collect all elements in the pipeline into a slice. ---
 pub fun Pipeline.collect(p Pipeline, initial_capacity Int, @a Arena) []mut A {
-    mut slice = unsafe @a.slice_uninit<A>(initial_capacity)
+    mut slice = unsafe @a.slice_uninit.<A>(initial_capacity)
     mut slice_len = slice.len
     mut len = 0
     mut it = p.it
@@ -304,7 +304,7 @@ pub fun Pipeline.collect(p Pipeline, initial_capacity Int, @a Arena) []mut A {
             case Skip: 
             else v: 
                 if len == slice_len {
-                    slice = unsafe @a.grow_uninit<A>(slice, slice.len * 2) 
+                    slice = unsafe @a.grow_uninit.<A>(slice, slice.len * 2) 
                     slice_len = slice.len
                 }
                 slice[len] = v
@@ -316,7 +316,7 @@ pub fun Pipeline.collect(p Pipeline, initial_capacity Int, @a Arena) []mut A {
 
 --- Collect all elements in the pipeline into a `List`. ---
 pub fun Pipeline.collect_list(p Pipeline, initial_capacity Int, @a Arena) &mut List<A> {
-    let l = List.new<A>(initial_capacity, @a)
+    let l = List<A>.new(initial_capacity, @a)
     mut it = p.it
     for {
         match it.next() {

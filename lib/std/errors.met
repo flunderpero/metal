@@ -33,7 +33,7 @@ extern fun __errtrace_buf() PtrMut<U8>
 --- The trace buffer, overlaid on the reserved storage. ---
 fun trace_buffer() &mut ETrace {
     let raw = unsafe __errtrace_buf()
-    let typed = unsafe raw.cast_ptr<ETrace>()
+    let typed = unsafe raw.cast_ptr.<ETrace>()
     unsafe typed.cast()
 }
 

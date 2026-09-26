@@ -623,7 +623,7 @@ func (c *Checker) unifyBranches(at hir.Node, a *types.Type, b *types.Type) (*typ
 	}
 }
 
-func (c *Checker) checkIdent(e *hir.Ident) (*types.Type, bool) {
+func (c *Checker) checkIdent(e *hir.Ident) (*types.Type, bool) { //nolint:funlen // one case per binding kind
 	if e.Name == "_" {
 		c.errorf(e, "_ can only be used as the left-hand side of an assignment")
 		return c.reg.Error, false
@@ -654,15 +654,29 @@ func (c *Checker) checkIdent(e *hir.Ident) (*types.Type, bool) {
 	// is compared against Void because that is how `void` arrives: a built-in
 	// still needs somewhere to be declared, so the prelude writes the
 	// placeholder `pub struct Void_ {}` and declareStruct binds the name to the
-	// built-in type. The parser turns a capitalized name away before this
-	// (`let x = Str` wants the `(` of a construction), so what reaches here is
-	// one of the lowercase type names the prelude declares, `void` and `never`.
+	// built-in type.
 	switch b.Decl.(type) {
 	case *hir.Struct, *hir.Union, *hir.Enum, *hir.Shape:
 		if b.Type != c.reg.Void {
 			c.errorf(e, "%s is a type, not a value", e.Name)
 			return c.reg.Error, false
 		}
+	case *hir.TypeParam:
+		if !types.IsValue(b.Type) {
+			c.errorf(e, "%s is a type, not a value", e.Name)
+			return c.reg.Error, false
+		}
+		// A value parameter is the constant an instance was made with, so it
+		// is readable only where it is one of the function's own params. A
+		// method whose signature never mentions the owner has no instance to
+		// take it from.
+		if !c.areParamsInScope([]*types.Type{b.Type}) {
+			c.errorf(e, "%s belongs to %s, but this method has no %s parameter to read it from: add `d &%s`",
+				e.Name, c.selfBinding.Name, c.selfBinding.Name, c.selfBinding.Name)
+			return c.reg.Error, false
+		}
+		value := base.Cast[types.TypeParamType](b.Type.Kind).Value
+		return value, !isError(value)
 	}
 	if fun, isFun := b.Decl.(*hir.Fun); isFun {
 		c.demandPreludeBody(fun)
@@ -910,7 +924,14 @@ func (c *Checker) resolveTypeNameSubject(subject hir.Expr) (*Binding, bool) {
 		return nil, false
 	}
 	c.info.Bindings[ident] = b
-	c.info.Types[ident] = b.Type
+	// The name with its arguments is the instance (`List<Int>.new(..)`),
+	// which is what fixes the owner's parameters for a member reached through
+	// it. Arguments left out leave the base type, whose members are the same.
+	t := b.Type
+	if len(ident.TypeArgs) > 0 {
+		t, _ = c.resolveTypeBindingWithArgs(b, ident.TypeArgs, ident)
+	}
+	c.info.Types[ident] = t
 	return b, true
 }
 
@@ -960,6 +981,12 @@ func (c *Checker) resolveMemberRef(e *hir.FieldAccess, b *Binding) (*types.Type,
 	}
 	c.info.FieldMembers[e] = b
 	c.info.FieldAccesses[e] = CheckedFieldAccess{Kind: FieldAccessMember, Index: -1}
+	if _, isTypeRef := c.findTypeRefBinding(e); isTypeRef && len(e.TypeArgs) > 0 {
+		// A qualified type with its arguments, `mod.List<Int>`, is the
+		// instance, exactly as the bare name form is (resolveTypeNameSubject).
+		t, _ := c.resolveTypeBindingWithArgs(b, e.TypeArgs, e)
+		return t, true
+	}
 	return b.Type, true
 }
 
@@ -1041,7 +1068,7 @@ func (c *Checker) checkCall(e *hir.Call) (*types.Type, bool) {
 			c.errorf(e.Callee, "cannot call %s", callee)
 		}
 		for _, a := range findCalleeTypeArgs(e.Callee) {
-			_, _ = c.resolveType(a)
+			_, _ = c.resolveTypeArg(a)
 		}
 		for _, arg := range e.Args {
 			_, _ = c.check(arg.Value, c.reg.Error)
@@ -1067,7 +1094,7 @@ func (c *Checker) checkCall(e *hir.Call) (*types.Type, bool) {
 		// type argument and each argument is written at the call all the same,
 		// so each still reports what is wrong inside it.
 		for _, a := range typeArgs {
-			_, _ = c.resolveType(a)
+			_, _ = c.resolveTypeArg(a)
 		}
 		for _, arg := range e.Args {
 			_, _ = c.check(arg.Value, nil)
@@ -2108,11 +2135,46 @@ func (c *Checker) resolveOptType(t hir.TypeExpr) (*types.Type, bool) {
 // `Nope` written twice is one type. That is what lets a rule about writing the
 // same type twice ask plain identity and get the written question answered.
 func (c *Checker) resolveType(t hir.TypeExpr) (*types.Type, bool) {
+	resolved, ok := c.resolveTypeArg(t)
+	if ok && types.IsValue(resolved) {
+		c.errorf(t, "%s is a value, not a type", hir.PrintMetallType(t))
+		return c.reg.ErrorNamed(hir.PrintMetallType(t), t.Origin()), false
+	}
+	return resolved, ok
+}
+
+// Resolve what stands in an argument slot of a generic, which is a type or a
+// value.
+//
+// `Int` and `32` in `Ring<Int, 32>`, or a value parameter forwarded from the
+// enclosing declaration. Every other position wants one of the two and goes
+// through resolveType or resolveLength, which reject the other kind.
+func (c *Checker) resolveTypeArg(t hir.TypeExpr) (*types.Type, bool) {
 	resolved, ok := c.resolveTypeExpr(t)
 	if ok || !isError(resolved) {
 		return resolved, ok
 	}
 	return c.reg.ErrorNamed(hir.PrintMetallType(t), t.Origin()), false
+}
+
+// Resolve an array length, which is a value that fits Int, the type `.len`
+// reads it back as.
+func (c *Checker) resolveLength(t hir.TypeExpr) (*types.Type, bool) {
+	resolved, ok := c.resolveTypeArg(t)
+	if !ok {
+		return resolved, false
+	}
+	if !types.IsValue(resolved) {
+		c.errorf(t, "array length must be an integer literal or a value parameter, got %s", resolved)
+		return c.reg.Error, false
+	}
+	intT, _ := c.reg.Builtin("Int")
+	if v, isValue := resolved.Kind.(types.ValueType); isValue &&
+		v.Value.Cmp(base.Cast[types.IntType](intT.Kind).Max) > 0 {
+		c.errorf(t, "literal %s out of range for %s", v.Value, intT)
+		return c.reg.Error, false
+	}
+	return resolved, true
 }
 
 //nolint:funlen,gocyclo // one case per type expr
@@ -2165,8 +2227,11 @@ func (c *Checker) resolveTypeExpr(t hir.TypeExpr) (*types.Type, bool) {
 		elem, ok := c.resolveType(t.Elem)
 		return c.reg.Slice(elem, t.Mut, t.Origin()), ok
 	case *hir.ArrayType:
+		length, lengthOK := c.resolveLength(t.Len)
 		elem, ok := c.resolveType(t.Elem)
-		return c.reg.Array(elem, t.Len, t.Origin()), ok
+		return c.reg.Array(elem, length, t.Origin()), ok && lengthOK
+	case *hir.ValueType:
+		return c.reg.Value(t.Value, t.Origin()), true
 	case *hir.FunType:
 		return c.resolveFunType(t)
 	case *hir.VariantType:
@@ -2257,10 +2322,12 @@ func (c *Checker) resolveFunType(t *hir.FunType) (*types.Type, bool) {
 	}, t.Origin()), ok && retOK
 }
 
-// resolveTypeBindingWithArgs resolves a type binding plus its (possibly absent)
-// type arguments, shared by the plain and module-qualified name forms.
+// Resolve a type binding plus its (possibly absent) type arguments.
+//
+// Shared by the plain and module-qualified name forms, in type position and
+// as the subject of a member access.
 func (c *Checker) resolveTypeBindingWithArgs(
-	b *Binding, typeArgs []hir.TypeExpr, at hir.TypeExpr,
+	b *Binding, typeArgs []hir.TypeExpr, at hir.Node,
 ) (*types.Type, bool) {
 	if b == c.selfBinding && len(typeArgs) == 0 {
 		// Inside `fun Box.get(b Box) T` the bare owner name is the self type
@@ -2290,7 +2357,7 @@ func (c *Checker) resolveTypeBindingWithArgs(
 			// written is still there to be counted. The rest resolve too:
 			// each names a type of its own, so one being unknown has nothing
 			// to do with the others.
-			arg, argOK := c.resolveType(a)
+			arg, argOK := c.resolveTypeArg(a)
 			ok = ok && argOK
 			args = append(args, arg)
 		}

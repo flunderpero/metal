@@ -141,7 +141,7 @@ func (ResultType) isKind() {}
 
 type ArrayType struct {
 	Elem NodeID
-	Len  int64
+	Len  NodeID
 }
 
 func (ArrayType) isKind() {}
@@ -311,6 +311,7 @@ type TypeParam struct {
 	Constraint *NodeID
 	Default    *NodeID
 	Sync       SyncMode
+	Value      bool
 }
 
 func (TypeParam) isKind() {}
@@ -623,7 +624,7 @@ type TypeConstruction struct {
 func (TypeConstruction) isKind() {}
 
 type ArrayConstruction struct {
-	Len    int64
+	Len    NodeID
 	Fill   *NodeID
 	Elem   *NodeID
 	Unsafe bool
@@ -746,11 +747,11 @@ func (a *Tree) NewTypeConstruction(target NodeID, args []NodeID, argNames []*Nam
 	return a.node(TypeConstruction{Target: target, Args: args, ArgNames: argNames}, span)
 }
 
-func (a *Tree) NewArrayFill(length int64, fill NodeID, span base.Span) NodeID {
+func (a *Tree) NewArrayFill(length NodeID, fill NodeID, span base.Span) NodeID {
 	return a.node(ArrayConstruction{Len: length, Fill: &fill, Elem: nil, Unsafe: false}, span)
 }
 
-func (a *Tree) NewArrayUninit(length int64, elem NodeID, span base.Span) NodeID {
+func (a *Tree) NewArrayUninit(length NodeID, elem NodeID, span base.Span) NodeID {
 	return a.node(ArrayConstruction{Len: length, Fill: nil, Elem: &elem, Unsafe: false}, span)
 }
 
@@ -884,8 +885,10 @@ func (a *Tree) NewStructField(name Name, type_ NodeID, pub bool, span base.Span)
 	return a.node(StructField{Name: name, Type: type_, Pub: pub}, span)
 }
 
-func (a *Tree) NewTypeParam(name Name, constraint *NodeID, defaultType *NodeID, sync SyncMode, span base.Span) NodeID {
-	return a.node(TypeParam{Name: name, Constraint: constraint, Default: defaultType, Sync: sync}, span)
+func (a *Tree) NewTypeParam(
+	name Name, constraint *NodeID, defaultType *NodeID, sync SyncMode, value bool, span base.Span,
+) NodeID {
+	return a.node(TypeParam{Name: name, Constraint: constraint, Default: defaultType, Sync: sync, Value: value}, span)
 }
 
 func (a *Tree) NewShape(name Name, typeParams []NodeID, funs []NodeID, pub bool, span base.Span) NodeID {
@@ -985,7 +988,7 @@ func (a *Tree) NewResultType(elem NodeID, span base.Span) NodeID {
 	return a.node(ResultType{Elem: elem}, span)
 }
 
-func (a *Tree) NewArrayType(elemType NodeID, len_ int64, span base.Span) NodeID {
+func (a *Tree) NewArrayType(elemType NodeID, len_ NodeID, span base.Span) NodeID {
 	return a.node(ArrayType{elemType, len_}, span)
 }
 
@@ -1251,6 +1254,7 @@ func (a *Tree) Walk(id NodeID, f func(NodeID)) { //nolint:funlen
 			f(kind.Args[i])
 		}
 	case ArrayConstruction:
+		f(kind.Len)
 		if kind.Fill != nil {
 			f(*kind.Fill)
 		}
@@ -1260,6 +1264,7 @@ func (a *Tree) Walk(id NodeID, f func(NodeID)) { //nolint:funlen
 	case AllocatorVar:
 		f(kind.Expr)
 	case ArrayType:
+		f(kind.Len)
 		f(kind.Elem)
 	case SliceType:
 		f(kind.Elem)
@@ -1807,6 +1812,9 @@ func (a *Tree) Debug(id NodeID, children bool, indent int, skipIDs ...bool) stri
 		}
 	case TypeParam:
 		addAttr("name", fmt.Sprintf("%q", kind.Name.Name))
+		if kind.Value {
+			addAttr("value", "true")
+		}
 		if kind.Sync == SyncSync {
 			addAttr("sync", "true")
 		}
@@ -1844,7 +1852,11 @@ func (a *Tree) Debug(id NodeID, children bool, indent int, skipIDs ...bool) stri
 			addChild("args", kind.Args...)
 		}
 	case ArrayConstruction:
-		addAttr("len", fmt.Sprintf("%d", kind.Len))
+		if !children {
+			addAttr("len", nodeIDKind(kind.Len))
+		} else {
+			addChild("len", kind.Len)
+		}
 		if kind.Unsafe {
 			addAttr("unsafe", "true")
 		}
@@ -1930,10 +1942,11 @@ func (a *Tree) Debug(id NodeID, children bool, indent int, skipIDs ...bool) stri
 			addChild("expr", kind.Expr)
 		}
 	case ArrayType:
-		addAttr("len", fmt.Sprintf("%d", kind.Len))
 		if !children {
+			addAttr("len", nodeIDKind(kind.Len))
 			addAttr("type", nodeIDKind(kind.Elem))
 		} else {
+			addChild("len", kind.Len)
 			addChild("type", kind.Elem)
 		}
 	case SliceType:
@@ -2262,6 +2275,7 @@ func (a *Tree) unlinkChild(parent *Node, childID NodeID) { //nolint:funlen,gocyc
 		k.Args = removeFromSlice(k.Args)
 		parent.Kind = k
 	case ArrayConstruction:
+		required(k.Len)
 		if k.Fill != nil {
 			required(*k.Fill)
 		}
@@ -2271,6 +2285,7 @@ func (a *Tree) unlinkChild(parent *Node, childID NodeID) { //nolint:funlen,gocyc
 	case AllocatorVar:
 		required(k.Expr)
 	case ArrayType:
+		required(k.Len)
 		required(k.Elem)
 	case SliceType:
 		required(k.Elem)

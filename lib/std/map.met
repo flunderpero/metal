@@ -42,7 +42,7 @@ pub struct Map<K Key, V> {
 
 pub fun Map.new(capacity Int, @a Arena) &mut Map {
     if capacity <= 0 { panic("invalid capacity (<= 0)")}
-    let data = @a.slice<MapSlot<K, V>>(capacity, false)
+    let data = @a.slice.<MapSlot<K, V>>(capacity, false)
     @a.new(Map<K, V>(data, 0, 0, @a))
 }
 
@@ -122,7 +122,7 @@ pub fun Map.del(m &mut Map, key K) Bool {
 }
 
 fun Map.grow(m &mut Map, capacity Int) void {
-    let new_data = m.@a.slice<MapSlot<K, V>>(capacity, false)
+    let new_data = m.@a.slice.<MapSlot<K, V>>(capacity, false)
     for slot in m.data {
         match slot {
         case Bool:

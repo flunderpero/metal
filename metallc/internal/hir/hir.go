@@ -181,12 +181,17 @@ type Param struct {
 	Noescape bool
 }
 
+// One parameter of a generic declaration.
+//
+// A type parameter's Constraint names a shape. A value parameter's (`<size
+// Int>`, Value set) is the value's type.
 type TypeParam struct {
 	origin
 	Name       Name
 	Constraint TypeExpr // nil if unconstrained
 	Default    TypeExpr // nil if none
 	Sync       SyncMode
+	Value      bool
 }
 
 type Struct struct {
@@ -496,11 +501,13 @@ type ArrayLit struct {
 
 func (*ArrayLit) isExpr() {}
 
-// ArrayConstruct is `[N of fill]` or `[N uninit T]` (Fill nil, Elem set,
+// The construction `[N of fill]` or `[N uninit T]` (Fill nil, Elem set,
 // Unsafe true).
+//
+// Len is what ArrayType's is.
 type ArrayConstruct struct {
 	origin
-	Len    int64
+	Len    TypeExpr
 	Fill   Expr     // nil for uninit
 	Elem   TypeExpr // nil unless uninit
 	Unsafe bool
@@ -764,13 +771,25 @@ type SliceType struct {
 
 func (*SliceType) isTypeExpr() {}
 
+// The array type `[N]T`.
+//
+// Len is a ValueType literal or the NamedType of a value parameter.
 type ArrayType struct {
 	origin
-	Len  int64
+	Len  TypeExpr
 	Elem TypeExpr
 }
 
 func (*ArrayType) isTypeExpr() {}
+
+// An integer literal standing as a type argument or an array length: the 32
+// in `Digest<32>` and `[32]U8`.
+type ValueType struct {
+	origin
+	Value *big.Int
+}
+
+func (*ValueType) isTypeExpr() {}
 
 type FunType struct {
 	origin

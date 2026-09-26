@@ -118,12 +118,36 @@ type StructType struct {
 
 func (StructType) isTypeKind() {}
 
+// A fixed-size array `[N]T`.
+//
+// Len is a ValueType for a concrete array and a value parameter (a
+// TypeParamType with Value set) inside a generic declaration, so a length
+// substitutes, unifies and interns like any other argument.
 type ArrayType struct {
 	Elem *Type
-	Len  int64
+	Len  *Type
+}
+
+// Read the concrete length.
+//
+// A length that still holds a value parameter panics.
+func (a ArrayType) Length() int64 {
+	return base.Cast[ValueType](a.Len.Kind).Value.Int64()
 }
 
 func (ArrayType) isTypeKind() {}
+
+// A value standing where a type argument does: the 32 in `Digest<32>` and in
+// `[32]U8`.
+//
+// It is an untyped integer constant interned by its value, so `[32]U8`
+// written anywhere is one type. The parameter it binds says what type it is
+// read as inside the body (TypeParamType.Value).
+type ValueType struct {
+	Value *big.Int
+}
+
+func (ValueType) isTypeKind() {}
 
 type SliceType struct {
 	Elem *Type
@@ -182,6 +206,11 @@ type TypeParamType struct {
 	Name    string
 	Shape   *Type // nil = unconstrained
 	Default *Type // nil = no default
+	// The type a value parameter is read as in the body (`Int` for `<size
+	// Int>`), nil for a type parameter.
+	//
+	// A value parameter binds a ValueType where a type parameter binds a type.
+	Value *Type
 	// Sync is the `sync` modifier on the declared param (`struct Mutex<sync
 	// T>`): only a type safe to share across threads may bind it. Nothing
 	// else is known about the param, so a body that needs sync-ness has to
@@ -233,6 +262,18 @@ type PtrType struct {
 
 func (PtrType) isTypeKind() {}
 
+// Report whether t stands for a value rather than a type: a ValueType, or a
+// value parameter that will bind one.
+func IsValue(t *Type) bool {
+	switch k := t.Kind.(type) {
+	case ValueType:
+		return true
+	case TypeParamType:
+		return k.Value != nil
+	}
+	return false
+}
+
 // Display renders a type the way error messages spell it.
 func Display(t *Type) string {
 	return DisplayWith(t, nil)
@@ -280,7 +321,9 @@ func DisplayWith(t *Type, prefix func(*Type) string) string { //nolint:gocyclo,f
 		}
 		return "[]" + DisplayWith(k.Elem, prefix)
 	case ArrayType:
-		return fmt.Sprintf("[%d]%s", k.Len, DisplayWith(k.Elem, prefix))
+		return "[" + DisplayWith(k.Len, prefix) + "]" + DisplayWith(k.Elem, prefix)
+	case ValueType:
+		return k.Value.String()
 	case FunType:
 		// `noescape`, `sync` and `unsafe` are part of the type, not
 		// decoration: each decides where a fun value may be assigned, so a

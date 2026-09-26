@@ -17,5 +17,5 @@ fun show<T Showable>(t T) void {
 }
 
 fun main() void {
-    show<Guitar>(Guitar("Telecaster"))
+    show.<Guitar>(Guitar("Telecaster"))
 }

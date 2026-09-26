@@ -9,7 +9,7 @@ pub struct Heap<T HasCmp> {
 
 --- Create a new max heap. ---
 pub fun Heap.new(initial_capacity Int, @a Arena) &mut Heap {
-    let data = unsafe @a.slice_uninit<T>(initial_capacity)
+    let data = unsafe @a.slice_uninit.<T>(initial_capacity)
     @a.new(Heap(data, 0, @a))
 }
 
@@ -17,7 +17,7 @@ pub fun Heap.push(h &mut Heap, v T) void {
     -- Append to the end.
     if h.len_ == h.data.len {
         let grow = cmp.max(1, if h.len_ < 1024 { h.len_ * 2 } else { h.len_ * 3 / 2 })
-        h.data = unsafe h.@a.grow_uninit<T>(h.data, grow)
+        h.data = unsafe h.@a.grow_uninit.<T>(h.data, grow)
     }
     let data = h.data
 
