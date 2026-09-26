@@ -2231,6 +2231,15 @@ pub fun U32.rotr(v U32, n Int) U32 { unsafe __llvm_fshr_i32(v, v, n.to_u32_wrapp
 pub fun U64.rotr(v U64, n Int) U64 { unsafe __llvm_fshr_i64(v, v, n.to_u64_wrapping()) }
 pub fun U128.rotr(v U128, n Int) U128 { unsafe __llvm_fshr_i128(v, v, n.to_u128_wrapping()) }
 
+--- Rotate the bits left by `n` positions.
+
+    `n` is taken modulo the bit width, so a negative `n` rotates right. ---
+pub fun U8.rotl(v U8, n Int) U8 { unsafe __llvm_fshl_i8(v, v, n.to_u8_wrapping()) }
+pub fun U16.rotl(v U16, n Int) U16 { unsafe __llvm_fshl_i16(v, v, n.to_u16_wrapping()) }
+pub fun U32.rotl(v U32, n Int) U32 { unsafe __llvm_fshl_i32(v, v, n.to_u32_wrapping()) }
+pub fun U64.rotl(v U64, n Int) U64 { unsafe __llvm_fshl_i64(v, v, n.to_u64_wrapping()) }
+pub fun U128.rotl(v U128, n Int) U128 { unsafe __llvm_fshl_i128(v, v, n.to_u128_wrapping()) }
+
 extern fun __strtod(buf &U8, len Int, consumed &mut Int) Float
 extern fun __snprintf_float(v Float, prec Int, mode U8, buf &mut U8, cap Int) Int
 extern("llvm.sqrt.f32") fun __llvm_sqrt_f32(x F32) F32
@@ -2274,5 +2283,10 @@ extern("llvm.fshr.i16") fun __llvm_fshr_i16(a U16, b U16, n U16) U16
 extern("llvm.fshr.i32") fun __llvm_fshr_i32(a U32, b U32, n U32) U32
 extern("llvm.fshr.i64") fun __llvm_fshr_i64(a U64, b U64, n U64) U64
 extern("llvm.fshr.i128") fun __llvm_fshr_i128(a U128, b U128, n U128) U128
+extern("llvm.fshl.i8") fun __llvm_fshl_i8(a U8, b U8, n U8) U8
+extern("llvm.fshl.i16") fun __llvm_fshl_i16(a U16, b U16, n U16) U16
+extern("llvm.fshl.i32") fun __llvm_fshl_i32(a U32, b U32, n U32) U32
+extern("llvm.fshl.i64") fun __llvm_fshl_i64(a U64, b U64, n U64) U64
+extern("llvm.fshl.i128") fun __llvm_fshl_i128(a U128, b U128, n U128) U128
 extern("cbrt") fun __cbrt_f64(x Float) Float
 extern("cbrtf") fun __cbrt_f32(x F32) F32

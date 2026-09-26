@@ -1246,6 +1246,40 @@ fun main() void {
         try test.eq(U128(2), U128(1).rotr(-1))
     })
     _ = rotr_suite.run()
+
+    let rotl_suite = test.Suite.new("rotl", @local)
+    rotl_suite.test("U8.rotl", fun() !void {
+        try test.eq(U8(1), U8(0x80).rotl(1))
+        try test.eq(U8(0xBA), U8(0xAB).rotl(4))
+    })
+    rotl_suite.test("U16.rotl", fun() !void {
+        try test.eq(U16(1), U16(0x8000).rotl(1))
+        try test.eq(U16(0xCDAB), U16(0xABCD).rotl(8))
+    })
+    rotl_suite.test("U32.rotl", fun() !void {
+        try test.eq(U32(1), U32(0x8000_0000).rotl(1))
+        try test.eq(U32(0xCDEF_12AB), U32(0xABCD_EF12).rotl(8))
+    })
+    rotl_suite.test("U64.rotl", fun() !void {
+        try test.eq(U64(1), U64(0x8000_0000_0000_0000).rotl(1))
+        try test.eq(U64(0x4567_89AB_CDEF_0123), U64(0x0123_4567_89AB_CDEF).rotl(16))
+    })
+    rotl_suite.test("U128.rotl", fun() !void {
+        try test.eq(U128(1), (U128(1) << U128(127)).rotl(1))
+        try test.eq(U128(1) << U128(64), U128(1).rotl(64))
+    })
+    rotl_suite.test("n is taken modulo the bit width", fun() !void {
+        try test.eq(U8(0xAB), U8(0xAB).rotl(0))
+        try test.eq(U8(0xAB), U8(0xAB).rotl(8))
+        try test.eq(U32(2), U32(1).rotl(33))
+        try test.eq(U128(1), U128(1).rotl(128))
+    })
+    rotl_suite.test("a negative number rotates right", fun() !void {
+        try test.eq(U8(0xD5), U8(0xAB).rotl(-1))
+        try test.eq(U64(0x8000_0000_0000_0000), U64(1).rotl(-1))
+        try test.eq(U128(1) << U128(127), U128(1).rotl(-1))
+    })
+    _ = rotl_suite.run()
 }
 
 fun fmt_ext_int(v Int, base Int, upper Bool, width Int, @a Arena) Str {
