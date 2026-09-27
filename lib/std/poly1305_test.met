@@ -1,0 +1,174 @@
+use std.test
+use std.poly1305
+use std.fmt
+
+fun main() void {
+    let @local = Arena()
+    let poly1305_suite = test.Suite.new("poly1305", @local)
+    let poly1305_hex = fun[@local](key [32]U8, data []U8) Str {
+        fmt.to_str(poly1305.poly1305(key, data), @local)
+    }
+    let ietf = b"Any submission to the IETF intended by the Contributor for publication \
+        as all or part of an IETF Internet-Draft or RFC and any statement made within \
+        the context of an IETF activity is considered an \"IETF Contribution\". Such \
+        statements include oral statements in IETF sessions, as well as written and \
+        electronic communications made at any time or place, which are addressed to"
+
+    -- RFC 8439 section 2.5.2.
+    poly1305_suite.test("happy path", fun() {
+        let @local = Arena()
+        let key = [
+            U8(0x85), 0xd6, 0xbe, 0x78, 0x57, 0x55, 0x6d, 0x33,
+            0x7f, 0x44, 0x52, 0xfe, 0x42, 0xd5, 0x06, 0xa8,
+            0x01, 0x03, 0x80, 0x8a, 0xfb, 0x0d, 0xb2, 0xfd,
+            0x4a, 0xbf, 0xf6, 0xaf, 0x41, 0x49, 0xf5, 0x1b]
+        mut sut = poly1305.Poly1305.new(key)
+        sut.update(b"Cryptographic Forum Research Group")
+        try test.eq("a8061dc1305136c6c22b8baf0c0127a9", fmt.to_str(sut.tag(), @local))
+    })
+
+    -- RFC 8439 appendix A.3, vectors 1 to 4. With r zero the tag is just s,
+    -- with s zero the tag is the bare polynomial value.
+    poly1305_suite.test("known vectors", fun[poly1305_hex, ietf]() {
+        try test.eq(
+            "00000000000000000000000000000000",
+            poly1305_hex([32 of U8(0)], [64 of U8(0)][..]))
+        try test.eq(
+            "36e5f6b5c5e06070f0efca96227a863e",
+            poly1305_hex([
+                U8(0x00), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x36, 0xe5, 0xf6, 0xb5, 0xc5, 0xe0, 0x60, 0x70,
+                0xf0, 0xef, 0xca, 0x96, 0x22, 0x7a, 0x86, 0x3e],
+                ietf))
+        try test.eq(
+            "f3477e7cd95417af89a6b8794c310cf0",
+            poly1305_hex([
+                U8(0x36), 0xe5, 0xf6, 0xb5, 0xc5, 0xe0, 0x60, 0x70,
+                0xf0, 0xef, 0xca, 0x96, 0x22, 0x7a, 0x86, 0x3e,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+                ietf))
+        try test.eq(
+            "4541669a7eaaee61e708dc7cbcc5eb62",
+            poly1305_hex([
+                U8(0x1c), 0x92, 0x40, 0xa5, 0xeb, 0x55, 0xd3, 0x8a,
+                0xf3, 0x33, 0x88, 0x86, 0x04, 0xf6, 0xb5, 0xf0,
+                0x47, 0x39, 0x17, 0xc1, 0x40, 0x2b, 0x80, 0x09,
+                0x9d, 0xca, 0x5c, 0xbc, 0x20, 0x70, 0x75, 0xc0],
+                b"'Twas brillig, and the slithy toves\n\
+                Did gyre and gimble in the wabe:\n\
+                All mimsy were the borogoves,\n\
+                And the mome raths outgrabe."))
+    })
+
+    -- RFC 8439 appendix A.3, vectors 5 to 11. Each one is built to trip a
+    -- specific shortcut in the limb arithmetic, and the RFC's question for
+    -- each is quoted above the case.
+    poly1305_suite.test("reduction edge cases", fun[poly1305_hex]() {
+        mut r_2 = [32 of U8(0)]
+        r_2[0] = 2
+        mut r_1 = [32 of U8(0)]
+        r_1[0] = 1
+        -- Does the code handle a partially reduced final result that is not
+        -- fully reduced?
+        try test.eq(
+            "03000000000000000000000000000000",
+            poly1305_hex(r_2, [16 of U8(0xff)][..]))
+        -- What happens if the addition of s overflows modulo 2^128?
+        mut r_2_s_ff = [32 of U8(0xff)]
+        _ = r_2_s_ff[0..16].set(r_2[0..16])
+        try test.eq(
+            "03000000000000000000000000000000",
+            poly1305_hex(r_2_s_ff, r_2[0..16]))
+        -- What happens if a data limb is all ones and there is a carry from
+        -- the lower limb?
+        try test.eq(
+            "05000000000000000000000000000000",
+            poly1305_hex(r_1, [
+                U8(0xff), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                0xf0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00][..]))
+        -- What happens if the final result from the polynomial part is
+        -- exactly 2^130 - 5?
+        try test.eq(
+            "00000000000000000000000000000000",
+            poly1305_hex(r_1, [
+                U8(0xff), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                0xfb, 0xfe, 0xfe, 0xfe, 0xfe, 0xfe, 0xfe, 0xfe,
+                0xfe, 0xfe, 0xfe, 0xfe, 0xfe, 0xfe, 0xfe, 0xfe,
+                0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+                0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01][..]))
+        -- What happens if the final result from the polynomial part is
+        -- exactly 2^130 - 6?
+        try test.eq(
+            "faffffffffffffffffffffffffffffff",
+            poly1305_hex(r_2, [
+                U8(0xfd), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff][..]))
+        -- What happens if the 5*H+L reduction produces a 131-bit
+        -- intermediate result?
+        mut r_1_4 = [32 of U8(0)]
+        r_1_4[0] = 1
+        r_1_4[8] = 4
+        try test.eq(
+            "14000000000000005500000000000000",
+            poly1305_hex(r_1_4, [
+                U8(0xe3), 0x35, 0x94, 0xd7, 0x50, 0x5e, 0x43, 0xb9,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x33, 0x94, 0xd7, 0x50, 0x5e, 0x43, 0x79, 0xcd,
+                0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00][..]))
+        -- What happens if the 5*H+L reduction produces a 131-bit final
+        -- result?
+        try test.eq(
+            "13000000000000000000000000000000",
+            poly1305_hex(r_1_4, [
+                U8(0xe3), 0x35, 0x94, 0xd7, 0x50, 0x5e, 0x43, 0xb9,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x33, 0x94, 0xd7, 0x50, 0x5e, 0x43, 0x79, 0xcd,
+                0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00][..]))
+    })
+
+    -- The message from section 2.5.2 fed in three pieces. The cut at 3 stops
+    -- inside the first block, the piece from 3 to 20 runs across the block
+    -- boundary at 16, and the last piece ends in a partial block.
+    poly1305_suite.test("streaming equals one-shot", fun() {
+        let @local = Arena()
+        let key = [
+            U8(0x85), 0xd6, 0xbe, 0x78, 0x57, 0x55, 0x6d, 0x33,
+            0x7f, 0x44, 0x52, 0xfe, 0x42, 0xd5, 0x06, 0xa8,
+            0x01, 0x03, 0x80, 0x8a, 0xfb, 0x0d, 0xb2, 0xfd,
+            0x4a, 0xbf, 0xf6, 0xaf, 0x41, 0x49, 0xf5, 0x1b]
+        let msg = b"Cryptographic Forum Research Group"
+        mut sut = poly1305.Poly1305.new(key)
+        sut.update(msg[0..3])
+        sut.update(msg[3..20])
+        sut.update(msg[20..34])
+        try test.eq("a8061dc1305136c6c22b8baf0c0127a9", fmt.to_str(sut.tag(), @local))
+    })
+
+    poly1305_suite.test("tag does not disturb the stream", fun() {
+        let @local = Arena()
+        let key = [
+            U8(0x85), 0xd6, 0xbe, 0x78, 0x57, 0x55, 0x6d, 0x33,
+            0x7f, 0x44, 0x52, 0xfe, 0x42, 0xd5, 0x06, 0xa8,
+            0x01, 0x03, 0x80, 0x8a, 0xfb, 0x0d, 0xb2, 0xfd,
+            0x4a, 0xbf, 0xf6, 0xaf, 0x41, 0x49, 0xf5, 0x1b]
+        mut sut = poly1305.Poly1305.new(key)
+        sut.update(b"Cryptographic Forum ")
+        _ = sut.tag()
+        sut.update(b"Research Group")
+        try test.eq("a8061dc1305136c6c22b8baf0c0127a9", fmt.to_str(sut.tag(), @local))
+    })
+    _ = poly1305_suite.run()
+}
