@@ -1,0 +1,40 @@
+use std.test
+use std.argon2
+use std.fmt
+
+fun main() void {
+    let @local = Arena()
+    let suite = test.Suite.new("argon2id", @local)
+
+    -- The Argon2id vector from RFC 9106 section 5.3, which uses every
+    -- input: a secret and associated data as well.
+    suite.test("happy path", fun() {
+        let @local = Arena()
+        let cfg = argon2.Argon2id.new_ext(3, 32, 4, [8 of U8(3)][..], [12 of U8(4)][..])
+        let tag = cfg.hash.<32>([32 of U8(1)][..], [16 of U8(2)][..], @local)
+        try test.eq(
+            "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659",
+            fmt.to_str(tag, @local))
+    })
+
+    -- Computed with the reference implementation, which the argon2-cffi
+    -- package wraps. One lane, several lanes, an empty password, and tag
+    -- lengths other than 32.
+    suite.test("reference vectors", fun() {
+        let @local = Arena()
+        let one_lane = argon2.Argon2id.new(2, 64, 1)
+        try test.eq(
+            "16a1a498734609dd01456da406de9f3d9da93e6c86c300a12fc1465214ce4922",
+            fmt.to_str(one_lane.hash.<32>(b"password", b"somesalt", @local), @local))
+        let four_lanes = argon2.Argon2id.new(3, 32, 4)
+        try test.eq(
+            "f8d96de1f345ce16c2f7730e627d2c4ddbc901944a558c7f",
+            fmt.to_str(four_lanes.hash.<24>(b"password", b"somesalt", @local), @local))
+        let two_lanes = argon2.Argon2id.new(1, 16, 2)
+        try test.eq(
+            "a3e05e8a67f134ee4e70e43aef66201de65c133a50fbc15ab96ff0efca811aa5\
+            56291371d865bac224e5a8bb3a5ef6dee8d43bd85fe93ba1914a89b0e2320825",
+            fmt.to_str(two_lanes.hash.<64>(b"", b"saltsalt", @local), @local))
+    })
+    _ = suite.run()
+}

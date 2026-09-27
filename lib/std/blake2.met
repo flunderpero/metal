@@ -1,0 +1,183 @@
+use std.digest.Digest
+
+--- A streaming BLAKE2b hasher (RFC 7693) with a digest of `size` bytes.
+
+    `size` is 1 to 64. The size is part of the hash: BLAKE2b with a 32-byte
+    digest is a different function from BLAKE2b with a 64-byte digest cut
+    to 32 bytes.
+
+    A hasher keeps up to 128 bytes of the message it was fed, and `digest()`
+    copies the hasher whole. Neither is scrubbed, so hashing a secret leaves
+    copies of it behind in memory. ---
+pub struct Blake2b<size Int> {
+    -- The running state. These 8 words, written out little-endian, are the
+    -- digest.
+    h [8]U64
+    -- Total input bytes fed to `compress` so far.
+    total U64
+    -- Input bytes parked here until a full 128-byte block is together.
+    buf [128]U8
+    -- How many bytes of `buf` are filled.
+    buf_len Int
+}
+
+pub fun Blake2b.new() Blake2b<size> {
+    Blake2b(initial_state(size, 0), 0, [128 of U8(0)], 0)
+}
+
+--- A keyed hasher, which makes BLAKE2b a message authentication code.
+
+    `key` is 1 to 64 bytes. Compare the resulting digests with
+    `Digest.eq()`, which is constant time. ---
+pub fun Blake2b.new_keyed(key []U8) Blake2b<size> {
+    if key.len < 1 or key.len > 64 {
+        panic("blake2b: the key must be 1 to 64 bytes")
+    }
+    -- The key is the first block, padded with zeros to 128 bytes.
+    mut b = Blake2b(initial_state(size, key.len), 0, [128 of U8(0)], 0)
+    _ = b.buf[..].set(key)
+    b.buf_len = 128
+    b
+}
+
+pub fun blake2b<size Int>(data []U8) Digest<size> {
+    mut b = Blake2b<size>.new()
+    b.update(data)
+    b.digest()
+}
+
+--- Feed input bytes. Any number of calls of any size. ---
+pub fun Blake2b.update(b &mut Blake2b, data []U8) void {
+    mut data = data
+    for data.len > 0 {
+        -- A full buffer is compressed only when more input arrives. The
+        -- last block has to be compressed with the last flag set, and
+        -- whether a block is the last one is only known once more input
+        -- arrives or `digest()` is called.
+        if b.buf_len == 128 {
+            b.total += 128
+            b.compress(b.buf[..], false)
+            b.buf_len = 0
+        }
+        let n = b.buf[b.buf_len..].set(data)
+        b.buf_len += n
+        data = data[n..]
+    }
+}
+
+--- The digest of all bytes fed so far.
+
+    It is safe to continue with `update()` calls afterwards. ---
+pub fun Blake2b.digest(b Blake2b) Digest<size> {
+    mut b = b
+    -- The last block is padded with zeros. No length is appended, the
+    -- byte counter given to `compress` covers that.
+    b.total += b.buf_len.to_u64_wrapping()
+    for i in b.buf_len..128 {
+        b.buf[i] = 0
+    }
+    b.compress(b.buf[..], true)
+    mut out = [size of U8(0)]
+    for i in 0..size {
+        out[i] = (b.h[i / 8] >> (8 * (i % 8)).to_u64_wrapping()).to_u8_wrapping()
+    }
+    Digest.new(out)
+}
+
+-- The same eight constants SHA-512 starts from.
+let iv = [
+    U64(0x6a09_e667_f3bc_c908), 0xbb67_ae85_84ca_a73b, 0x3c6e_f372_fe94_f82b, 0xa54f_f53a_5f1d_36f1,
+    0x510e_527f_ade6_82d1, 0x9b05_688c_2b3e_6c1f, 0x1f83_d9ab_fb41_bd6b, 0x5be0_cd19_137e_2179]
+
+--- The starting state for a digest of `size` bytes and a key of `key_len` bytes.
+
+    Both sizes are mixed into the first word (RFC 7693 section 2.5), so
+    hashers with different parameters start from different states. ---
+fun initial_state(size Int, key_len Int) [8]U64 {
+    if size < 1 or size > 64 {
+        panic("blake2b: the digest size must be 1 to 64 bytes")
+    }
+    mut h = iv
+    h[0] = h[0] ^ 0x0101_0000 ^ (key_len.to_u64_wrapping() << 8) ^ size.to_u64_wrapping()
+    h
+}
+
+-- Which message word each of the eight `g` calls of a round reads
+-- (RFC 7693 section 2.7). Round r uses row r modulo 10.
+let sigma = [
+    [Int(0), 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    [Int(14), 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
+    [Int(11), 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4],
+    [Int(7), 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8],
+    [Int(9), 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13],
+    [Int(2), 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9],
+    [Int(12), 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11],
+    [Int(13), 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10],
+    [Int(6), 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5],
+    [Int(10), 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0]]
+
+--- Mix one 128-byte block into the state (RFC 7693 section 3.2).
+
+    `last` marks the final block of the message. It flips the bits of one
+    working word, so a message and the same message with more blocks after
+    it never share a state.
+
+    Nothing in here may branch on, or index by, the bytes being hashed.
+    That keeps the running time independent of the message and makes the
+    hash safe to run on secrets. ---
+fun Blake2b.compress(b &mut Blake2b, block []U8, last Bool) void {
+    mut m = unsafe [16 uninit U64]
+    for i in 0..16 {
+        m[i] = block[8 * i].to_u64() |
+            block[8 * i + 1].to_u64() << 8 |
+            block[8 * i + 2].to_u64() << 16 |
+            block[8 * i + 3].to_u64() << 24 |
+            block[8 * i + 4].to_u64() << 32 |
+            block[8 * i + 5].to_u64() << 40 |
+            block[8 * i + 6].to_u64() << 48 |
+            block[8 * i + 7].to_u64() << 56
+    }
+    -- The working matrix: the state on top, the constants below, with the
+    -- byte counter and the last flag folded into the bottom row.
+    mut v = unsafe [16 uninit U64]
+    for i in 0..8 {
+        v[i] = b.h[i]
+        v[8 + i] = iv[i]
+    }
+    v[12] = v[12] ^ b.total
+    if last {
+        v[14] = ~v[14]
+    }
+    -- Twelve rounds, each mixing the columns and then the diagonals of the
+    -- 4x4 matrix, with two message words going into every `g`.
+    for r in 0..12 {
+        let s = sigma[r % 10]
+        g(&mut v, 0, 4, 8, 12, m[s[0]], m[s[1]])
+        g(&mut v, 1, 5, 9, 13, m[s[2]], m[s[3]])
+        g(&mut v, 2, 6, 10, 14, m[s[4]], m[s[5]])
+        g(&mut v, 3, 7, 11, 15, m[s[6]], m[s[7]])
+        g(&mut v, 0, 5, 10, 15, m[s[8]], m[s[9]])
+        g(&mut v, 1, 6, 11, 12, m[s[10]], m[s[11]])
+        g(&mut v, 2, 7, 8, 13, m[s[12]], m[s[13]])
+        g(&mut v, 3, 4, 9, 14, m[s[14]], m[s[15]])
+    }
+    for i in 0..8 {
+        b.h[i] = b.h[i] ^ v[i] ^ v[8 + i]
+    }
+}
+
+--- Mix two message words into four words of the matrix (RFC 7693 section 3.1).
+
+    This is the ChaCha quarter round on 64-bit words, with a message word
+    added at two points and different rotation amounts. The additions must
+    wrap, that overflow is part of the mixing. ---
+fun g(v &mut [16]U64, a Int, b Int, c Int, d Int, x U64, y U64) void {
+    v[a] = v[a] +% v[b] +% x
+    v[d] = (v[d] ^ v[a]).rotr(32)
+    v[c] = v[c] +% v[d]
+    v[b] = (v[b] ^ v[c]).rotr(24)
+    v[a] = v[a] +% v[b] +% y
+    v[d] = (v[d] ^ v[a]).rotr(16)
+    v[c] = v[c] +% v[d]
+    v[b] = (v[b] ^ v[c]).rotr(63)
+}

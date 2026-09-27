@@ -1,0 +1,319 @@
+use std.blake2
+use std.digest.Digest
+
+--- Argon2id (RFC 9106), a password hash and key derivation function.
+
+    Argon2 is built to be slow in a way that attackers cannot speed up:
+    it fills a large block of memory with pseudorandom data and then reads
+    it back in an order that depends on the data itself, so a guess costs
+    memory and time on any hardware. The parameters set how much:
+
+    - `memory_kib` is the memory to fill, in KiB. This is the main cost.
+    - `passes` is how often the memory is rewritten. Each pass costs as
+      much time as the first fill.
+    - `parallelism` is how many independent lanes the memory is split
+      into. They could be filled in parallel, this implementation fills
+      them one after another, so `parallelism` only changes the result,
+      not the time.
+
+    RFC 9106 recommends 2 GiB of memory with one pass, or 64 MiB with
+    three passes when that is too much, a parallelism of four in both cases.
+
+    `new_ext()` adds two inputs the hash also depends on: a secret key,
+    for a server-side pepper, and associated data, for anything else the
+    hash should be bound to. ---
+pub struct Argon2id {
+    passes Int
+    memory_kib Int
+    parallelism Int
+    secret []U8
+    ad []U8
+}
+
+pub fun Argon2id.new(passes Int, memory_kib Int, parallelism Int) Argon2id {
+    Argon2id(passes, memory_kib, parallelism, [], [])
+}
+
+--- Like `new()`, with a secret key and associated data the hash depends on as well. ---
+pub fun Argon2id.new_ext(
+    passes Int, memory_kib Int, parallelism Int, secret []U8, ad []U8) Argon2id {
+    Argon2id(passes, memory_kib, parallelism, secret, ad)
+}
+
+--- Hash `password` with `salt` into a tag of `tag_len` bytes.
+
+    `salt` must be at least 8 bytes and should be 16 random bytes that are
+    stored next to the hash. `tag_len` is 4 to 64. The memory is taken
+    from `@a` and is `memory_kib` KiB, rounded down to a multiple of
+    `4 * parallelism`. `passes` and `parallelism` must be at least 1, and
+    `memory_kib` at least `8 * parallelism`. ---
+pub fun Argon2id.hash<tag_len Int>(
+    cfg &Argon2id, password []U8, salt []U8, @a Arena) Digest<tag_len> {
+    if cfg.passes < 1 or cfg.parallelism < 1 {
+        panic("argon2id: passes and parallelism must be at least 1")
+    }
+    if cfg.memory_kib < 8 * cfg.parallelism {
+        panic("argon2id: memory_kib must be at least 8 * parallelism")
+    }
+    if salt.len < 8 {
+        panic("argon2id: the salt must be at least 8 bytes")
+    }
+    if tag_len < 4 or tag_len > 64 {
+        panic("argon2id: the tag must be 4 to 64 bytes")
+    }
+    -- H0, the 64-byte hash of every input and parameter (RFC 9106
+    -- section 3.2). Each variable-length input is preceded by its length.
+    mut h = blake2.Blake2b<64>.new()
+    h.update(le32(cfg.parallelism)[..])
+    h.update(le32(tag_len)[..])
+    h.update(le32(cfg.memory_kib)[..])
+    h.update(le32(cfg.passes)[..])
+    h.update(le32(0x13)[..])
+    h.update(le32(2)[..])
+    h.update(le32(password.len)[..])
+    h.update(password)
+    h.update(le32(salt.len)[..])
+    h.update(salt)
+    h.update(le32(cfg.secret.len)[..])
+    h.update(cfg.secret)
+    h.update(le32(cfg.ad.len)[..])
+    h.update(cfg.ad)
+    let h0 = h.digest()
+
+    -- The memory is a grid of 1024-byte blocks: `parallelism` rows, the lanes, of
+    -- `blocks_per_lane` blocks, each row cut into four segments. A block
+    -- is 128 words, stored one after another, row by row.
+    let lanes = cfg.parallelism
+    let blocks = 4 * lanes * (cfg.memory_kib / (4 * lanes))
+    let layout = Layout(lanes, blocks / lanes, blocks / lanes / 4)
+    mut mem = @a.slice.<U64>(128 * blocks, 0)
+
+    -- The first two blocks of every lane come from H0 (section 3.2).
+    for lane in 0..lanes {
+        mut seed = [72 of U8(0)]
+        _ = seed[0..64].set(h0.as_bytes())
+        _ = seed[68..72].set(le32(lane)[..])
+        fill_first_block(seed, mem[block_at(layout, lane, 0)..block_at(layout, lane, 1)])
+        seed[64] = 1
+        fill_first_block(seed, mem[block_at(layout, lane, 1)..block_at(layout, lane, 2)])
+    }
+    -- Every other block is computed from the block before it and one
+    -- earlier block picked pseudorandomly (section 3.3). Passes after the
+    -- first rewrite every block.
+    for pass in 0..cfg.passes {
+        for slice in 0..4 {
+            for lane in 0..lanes {
+                fill_segment(mem, layout, cfg.passes, pass, slice, lane)
+            }
+        }
+    }
+    -- The tag is the hash of the last blocks of all lanes XORed together
+    -- (section 3.4), with the tag length in front, which is what makes
+    -- different tag lengths give unrelated tags.
+    mut final = [1028 of U8(0)]
+    _ = final[0..4].set(le32(tag_len)[..])
+    for lane in 0..lanes {
+        let last = block_at(layout, lane, layout.blocks_per_lane - 1)
+        for i in 0..128 {
+            let w = mem[last + i]
+            for k in 0..8 {
+                let byte = (w >> (8 * k).to_u64_wrapping()).to_u8_wrapping()
+                final[4 + 8 * i + k] = final[4 + 8 * i + k] ^ byte
+            }
+        }
+    }
+    blake2.blake2b.<tag_len>(final[..])
+}
+
+struct Layout {
+    lanes Int
+    blocks_per_lane Int
+    segment_len Int
+}
+
+--- The word offset of block `column` of `lane` in the memory. ---
+fun block_at(layout Layout, lane Int, column Int) Int {
+    128 * (lane * layout.blocks_per_lane + column)
+}
+
+--- Compute one segment: a quarter of one lane, for one pass (RFC 9106 section 3.4).
+
+    Each block is the compression of its left neighbour and a reference
+    block. Where the reference block comes from is what tells Argon2id
+    apart from Argon2i and Argon2d: in the first two segments of the first
+    pass the choice does not depend on the data, later it does. ---
+fun fill_segment(mem []mut U64, layout Layout, passes Int, pass Int, slice Int, lane Int) void {
+    let independent = pass == 0 and slice < 2
+    -- For data-independent addressing the choices come from address
+    -- blocks: the compression of a counter block that names this segment.
+    -- One address block holds 128 choices.
+    mut addresses = [128 of U64(0)]
+    mut counter = [128 of U64(0)]
+    counter[0] = pass.to_u64_wrapping()
+    counter[1] = lane.to_u64_wrapping()
+    counter[2] = slice.to_u64_wrapping()
+    counter[3] = (layout.lanes * layout.blocks_per_lane).to_u64_wrapping()
+    counter[4] = passes.to_u64_wrapping()
+    counter[5] = 2
+    let zero = [128 of U64(0)]
+    mut scratch = [128 of U64(0)]
+
+    -- The first two blocks of a lane were filled from H0.
+    let first = if pass == 0 and slice == 0 { 2 } else { 0 }
+    for i in first..layout.segment_len {
+        let column = slice * layout.segment_len + i
+        -- The left neighbour of the first block of a lane is the lane's
+        -- last block.
+        let prev_column = if column == 0 { layout.blocks_per_lane - 1 } else { column - 1 }
+        let prev = block_at(layout, lane, prev_column)
+        let rand = if independent {
+            if i % 128 == 0 or i == first {
+                counter[6] += 1
+                compress(zero[..], counter[..], scratch[..], false)
+                compress(zero[..], scratch[..], addresses[..], false)
+            }
+            addresses[i % 128]
+        } else {
+            mem[prev]
+        }
+        -- The low half of the choice picks the block, the high half the
+        -- lane, except in the first segment where lanes are still empty.
+        let j1 = rand & 0xffff_ffff
+        let j2 = ((rand >> 32) % layout.lanes.to_u64_wrapping()).to_int_wrapping()
+        let ref_lane = if pass == 0 and slice == 0 { lane } else { j2 }
+        -- How many blocks are available to pick from. In the first pass
+        -- only blocks that are already filled. In later passes all blocks
+        -- but the current segment. In another lane the block just before
+        -- this one is never available, so with i == 0 one fewer.
+        let same_lane = ref_lane == lane
+        mut area = 0
+        when {
+        case pass == 0 and slice == 0:
+            area = i - 1
+        case pass == 0 and same_lane:
+            area = slice * layout.segment_len + i - 1
+        case pass == 0:
+            area = slice * layout.segment_len + (if i == 0 { -1 } else { 0 })
+        case same_lane:
+            area = layout.blocks_per_lane - layout.segment_len + i - 1
+        else:
+            area = layout.blocks_per_lane - layout.segment_len + (if i == 0 { -1 } else { 0 })
+        }
+        -- The choice is squeezed into the area so that recent blocks are
+        -- picked more often (section 3.4.2, step 3).
+        let x = (j1 * j1) >> 32
+        let y = (area.to_u64_wrapping() * x) >> 32
+        let relative = area - 1 - y.to_int_wrapping()
+        -- The area starts right after the current segment, wrapping around
+        -- the lane, except in the first pass where it starts at 0.
+        let start = if pass == 0 or slice == 3 { 0 } else { (slice + 1) * layout.segment_len }
+        let ref_column = (start + relative) % layout.blocks_per_lane
+        let ref_ = block_at(layout, ref_lane, ref_column)
+        let current = block_at(layout, lane, column)
+        compress(
+            mem[prev..prev + 128], mem[ref_..ref_ + 128], mem[current..current + 128], pass > 0)
+    }
+}
+
+--- Fill a 1024-byte block from a 72-byte seed (RFC 9106 section 3.3, H' for 1024 bytes).
+
+    BLAKE2b is chained: the first hash covers the length and the seed,
+    every further hash covers the previous one. The first 32 bytes of each
+    of the first 30 hashes and all 64 bytes of the 31st form the block. ---
+fun fill_first_block(seed [72]U8, out []mut U64) void {
+    mut bytes = [1024 of U8(0)]
+    mut h = blake2.Blake2b<64>.new()
+    h.update(le32(1024)[..])
+    h.update(seed[..])
+    mut v = h.digest()
+    _ = bytes[0..32].set(v.as_bytes()[0..32])
+    for i in 1..30 {
+        v = blake2.blake2b.<64>(v.as_bytes())
+        _ = bytes[32 * i..32 * i + 32].set(v.as_bytes()[0..32])
+    }
+    v = blake2.blake2b.<64>(v.as_bytes())
+    _ = bytes[960..1024].set(v.as_bytes())
+    for i in 0..128 {
+        mut w = U64(0)
+        for k in 0..8 {
+            w = w | bytes[8 * i + k].to_u64() << (8 * k).to_u64_wrapping()
+        }
+        out[i] = w
+    }
+}
+
+--- The compression function G (RFC 9106 section 3.5): `out` becomes G(x, y).
+
+    With `xor_into`, G(x, y) is XORed into `out` instead, which is how
+    passes after the first rewrite a block.
+
+    G XORs the two blocks, runs the permutation P over the eight rows and
+    then over the eight columns of the result seen as an 8x8 grid of
+    16-byte cells, and XORs the XORed input in again so that the whole
+    thing cannot be run backwards. ---
+fun compress(x []U64, y []U64, out []mut U64, xor_into Bool) void {
+    mut r = [128 of U64(0)]
+    for i in 0..128 {
+        r[i] = x[i] ^ y[i]
+    }
+    mut z = r
+    for row in 0..8 {
+        mut cells = [16 of Int(0)]
+        for k in 0..16 {
+            cells[k] = 16 * row + k
+        }
+        permute(&mut z, cells)
+    }
+    for col in 0..8 {
+        mut cells = [16 of Int(0)]
+        for row in 0..8 {
+            cells[2 * row] = 16 * row + 2 * col
+            cells[2 * row + 1] = 16 * row + 2 * col + 1
+        }
+        permute(&mut z, cells)
+    }
+    for i in 0..128 {
+        let w = z[i] ^ r[i]
+        out[i] = if xor_into { out[i] ^ w } else { w }
+    }
+}
+
+--- The permutation P (RFC 9106 section 3.6) over 16 words of a block.
+
+    `w` names the 16 word positions. P is one BLAKE2b round over them:
+    columns first, then diagonals, without message words. ---
+fun permute(z &mut [128]U64, w [16]Int) void {
+    gb(z, w[0], w[4], w[8], w[12])
+    gb(z, w[1], w[5], w[9], w[13])
+    gb(z, w[2], w[6], w[10], w[14])
+    gb(z, w[3], w[7], w[11], w[15])
+    gb(z, w[0], w[5], w[10], w[15])
+    gb(z, w[1], w[6], w[11], w[12])
+    gb(z, w[2], w[7], w[8], w[13])
+    gb(z, w[3], w[4], w[9], w[14])
+}
+
+--- The BLAKE2b mixing function with Argon2's twist (RFC 9106 section 3.6).
+
+    Every addition also adds twice the product of the low 32-bit halves.
+    That multiplication is what makes the function slow on hardware that
+    is not a general-purpose CPU. ---
+fun gb(v &mut [128]U64, a Int, b Int, c Int, d Int) void {
+    v[a] = v[a] +% v[b] +% 2 *% ((v[a] & 0xffff_ffff) * (v[b] & 0xffff_ffff))
+    v[d] = (v[d] ^ v[a]).rotr(32)
+    v[c] = v[c] +% v[d] +% 2 *% ((v[c] & 0xffff_ffff) * (v[d] & 0xffff_ffff))
+    v[b] = (v[b] ^ v[c]).rotr(24)
+    v[a] = v[a] +% v[b] +% 2 *% ((v[a] & 0xffff_ffff) * (v[b] & 0xffff_ffff))
+    v[d] = (v[d] ^ v[a]).rotr(16)
+    v[c] = v[c] +% v[d] +% 2 *% ((v[c] & 0xffff_ffff) * (v[d] & 0xffff_ffff))
+    v[b] = (v[b] ^ v[c]).rotr(63)
+}
+
+--- `n` as four little-endian bytes. ---
+fun le32(n Int) [4]U8 {
+    [
+        n.to_u8_wrapping(),
+        (n >> 8).to_u8_wrapping(),
+        (n >> 16).to_u8_wrapping(),
+        (n >> 24).to_u8_wrapping()]
+}
