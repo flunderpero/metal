@@ -1,0 +1,118 @@
+use std.digest.Digest
+use std.ffi
+
+pub enum AeadErr Err = bad_tag
+
+--- Authenticated encryption with associated data.
+
+    An AEAD cipher encrypts a message and at the same time computes a tag
+    over it: a short value that only someone with the key can produce. The
+    tag also covers the associated data, which is data that travels with
+    the message in the clear, a header for example, but must not be
+    changed either.
+
+    Decryption computes the tag again and compares it with the one it was
+    given. When they differ, the ciphertext or the associated data was
+    changed after encryption. Decryption then fails with `AeadErr.bad_tag`
+    and writes nothing.
+
+    A nonce is a number that is used once. Every message encrypted under
+    the same key needs a different nonce. When a nonce repeats, an
+    attacker can recover the plaintext of both messages and forge tags.
+    The nonce is not secret and is usually stored right before the
+    ciphertext.
+
+    `encrypt()` and `decrypt()` keep the tag in the same buffer as the
+    ciphertext, right after it. `encrypt_detached()` and
+    `decrypt_detached()` hand the tag over as a value of its own, for
+    formats that store it somewhere else. ---
+pub shape Aead<nonce_size Int, tag_size Int> {
+    --- Encrypt `plaintext` into `out` and append the tag.
+
+        `nonce` must not have been used with this key before.
+
+        `aad` is the associated data. It is not encrypted, only covered by
+        the tag. Pass an empty slice if there is none.
+
+        `out` must have room for `plaintext.len + tag_size` bytes. It may
+        be the same slice as `plaintext`, which encrypts in place. Any
+        other overlap of `out` with `plaintext` or `aad` panics.
+
+        Return a slice of `out` containing the ciphertext and tag. ---
+    pub fun encrypt(a &Aead, nonce [nonce_size]U8, aad []U8, plaintext []U8, out []mut U8) []U8
+
+    --- Decrypt `ciphertext` followed by the tag into `out`.
+
+        `nonce` and `aad` must be the ones that were passed to `encrypt()`.
+
+        `out` must have room for `ciphertext.len - tag_size` bytes. It may
+        be the same slice as `ciphertext`, which decrypts in place. Any
+        other overlap of `out` with `ciphertext` or `aad` panics.
+
+        Return a slice of `out` containing the plaintext.
+
+        Fail with `AeadErr.bad_tag` when the tag does not match, and then `out`
+        is left as-is. ---
+    pub fun decrypt(a &Aead, nonce [nonce_size]U8, aad []U8, ciphertext []U8, out []mut U8) ![]U8
+
+    --- Encrypt `plaintext` into `out` and return the tag.
+
+        `nonce` must not have been used with this key before.
+
+        `aad` is the associated data, see `encrypt()`. The caller keeps it
+        and the tag, and passes both to `decrypt_detached()`.
+
+        `out` must have room for `plaintext.len` bytes. It may be the same
+        slice as `plaintext`, which encrypts in place. Any other overlap of
+        `out` with `plaintext` or `aad` panics. ---
+    pub fun encrypt_detached(
+        a &Aead, nonce [nonce_size]U8, aad []U8, plaintext []U8, out []mut U8) Digest<tag_size>
+
+    --- Check `tag`, then decrypt `ciphertext` into `out`.
+
+        `nonce`, `aad` and `tag` must be the ones from `encrypt_detached()`.
+
+        `out` must have room for `ciphertext.len` bytes. It may be the same
+        slice as `ciphertext`, which decrypts in place. Any other overlap
+        of `out` with `ciphertext` or `aad` panics.
+
+        Fail with `AeadErr.bad_tag` when the tag does not match, and then
+        `out` is left as-is. ---
+    pub fun decrypt_detached(
+        a &Aead, nonce [nonce_size]U8, aad []U8, ciphertext []U8, tag &Digest<tag_size>,
+        out []mut U8) !void
+}
+
+--- Allocate a buffer that `encrypt()` can write a plaintext of `plaintext_len` bytes into.
+
+    The buffer is `plaintext_len` plus the tag size of the cipher long. ---
+pub fun make_encrypt_buf<n Int, t Int, A Aead<n, t>>(
+    cipher &A, plaintext_len Int, @a Arena) []mut U8 {
+    @a.slice.<U8>(plaintext_len + t, 0)
+}
+
+--- Panic when `out` cannot receive `input.len` bytes under the `Aead` rules.
+
+    An operation reads `input` and `aad` and writes `out`. If `out` began
+    somewhere inside `input`, or overlapped `aad`, some bytes would be
+    overwritten before they are read. The one overlap that works is `out`
+    starting exactly where `input` starts: the operations transform byte
+    by byte, so every byte is read before it is written, and that is how
+    encrypting and decrypting in place is done. ---
+pub fun assert_aliasing_rules(aad []U8, input []U8, out []mut U8) void {
+    if out.len < input.len {
+        panic("aead: out is shorter than the input")
+    }
+    let in_start = ffi.slice_ptr(input).as_u64()
+    let in_end = in_start + input.len.to_u64_wrapping()
+    let out_start = ffi.slice_ptr_mut(out).as_u64()
+    let out_end = out_start + input.len.to_u64_wrapping()
+    let aad_start = ffi.slice_ptr(aad).as_u64()
+    let aad_end = aad_start + aad.len.to_u64_wrapping()
+    if in_start != out_start and in_start < out_end and out_start < in_end {
+        panic("aead: out overlaps the input without starting at the same address")
+    }
+    if aad_start < out_end and out_start < aad_end {
+        panic("aead: out overlaps aad")
+    }
+}

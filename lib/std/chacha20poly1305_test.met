@@ -1,0 +1,186 @@
+use std.test
+use std.aead
+use std.chacha
+use std.chacha20poly1305
+use std.fmt
+
+fun main() void {
+    let @local = Arena()
+    let suite = test.Suite.new("chacha20poly1305", @local)
+    let key_x80_to_x9f = [
+        U8(0x80), 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87,
+        0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8d, 0x8e, 0x8f,
+        0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97,
+        0x98, 0x99, 0x9a, 0x9b, 0x9c, 0x9d, 0x9e, 0x9f]
+    let aad = [U8(0x50), 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7]
+    let sunscreen = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip \
+        for the future, sunscreen would be it."
+    let from_hex = fun[@local](hex Str) []U8 {
+        let digits = hex.as_bytes()
+        mut bytes = @local.slice.<U8>(digits.len / 2, 0)
+        for i in 0..bytes.len {
+            bytes[i] = try U8.from_ascii_str(digits[2 * i..2 * i + 2], 16) else { panic("not hex") }
+        }
+        bytes
+    }
+
+    -- The example from RFC 8439 section 2.8.2: encrypt the sunscreen text
+    -- with associated data, compare ciphertext and tag with the RFC, then
+    -- decrypt again.
+    suite.test("happy path (chacha20-poly1305)", fun[key_x80_to_x9f, aad, sunscreen]() {
+        let @local = Arena()
+        let nonce = [U8(0x07), 0x00, 0x00, 0x00, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47]
+        let sut = chacha20poly1305.ChaCha20Poly1305.new(key_x80_to_x9f)
+        let out = aead.make_encrypt_buf(&sut, sunscreen.len, @local)
+        let ciphertext = sut.encrypt(nonce, aad[..], sunscreen, out)
+        try test.eq(
+            "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d6\
+            3dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b36\
+            92ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc\
+            3ff4def08e4b7a9de576d26586cec64b61161ae10b594f09e26a7e902ecbd0600691",
+            fmt.hex_str(ciphertext, @local))
+        let back = @local.slice.<U8>(ciphertext.len, 0)
+        let plaintext = try sut.decrypt(nonce, aad[..], ciphertext, back)
+        try test.ok(plaintext.eq(sunscreen))
+    })
+
+    -- The example from draft-irtf-cfrg-xchacha-03 appendix A.3.1, the same
+    -- message and associated data under a 24-byte nonce.
+    suite.test("happy path (xchacha20-poly1305)", fun[key_x80_to_x9f, aad, sunscreen]() {
+        let @local = Arena()
+        let nonce = [
+            U8(0x40), 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47,
+            0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f,
+            0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57]
+        let sut = chacha20poly1305.XChaCha20Poly1305.new(key_x80_to_x9f)
+        let out = aead.make_encrypt_buf(&sut, sunscreen.len, @local)
+        let ciphertext = sut.encrypt(nonce, aad[..], sunscreen, out)
+        try test.eq(
+            "bd6d179d3e83d43b9576579493c0e939572a1700252bfaccbed2902c21396cbb\
+            731c7f1b0b4aa6440bf3a82f4eda7e39ae64c6708c54c216cb96b72e1213b452\
+            2f8c9ba40db5d945b11b69b982c1bb9e3f3fac2bc369488f76b2383565d3fff9\
+            21f9664c97637da9768812f615c68b13b52ec0875924c1c7987947deafd8780acf49",
+            fmt.hex_str(ciphertext, @local))
+        let back = @local.slice.<U8>(ciphertext.len, 0)
+        let plaintext = try sut.decrypt(nonce, aad[..], ciphertext, back)
+        try test.ok(plaintext.eq(sunscreen))
+    })
+
+    -- RFC 8439 appendix A.5 is a decryption example: the RFC gives a
+    -- ciphertext, its tag, the nonce and the associated data, and states
+    -- the plaintext. It is the only vector whose input we did not produce
+    -- ourselves. Its 265-byte ciphertext is not a multiple of 16, so the
+    -- zero padding in the tag computation is exercised as well.
+    suite.test("decrypting the RFC's message", fun[from_hex]() {
+        let @local = Arena()
+        let key = [
+            U8(0x1c), 0x92, 0x40, 0xa5, 0xeb, 0x55, 0xd3, 0x8a,
+            0xf3, 0x33, 0x88, 0x86, 0x04, 0xf6, 0xb5, 0xf0,
+            0x47, 0x39, 0x17, 0xc1, 0x40, 0x2b, 0x80, 0x09,
+            0x9d, 0xca, 0x5c, 0xbc, 0x20, 0x70, 0x75, 0xc0]
+        let nonce = [U8(0x00), 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]
+        let aad = [U8(0xf3), 0x33, 0x88, 0x86, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x4e, 0x91]
+        let ciphertext = from_hex(
+            "64a0861575861af460f062c79be643bd5e805cfd345cf389f108670ac76c8cb2\
+            4c6cfc18755d43eea09ee94e382d26b0bdb7b73c321b0100d4f03b7f355894cf\
+            332f830e710b97ce98c8a84abd0b948114ad176e008d33bd60f982b1ff37c855\
+            9797a06ef4f0ef61c186324e2b3506383606907b6a7c02b0f9f6157b53c867e4\
+            b9166c767b804d46a59b5216cde7a4e99040c5a40433225ee282a1b0a06c523e\
+            af4534d7f83fa1155b0047718cbc546a0d072b04b3564eea1b422273f548271a\
+            0bb2316053fa76991955ebd63159434ecebb4e466dae5a1073a6727627097a10\
+            49e617d91d361094fa68f0ff77987130305beaba2eda04df997b714d6c6f2c29\
+            a6ad5cb4022b02709beead9d67890cbb22392336fea1851f38")
+        let sut = chacha20poly1305.ChaCha20Poly1305.new(key)
+        let out = @local.slice.<U8>(ciphertext.len, 0)
+        let plaintext = try sut.decrypt(nonce, aad[..], ciphertext, out)
+        try test.ok(plaintext.eq(
+            b"Internet-Drafts are draft documents valid for a maximum of six months \
+            and may be updated, replaced, or obsoleted by other documents at any time. It is \
+            inappropriate to use Internet-Drafts as reference material or to cite them other \
+            than as /\u{201c}work in progress./\u{201d}"))
+    })
+
+    -- RFC 8439 section 2.6 and appendix A.4. The Poly1305 key is the first
+    -- half of keystream block 0. The second half is thrown away, and the
+    -- encryption starts at block 1. An implementation that took the wrong
+    -- block or the wrong half would still decrypt its own output and fail
+    -- only against other implementations, so both halves of the rule are
+    -- checked here.
+    suite.test("poly1305 key is the first half of block 0", fun() {
+        let @local = Arena()
+        mut zero = chacha.ChaCha20.new([32 of U8(0)], [12 of U8(0)])
+        try test.eq(
+            "76b8e0ada0f13d90405d6ae55386bd28bdd219b8a08ded1aa836efcc8b770dc7",
+            fmt.hex_str(chacha20poly1305.one_time_key(&mut zero)[..], @local))
+        -- Block 0 is used up, so the stream now yields block 1, which is
+        -- the keystream from RFC 8439 appendix A.1, vector 2.
+        mut block1 = [64 of U8(0)][..]
+        zero.xor(block1)
+        try test.eq(
+            "9f07e7be5551387a98ba977c732d080dcb0f29a048e3656912c6533e32ee7aed\
+            29b721769ce64e43d57133b074d839d531ed1f28510afb45ace10a1f4b794d6f",
+            fmt.hex_str(block1, @local))
+        mut key_last_1 = [32 of U8(0)]
+        key_last_1[31] = 1
+        mut nonce_last_2 = [12 of U8(0)]
+        nonce_last_2[11] = 2
+        mut second = chacha.ChaCha20.new(key_last_1, nonce_last_2)
+        try test.eq(
+            "ecfa254f845f647473d3cb140da9e87606cb33066c447b87bc2666dde3fbb739",
+            fmt.hex_str(chacha20poly1305.one_time_key(&mut second)[..], @local))
+        let key = [
+            U8(0x1c), 0x92, 0x40, 0xa5, 0xeb, 0x55, 0xd3, 0x8a,
+            0xf3, 0x33, 0x88, 0x86, 0x04, 0xf6, 0xb5, 0xf0,
+            0x47, 0x39, 0x17, 0xc1, 0x40, 0x2b, 0x80, 0x09,
+            0x9d, 0xca, 0x5c, 0xbc, 0x20, 0x70, 0x75, 0xc0]
+        mut third = chacha.ChaCha20.new(key, nonce_last_2)
+        try test.eq(
+            "965e3bc6f9ec7ed9560808f4d229f94b137ff275ca9b3fcbdd59deaad23310ae",
+            fmt.hex_str(chacha20poly1305.one_time_key(&mut third)[..], @local))
+    })
+    -- Flip every single bit of the ciphertext, of the tag, of the
+    -- associated data and of the nonce, one at a time. Each flip must make
+    -- decryption fail, and a failed decryption must leave `out` as it was.
+    suite.test("every bit flip is caught", fun[key_x80_to_x9f, aad, sunscreen]() {
+        let @local = Arena()
+        let nonce = [U8(0x07), 0x00, 0x00, 0x00, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47]
+        let sut = chacha20poly1305.ChaCha20Poly1305.new(key_x80_to_x9f)
+        let out_buf = aead.make_encrypt_buf(&sut, sunscreen.len, @local)
+        let ciphertext = sut.encrypt(nonce, aad[..], sunscreen, out_buf)
+        let zeros = @local.slice.<U8>(sunscreen.len, 0)
+        mut out = @local.slice.<U8>(sunscreen.len, 0)
+
+        mut tampered = @local.slice.<U8>(ciphertext.len, 0)
+        for i in 0..ciphertext.len {
+            for bit in 0..8 {
+                _ = tampered.set(ciphertext)
+                tampered[i] = tampered[i] ^ (U8(1) << bit.to_u8_wrapping())
+                try test.err(sut.decrypt(nonce, aad[..], tampered, out), aead.AeadErr.bad_tag)
+                try test.ok(out.eq(zeros))
+            }
+        }
+
+        mut tampered_aad = [12 of U8(0)]
+        for i in 0..aad.len {
+            for bit in 0..8 {
+                _ = tampered_aad[..].set(aad[..])
+                tampered_aad[i] = tampered_aad[i] ^ (U8(1) << bit.to_u8_wrapping())
+                try test.err(
+                    sut.decrypt(nonce, tampered_aad[..], ciphertext, out), aead.AeadErr.bad_tag)
+                try test.ok(out.eq(zeros))
+            }
+        }
+
+        mut tampered_nonce = [12 of U8(0)]
+        for i in 0..nonce.len {
+            for bit in 0..8 {
+                _ = tampered_nonce[..].set(nonce[..])
+                tampered_nonce[i] = tampered_nonce[i] ^ (U8(1) << bit.to_u8_wrapping())
+                try test.err(
+                    sut.decrypt(tampered_nonce, aad[..], ciphertext, out), aead.AeadErr.bad_tag)
+                try test.ok(out.eq(zeros))
+            }
+        }
+    })
+    _ = suite.run()
+}
