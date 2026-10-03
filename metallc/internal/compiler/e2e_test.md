@@ -820,18 +820,29 @@ fun main() void {
 
 **an if with a diverging branch yields the other branch's value**
 
-`return`, `panic`, `break` and `continue` have type `never`, so an `if` with
-one of them in a branch has the type and the value of the other branch. Each
-function binds `x` from such an `if`, and control reaches the binding only when
-the diverging branch is not taken.
+`return`, `panic`, `break`, `continue` and a call to a function returning
+`never` have type `never`, so an `if` with one of them in a branch has the type
+and the value of the other branch. Each function binds `x` from such an `if`,
+and control reaches the binding only when the diverging branch is not taken.
 
 ```metall
+fun fail() never {
+    panic("unreached")
+}
 fun via_return(ok Bool) Int {
     let x = if ok { 42 } else { return -1 }
     x
 }
 fun via_panic(ok Bool) Int {
     let x = if ok { 7 } else { panic("unreached") }
+    x
+}
+fun via_call(ok Bool) Int {
+    let x = if ok { 5 } else { fail() }
+    x
+}
+fun via_fun_value(ok Bool, f fun() never) Int {
+    let x = if ok { 6 } else { f() }
     x
 }
 fun via_break() Int {
@@ -859,6 +870,8 @@ fun main() void {
     DebugIntern.print_int(via_return(true))
     DebugIntern.print_int(via_return(false))
     DebugIntern.print_int(via_panic(true))
+    DebugIntern.print_int(via_call(true))
+    DebugIntern.print_int(via_fun_value(true, fail))
     DebugIntern.print_int(via_break())
     DebugIntern.print_int(via_continue())
 }
@@ -868,6 +881,8 @@ fun main() void {
 42
 -1
 7
+5
+6
 3
 8
 ```

@@ -2191,6 +2191,9 @@ func (f *funGen) genCall(e *mir.Call) string {
 	}
 	if isVoid(e.Fun.Return) || isNever(e.Fun.Return) {
 		f.writeLinef("call void @%s(%s)", buildFunSym(e.Fun.Name), strings.Join(args, ", "))
+		if isNever(e.Fun.Return) {
+			f.writeTerminatorf("unreachable")
+		}
 		return ""
 	}
 	reg := f.allocReg()
@@ -2254,6 +2257,9 @@ func (f *funGen) genCallIndirect(e *mir.CallIndirect) string {
 		return slot
 	case isVoid(sig.Return) || isNever(sig.Return):
 		f.writeLinef("call void %s(%s)", fn, strings.Join(args, ", "))
+		if isNever(sig.Return) {
+			f.writeTerminatorf("unreachable")
+		}
 		return ""
 	default:
 		reg := f.allocReg()
