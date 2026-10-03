@@ -85,7 +85,12 @@ func runLifetimeStmtTest(assert base.Assert, tc mdtest.TestCase, results map[str
 	prog, lowerDiags := mir.LowerExpr(c.Info(), reg, prelude, e)
 	assert.Equal(0, len(lowerDiags), "mir lowering failed:\n%s", lowerDiags)
 
-	results["error"] = lifetime.Analyze(prog).String()
+	diags := lifetime.Analyze(prog)
+	if _, wantError := tc.Want["error"]; wantError {
+		results["error"] = diags.String()
+	} else {
+		assert.Equal(0, len(diags), "unexpected diagnostics:\n%s", diags)
+	}
 	return results
 }
 
@@ -153,7 +158,12 @@ func runLifetimeModuleTest(assert base.Assert, tc mdtest.TestCase, results map[s
 	prog, lowerDiags := mir.Lower(c.Info(), reg, preludeHIR, modulesHIR, intrinsics, programHIR)
 	assert.Equal(0, len(lowerDiags), "mir lowering failed:\n%s", lowerDiags)
 
-	results["error"] = lifetime.Analyze(prog).String()
+	diags := lifetime.Analyze(prog)
+	if _, wantError := tc.Want["error"]; wantError {
+		results["error"] = diags.String()
+	} else {
+		assert.Equal(0, len(diags), "unexpected diagnostics:\n%s", diags)
+	}
 	return results
 }
 
