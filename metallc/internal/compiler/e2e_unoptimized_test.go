@@ -11,5 +11,7 @@ import (
 // calls, both of which a pass could otherwise fold away.
 func TestE2EUnoptimizedMD(t *testing.T) {
 	path := mdtest.File("e2e_unoptimized_test.md")
-	mdtest.RunFile(t, path, newE2ERunner(t, path))
+	runner := newE2ERunner(t, path)
+	runner.unoptimized = true
+	mdtest.RunFile(t, path, runner)
 }

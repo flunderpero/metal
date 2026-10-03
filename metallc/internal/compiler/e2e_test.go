@@ -70,6 +70,9 @@ func e2eMatrix(t *testing.T, tags []string) (gen.Target, OptLevel) {
 // holding the suite's shared modules, so `use local.x` resolves.
 type e2eRunner struct {
 	modules map[string]string
+	// Compile every case at -O none with the IR verifier as the only pass,
+	// whatever opt level the matrix picks.
+	unoptimized bool
 }
 
 // newE2ERunner collects the modules every case of the suite may import: each
@@ -104,7 +107,7 @@ func newE2ERunner(t *testing.T, path string) *e2eRunner {
 			}
 		}
 	}
-	return &e2eRunner{modules: modules}
+	return &e2eRunner{modules: modules, unoptimized: false}
 }
 
 func (r *e2eRunner) Run(t *testing.T, assert base.Assert, tc mdtest.TestCase) map[string]string {
@@ -147,6 +150,10 @@ func (r *e2eRunner) Run(t *testing.T, assert base.Assert, tc mdtest.TestCase) ma
 		}
 	}
 	opts.LLVMPasses = DefaultLLVMPasses
+	if r.unoptimized {
+		opts.OptLevel = OptLevelNone
+		opts.LLVMPasses = "verify"
+	}
 	opts.IncludePaths = []string{"../../../lib"}
 	// We deliberately use small stack buf sizes and small page sizes
 	// to force more allocations and stress test the allocator.
