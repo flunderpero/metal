@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/flunderpero/metall/metallc/internal/backend"
 	"github.com/flunderpero/metall/metallc/internal/base"
@@ -168,6 +169,21 @@ func Compile(ctx context.Context, source *base.Source, opts CompileOpts) error {
 	}
 	if slices.Contains(opts.Sanitizers, SanitizerAddress) && opts.Target.IsWasm() {
 		return base.Errorf("the address sanitizer is not supported for wasm targets")
+	}
+	// A file is the module named after it, and `use` cannot name a module
+	// segment that starts with a digit or holds anything but letters, digits
+	// and `_`.
+	for segment := range strings.SplitSeq(source.Module, "::") {
+		valid := segment != ""
+		for i, c := range segment {
+			if !unicode.IsLetter(c) && c != '_' && (i == 0 || !unicode.IsDigit(c)) {
+				valid = false
+			}
+		}
+		if !valid {
+			return base.Errorf("%s cannot be a module: `%s` must start with a letter or `_` "+
+				"and hold only letters, digits and `_`", source.FileName, segment)
+		}
 	}
 	targetTriple, err := buildTargetTriple(opts.Target, opts.TargetArch, opts.MacOSDeploymentTarget)
 	if err != nil {

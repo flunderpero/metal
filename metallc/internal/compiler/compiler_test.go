@@ -180,6 +180,28 @@ func TestCompileKeepsAnExtensionLessSource(t *testing.T) {
 	}
 }
 
+// A file that no `use` could name is turned down, whatever it holds: its name
+// starts with a digit, or holds something other than letters, digits and `_`.
+func TestCompileReportsAFileNameThatIsNoModuleName(t *testing.T) {
+	src := "fun main() void {\n}\n"
+	opts := NewCompileOptsWithDefaults()
+	opts.MinimalPrelude = true
+	opts.LLVMPasses = DefaultLLVMPasses
+	opts.Output = filepath.Join(t.TempDir(), "first")
+	err := Compile(t.Context(), base.NewSource("1st.met", "1st", true, []rune(src)), opts)
+	if err == nil || !strings.Contains(err.Error(), "1st.met cannot be a module: `1st` must start with a letter") {
+		t.Fatalf("error = %v, want the digit reported", err)
+	}
+	err = Compile(t.Context(), base.NewSource("my-prog.met", "my-prog", true, []rune(src)), opts)
+	if err == nil || !strings.Contains(err.Error(), "my-prog.met cannot be a module: `my-prog` must start with") {
+		t.Fatalf("error = %v, want the dash reported", err)
+	}
+	err = Compile(t.Context(), base.NewSource("lib/std/1io.met", "std::1io", true, []rune(src)), opts)
+	if err == nil || !strings.Contains(err.Error(), "lib/std/1io.met cannot be a module: `1io` must start with") {
+		t.Fatalf("error = %v, want the segment reported", err)
+	}
+}
+
 // A program with no `fun main` is turned down with the file it is missing
 // from named.
 func TestCompileReportsAProgramWithoutMain(t *testing.T) {
