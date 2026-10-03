@@ -25,6 +25,10 @@ fun main() void {
         try test.eq(U64(686710930086579414), "hello".hash())
         try test.eq(U64(0), "".hash())
     })
+    suite.test("substr", fun() !void {
+        try test.eq("bc", "abc".substr(1))
+        try test.eq("", "abc".substr(3))
+    })
     suite.test("starts_with", fun() !void {
         try test.ok("abc".starts_with("abc"))
         try test.ok("abc".starts_with("ab"))

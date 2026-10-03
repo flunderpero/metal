@@ -491,6 +491,9 @@ pub fun Str.is_valid_index(s Str, i Int) Bool {
 
     Panic if the index does not point at the start of a rune. ---
 pub fun Str.substr(s Str, i Int) Str {
+    if i == s.data.len {
+        return ""
+    }
     if not s.is_valid_index(i) {
         panic("invalid utf8-byte-index")
     }
