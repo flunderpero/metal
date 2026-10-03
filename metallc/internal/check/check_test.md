@@ -4047,18 +4047,22 @@ test.met:3:13: cannot take mutable reference to immutable value
 
 **A capture must name something in scope**
 
-The capture list is where the name has to exist, so that is where the missing
-name is reported. Inside the body `y` means the capture, and reading it adds
-nothing the capture list did not already report.
+The capture list is where a name has to exist, so that is where each missing
+name is reported, under the name alone, also after a comma. Inside the body
+`y` and `z` mean the captures, and reading them adds nothing the capture list
+did not already report.
 
 ```metall
-{ _ = fun[y]() Int { y } }
+{ _ = fun[y, z]() Int { y + z } }
 ```
 
 ```error
-test.met:1:10: capture: symbol not defined: y
-    { _ = fun[y]() Int { y } }
-             ^^
+test.met:1:11: capture: symbol not defined: y
+    { _ = fun[y, z]() Int { y + z } }
+              ^
+test.met:1:14: capture: symbol not defined: z
+    { _ = fun[y, z]() Int { y + z } }
+                 ^
 ```
 
 **Closure captures allocator by value**
@@ -6193,10 +6197,10 @@ test.met:17:19: cannot copy value of nocopy type test.Handle
                       ^
         let f = fun[h]() Int { h.id }
 
-test.met:18:16: cannot copy value of nocopy type test.Handle
+test.met:18:17: cannot copy value of nocopy type test.Handle
         let arr = [h, h]
         let f = fun[h]() Int { h.id }
-                   ^^
+                    ^
         DebugIntern.print_int(h.get())
 
 test.met:19:27: cannot copy value of nocopy type test.Handle

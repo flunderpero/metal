@@ -2682,11 +2682,11 @@ func (p *Parser) parseFunLiteral(sync SyncMode) (NodeID, bool) { //nolint:funlen
 					return ParseFailed, false
 				}
 			}
-			capSpan := p.span()
 			mode := CaptureByValue
+			var amp *token.Token
 			if peek, peekOK := p.mayPeek(); peekOK && peek.Kind == token.Amp {
 				p.next()
-				capSpan = peek.Span
+				amp = peek
 				if peek2, peekOK2 := p.mayPeek(); peekOK2 && peek2.Kind == token.Mut {
 					p.next()
 					mode = CaptureByMutRef
@@ -2705,7 +2705,11 @@ func (p *Parser) parseFunLiteral(sync SyncMode) (NodeID, bool) { //nolint:funlen
 				}
 				name = buildName(ident)
 			}
-			captures = append(captures, p.NewCapture(name, mode, capSpan.Combine(name.Span)))
+			capSpan := name.Span
+			if amp != nil {
+				capSpan = amp.Span.Combine(name.Span)
+			}
+			captures = append(captures, p.NewCapture(name, mode, capSpan))
 		}
 	}
 	params, ok := p.parseFunLitParams()
