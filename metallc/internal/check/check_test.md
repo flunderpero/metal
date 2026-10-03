@@ -4727,6 +4727,96 @@ test.met:5:23: type parameter T without a constraint does not satisfy shape test
 ```error
 ```
 
+**A `&mut` method of a generic struct called through a `&` is a type mismatch**
+
+`r` is a `&Box<Int>`, which fixes `V` to `Int`. Only the `mut` is missing,
+and that is what is reported, the same as for a struct that is not generic.
+
+```metall
+{
+    struct Box<V> { value V }
+    fun Box.bump(b &mut Box) void {}
+
+    let b = Box<Int>(1)
+    let r = &b
+    r.bump()
+}
+```
+
+```error
+test.met:7:5: type mismatch: expected &mut Box<Int>, got &Box<Int>
+        let r = &b
+        r.bump()
+        ^
+    }
+```
+
+**An argument that does not fit still lets the arguments after it fix their type parameters**
+
+`&b` fixes `V` to `Int` but is not a `&mut`, and `true` fixes `U` to `Bool`.
+With both known, `&b` is the one argument reported.
+
+```metall
+{
+    struct Box<V> { value V }
+    fun put<V, U>(b &mut Box<V>, u U) void {}
+
+    let b = Box<Int>(1)
+    put(&b, true)
+}
+```
+
+```error
+test.met:6:9: type mismatch: expected &mut Box<Int>, got &Box<Int>
+        let b = Box<Int>(1)
+        put(&b, true)
+            ^^
+    }
+```
+
+**A union construction takes its type argument from the variant the value fits**
+
+`&x` is a `&Int`, which is not a `&mut T` for any `T`, so it is the `T`
+variant and `T` is `&Int`. What `&mut T` would have made of `T` is not kept.
+
+```metall
+{
+    union Either<T> = &mut T | T
+    let x = 5
+    Either(&x)
+}
+```
+
+```types
+Block: Either<&Int>
+```
+
+**A `mut` argument fixes the type parameter of a parameter without `mut`**
+
+A `[]mut Int` argument fixes the `T` of a `[]T` parameter, and a `&mut Int`
+argument the `T` of a `&T` parameter, the way a `[]Int` and a `&Int` do.
+
+```metall
+{
+    fun first<T>(xs []T) T {
+        xs[0]
+    }
+    fun peek<T>(x &T) T {
+        x.*
+    }
+    let @a = Arena()
+    let xs = @a.slice(2, 7)
+    mut n = 5
+    let a = first(xs)
+    let b = peek(&mut n)
+    a + b
+}
+```
+
+```types
+Block: Int
+```
+
 **An assignment's target fixes the construction's type argument**
 
 ```metall

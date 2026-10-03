@@ -215,11 +215,11 @@ func (c *Checker) resolveCallTypeArgs( //nolint:funlen // one linear pass per in
 						continue
 					}
 				}
-				if !unifyTypeArg(c.reg, sig.Params[i], got, bindings) {
-					// A conflicting argument stops inference. The
-					// post-substitution argument check reports the mismatch.
-					break
-				}
+				// A conflicting argument pins what it can and the ones after
+				// it still pin theirs, so the post-substitution argument
+				// check reports the conflict, rather than inference reporting
+				// a param the conflict left open.
+				unifyTypeArg(c.reg, sig.Params[i], got, bindings)
 			}
 			if len(bindings) < len(params) {
 				rejected = c.inferFromShapeConstraints(bindings, params) || rejected
@@ -440,6 +440,11 @@ func (c *Checker) inferFromShapeConstraints( //nolint:funlen // one linear pass 
 // param must agree, except that two enum types of one family unify to their
 // shared open root. Concrete leaves must match exactly, coercions are the
 // argument check's business, after substitution.
+//
+// A reference, slice or pointer unifies its element before comparing `mut`,
+// so an argument that differs only in that still pins the params it names:
+// `&Box<Int>` against `&mut Box<T>` binds T, and the argument check reports
+// the missing `mut` as it would for a function that is not generic.
 func unifyTypeArg(
 	reg *types.Registry, pattern *types.Type, got *types.Type, bindings map[*types.Type]*types.Type,
 ) bool {
@@ -460,13 +465,13 @@ func unifyTypeArg(
 		return false
 	case types.RefType:
 		gk, isRef := got.Kind.(types.RefType)
-		return isRef && pk.Mut == gk.Mut && unifyTypeArg(reg, pk.Elem, gk.Elem, bindings)
+		return isRef && unifyTypeArg(reg, pk.Elem, gk.Elem, bindings) && pk.Mut == gk.Mut
 	case types.SliceType:
 		gk, isSlice := got.Kind.(types.SliceType)
-		return isSlice && pk.Mut == gk.Mut && unifyTypeArg(reg, pk.Elem, gk.Elem, bindings)
+		return isSlice && unifyTypeArg(reg, pk.Elem, gk.Elem, bindings) && pk.Mut == gk.Mut
 	case types.PtrType:
 		gk, isPtr := got.Kind.(types.PtrType)
-		return isPtr && pk.Mut == gk.Mut && unifyTypeArg(reg, pk.Elem, gk.Elem, bindings)
+		return isPtr && unifyTypeArg(reg, pk.Elem, gk.Elem, bindings) && pk.Mut == gk.Mut
 	case types.ArrayType:
 		gk, isArray := got.Kind.(types.ArrayType)
 		return isArray && unifyTypeArg(reg, pk.Len, gk.Len, bindings) && unifyTypeArg(reg, pk.Elem, gk.Elem, bindings)

@@ -1,6 +1,7 @@
 package check
 
 import (
+	"maps"
 	"math/big"
 	"slices"
 
@@ -1644,8 +1645,15 @@ func (c *Checker) resolveConstructType( //nolint:funlen,gocognit // one inferenc
 			}
 		}
 		if !fits {
+			// Each variant is one candidate for what the value is, so one that
+			// does not unify must not leave what it bound behind for the next.
 			for _, v := range k.Variants {
-				if c.reg.ContainsTypeParam(v) && unifyTypeArg(c.reg, v, got, bindings) {
+				if !c.reg.ContainsTypeParam(v) {
+					continue
+				}
+				trial := maps.Clone(bindings)
+				if unifyTypeArg(c.reg, v, got, trial) {
+					maps.Copy(bindings, trial)
 					break
 				}
 			}
