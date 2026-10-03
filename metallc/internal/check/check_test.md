@@ -92,6 +92,74 @@ fun main() void {
 ```error
 ```
 
+**Arithmetic on literals takes its type from the other operand too**
+
+`1 + 2` on its own is an `Int`. Next to `n` both literals are `U8`, and next
+to `t` both float literals are `F32`.
+
+```metall module
+fun scale(t F32, n U8) void {
+    let a = 1.0 + 0.5 - t
+    let b = 1 + 2 + n
+    DebugIntern.print_bool(1 + 2 == n)
+    DebugIntern.print_bool(1 + 2 < n)
+    DebugIntern.print_int(a.to_int_clamped() + b.to_int())
+}
+
+fun main() void {
+    scale(F32(0.5), U8(3))
+}
+```
+
+```error
+```
+
+**A negated sum of literals takes its type from the other operand**
+
+```metall
+{
+    let i = I8(-3)
+    -(1 + 2) == i
+}
+```
+
+```error
+```
+
+**A literal inside the arithmetic must fit the other operand's type**
+
+```metall
+{
+    let n = U8(3)
+    1 + 300 == n
+}
+```
+
+```error
+test.met:3:9: literal 300 out of range for U8
+        let n = U8(3)
+        1 + 300 == n
+            ^^^
+    }
+```
+
+**Arithmetic with an operand that names a type keeps that type**
+
+```metall
+{
+    let n = U8(3)
+    1 + U16(2) == n
+}
+```
+
+```error
+test.met:3:5: type mismatch: expected U16, got U8
+        let n = U8(3)
+        1 + U16(2) == n
+        ^^^^^^^^^^^^^^^
+    }
+```
+
 **Rune literal**
 
 ```metall
@@ -2351,16 +2419,21 @@ An operator has a domain, and an operand outside it is an error. The left
 operand comes first and the right one is checked against it, so a left operand
 the operator has no meaning for explains the whole expression.
 
-**`==` takes an integer, a float, or a Bool, and a Str is none of them**
+**`==` does not take a struct**
 
 ```metall
-"hello" == "world"
+{
+    struct Point { x Int y Int }
+    Point(1, 2) == Point(1, 2)
+}
 ```
 
 ```error
-test.met:1:1: type mismatch: binary operation '==' expects an integer, float, or Bool, got Str
-    "hello" == "world"
-    ^^^^^^^
+test.met:3:5: type mismatch: binary operation '==' expects an integer, float, Bool, enum, Str, or a slice or array of those, got Point
+        struct Point { x Int y Int }
+        Point(1, 2) == Point(1, 2)
+        ^^^^^^^^^^^
+    }
 ```
 
 **Equality also accepts an enum, ordering does not**
@@ -2374,6 +2447,240 @@ fun main() void {
 ```
 
 ```error
+```
+
+**== on Str**
+
+```metall
+"hello" == "world"
+```
+
+```error
+```
+
+**!= on Str**
+
+```metall
+"hello" != "world"
+```
+
+```error
+```
+
+**== on a slice**
+
+```metall
+[1, 2][..] == [1, 2][..]
+```
+
+```error
+```
+
+**== on an array**
+
+```metall
+[1, 2] == [1, 2]
+```
+
+```error
+```
+
+**A slice of Str compares, because a Str does**
+
+```metall
+["a", "b"][..] == ["a", "b"][..]
+```
+
+```error
+```
+
+**An array of slices compares, because a slice of Int does**
+
+```metall
+[[1, 2][..], [3][..]] == [[1, 2][..], [3][..]]
+```
+
+```error
+```
+
+**An array literal on the left takes its element type from the right operand**
+
+`[1, 2]` on its own is a `[2]Int`. Next to `bytes` its elements are `U8`.
+
+```metall
+{
+    let bytes = [U8(1), 2]
+    [1, 2] == bytes
+}
+```
+
+```error
+```
+
+**An array literal of array literals on the left takes its element type too**
+
+```metall
+{
+    let grid = [[U8(1), 2], [3, 4]]
+    [[1, 2], [3, 4]] == grid
+}
+```
+
+```error
+```
+
+**A filled array on the left takes its element type from the right operand**
+
+```metall
+{
+    let bytes = [U8(1), 1]
+    [2 of 1] == bytes
+}
+```
+
+```error
+```
+
+**The empty slice on the left takes its type from the right operand**
+
+```metall
+{
+    let bytes = [U8(1), 2][..]
+    [] == bytes
+}
+```
+
+```error
+```
+
+**A sliced array literal takes its element type from the other operand, whichever side it is on**
+
+```metall module
+fun same(bytes []U8) void {
+    DebugIntern.print_bool([1, 2][..] == bytes)
+    DebugIntern.print_bool(bytes == [1, 2][..])
+}
+
+fun main() void {
+    same([U8(1), 2][..])
+}
+```
+
+```error
+```
+
+**An array literal whose first element names a type keeps that type**
+
+```metall
+{
+    let bytes = [U8(1), 2]
+    [U16(1), 2] == bytes
+}
+```
+
+```error
+test.met:3:5: type mismatch: expected [2]U16, got [2]U8
+        let bytes = [U8(1), 2]
+        [U16(1), 2] == bytes
+        ^^^^^^^^^^^^^^^^^^^^
+    }
+```
+
+**A slice of structs does not compare, because a struct does not**
+
+```metall
+{
+    struct Point { x Int y Int }
+    [Point(1, 2)][..] == [Point(1, 2)][..]
+}
+```
+
+```error
+test.met:3:5: type mismatch: binary operation '==' expects an integer, float, Bool, enum, Str, or a slice or array of those, got []Point
+        struct Point { x Int y Int }
+        [Point(1, 2)][..] == [Point(1, 2)][..]
+        ^^^^^^^^^^^^^^^^^
+    }
+```
+
+**An array of references does not compare, because a reference does not**
+
+```metall
+{
+    let x = 1
+    [&x] == [&x]
+}
+```
+
+```error
+test.met:3:5: type mismatch: binary operation '==' expects an integer, float, Bool, enum, Str, or a slice or array of those, got [1]&Int
+        let x = 1
+        [&x] == [&x]
+        ^^^^
+    }
+```
+
+**A type parameter has no `==`, so a slice of it has none either**
+
+```metall
+fun same<T>(a []T, b []T) Bool { a == b }
+```
+
+```error
+test.met:1:34: type mismatch: binary operation '==' expects an integer, float, Bool, enum, Str, or a slice or array of those, got []T
+    fun same<T>(a []T, b []T) Bool { a == b }
+                                     ^
+```
+
+**A slice whose element type does not exist is reported once**
+
+`Nope` does not exist, and that is the whole story. It might have been a type
+`==` takes, so `a == a` has nothing more to say.
+
+```metall
+fun same(a []Nope) Bool { a == a }
+```
+
+```error
+test.met:1:14: unknown type: Nope
+    fun same(a []Nope) Bool { a == a }
+                 ^^^^
+```
+
+**Arrays of different lengths are different types and do not compare**
+
+```metall
+[1, 2] == [1, 2, 3]
+```
+
+```error
+test.met:1:1: type mismatch: expected [2]Int, got [3]Int
+    [1, 2] == [1, 2, 3]
+    ^^^^^^^^^^^^^^^^^^^
+```
+
+**An array does not compare with a slice**
+
+```metall
+[1, 2] == [1, 2][..]
+```
+
+```error
+test.met:1:1: type mismatch: expected [2]Int, got []Int
+    [1, 2] == [1, 2][..]
+    ^^^^^^^^^^^^^^^^^^^^
+```
+
+**Ordering does not take a Str**
+
+```metall
+"hello" < "world"
+```
+
+```error
+test.met:1:1: type mismatch: binary operation '<' expects an integer or float, got Str
+    "hello" < "world"
+    ^^^^^^^
 ```
 
 **Modulo and the bitwise operators need integers**
@@ -12693,6 +13000,73 @@ struct A { a [4]U8 }
 fun f() void {
     let x = A([4 of 1])
     _ = x
+}
+```
+
+```error
+```
+
+**A `[]U8` annotation gives a sliced array literal's elements their type**
+
+```metall
+let bytes []U8 = [1, 2, 3][..]
+```
+
+```error
+```
+
+**A `[]U8` annotation gives a sliced fill construction its element type**
+
+```metall
+let zeros []U8 = [4 of 0][..]
+```
+
+```error
+```
+
+**A `[]U8` parameter gives the sliced array literal written for it its element type**
+
+```metall module
+fun sum(bytes []U8) void {}
+
+fun main() void {
+    sum([1, 2, 3][..])
+}
+```
+
+```error
+```
+
+**A literal in a sliced array must fit the element type**
+
+```metall
+let bytes []U8 = [1, 300][..]
+```
+
+```error
+test.met:1:22: literal 300 out of range for U8
+    let bytes []U8 = [1, 300][..]
+                         ^^^
+```
+
+**An array literal is not a slice, whatever its elements are**
+
+```metall
+let bytes []U8 = [1, 2]
+```
+
+```error
+test.met:1:18: type mismatch: expected []U8, got [2]U8
+    let bytes []U8 = [1, 2]
+                     ^^^^^^
+```
+
+**A subslice may fill an optional slice**
+
+```metall
+{
+    let bytes = [U8(5), 6][..]
+    let tail ?[]U8 = bytes[1..]
 }
 ```
 

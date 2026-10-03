@@ -46,9 +46,12 @@ const (
 	ForInIterator
 )
 
-// checkArrayLit types `[a, b, c]`. An array-typed hint flows its element type
-// into every element. Without one the first element gives the type and the
-// rest must be assignable to it.
+// Type `[a, b, c]`.
+//
+// An array or slice the context expects flows its element type into every
+// element. Without one the first element gives the type and the rest must be
+// assignable to it. A slice does so because the literal may be the array a
+// subslice is taken of: `[1, 2][..]` where a `[]U8` is expected holds U8.
 func (c *Checker) checkArrayLit(e *hir.ArrayLit, hint *types.Type) (*types.Type, bool) {
 	if len(e.Elems) == 0 {
 		c.errorf(e, "array literal cannot be empty")
@@ -56,8 +59,11 @@ func (c *Checker) checkArrayLit(e *hir.ArrayLit, hint *types.Type) (*types.Type,
 	}
 	var elem *types.Type
 	if hint != nil {
-		if arr, isArray := hint.Kind.(types.ArrayType); isArray {
-			elem = arr.Elem
+		switch k := hint.Kind.(type) {
+		case types.ArrayType:
+			elem = k.Elem
+		case types.SliceType:
+			elem = k.Elem
 		}
 	}
 	rest := e.Elems
@@ -95,7 +101,7 @@ func (c *Checker) checkArrayLit(e *hir.ArrayLit, hint *types.Type) (*types.Type,
 	return c.reg.Array(elem, c.reg.Value(big.NewInt(int64(len(e.Elems))), e.Origin()), e.Origin()), true
 }
 
-// checkArrayConstruct types `[N of v]` and the unsafe `[N uninit T]`.
+// Type `[N of v]` and the unsafe `[N uninit T]`.
 func (c *Checker) checkArrayConstruct(e *hir.ArrayConstruct, hint *types.Type) (*types.Type, bool) {
 	length, lengthOK := c.resolveLength(e.Len)
 	if e.Elem != nil {
@@ -119,12 +125,16 @@ func (c *Checker) checkArrayConstruct(e *hir.ArrayConstruct, hint *types.Type) (
 		_, _ = c.check(e.Fill, nil)
 		return c.reg.Error, false
 	}
-	// An array-typed hint flows its element type into the fill value, so
-	// `[32 of 1]` against a `[32]U8` context fills with U8, not Int.
+	// An array or slice the context expects flows its element type into the
+	// fill value, so `[32 of 1]` against a `[32]U8` context fills with U8, not
+	// Int, and so does `[32 of 1][..]` against a `[]U8` one.
 	var elemHint *types.Type
 	if hint != nil {
-		if arr, isArray := hint.Kind.(types.ArrayType); isArray {
-			elemHint = arr.Elem
+		switch k := hint.Kind.(type) {
+		case types.ArrayType:
+			elemHint = k.Elem
+		case types.SliceType:
+			elemHint = k.Elem
 		}
 	}
 	val, ok := c.check(e.Fill, elemHint)
@@ -192,12 +202,24 @@ func (c *Checker) checkIndex(e *hir.Index) (*types.Type, bool) {
 	return elem, !isError(elem)
 }
 
-// checkSubSlice types `xs[lo..hi]`. The result is a slice of the subject's
-// elements, and its mutability follows the subject: for an array the place's
-// mutability (through a reference, the reference's), for a slice the slice
-// type's own Mut (and-ed with the reference's when accessed through one).
-func (c *Checker) checkSubSlice(e *hir.SubSlice) (*types.Type, bool) {
-	t, subjectOK := c.check(e.Subject, nil)
+// Type `xs[lo..hi]`, a slice of the subject's elements.
+//
+// Its mutability follows the subject: for an array the place's mutability
+// (through a reference, the reference's), for a slice the slice type's own Mut
+// (and-ed with the reference's when accessed through one).
+func (c *Checker) checkSubSlice(e *hir.SubSlice, hint *types.Type) (*types.Type, bool) {
+	// A slice the context expects says what the subject holds, so it reaches
+	// the subject, where it gives an array written out right here its element
+	// type: `[1, 2][..]` for a `[]U8` is an array of U8. Nothing else does: a
+	// non-slice hint (say the union a `?[]U8` binding expects) must not
+	// trigger coercions like union auto-wrap on the subject, which is never
+	// that union.
+	if hint != nil {
+		if _, isSlice := hint.Kind.(types.SliceType); !isSlice {
+			hint = nil
+		}
+	}
+	t, subjectOK := c.check(e.Subject, hint)
 	elemContainer := t
 	var throughRef *types.RefType
 	if ref, isRef := t.Kind.(types.RefType); isRef {

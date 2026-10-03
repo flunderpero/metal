@@ -73,6 +73,7 @@ func GenIR(p *mir.Program, opts IROpts) []byte { //nolint:funlen // linear emiss
 		typeNames: map[*types.Type]string{}, funValWrappers: map[*mir.Fun]string{}, wrappers: strings.Builder{},
 		constArrays: map[*mir.ArrayMake]string{}, arrayDefs: nil,
 		enumTables: map[*types.Type]*mir.EnumTable{},
+		eqFuns:     map[*types.Type]string{}, eqDefs: strings.Builder{},
 	}
 	g.writeLinef("target triple = %q", opts.Triple)
 	g.writeLinef("target datalayout = %q", opts.DataLayout)
@@ -186,6 +187,7 @@ func GenIR(p *mir.Program, opts IROpts) []byte { //nolint:funlen // linear emiss
 	}
 	g.sb.WriteString(funs.String())
 	g.sb.WriteString(g.wrappers.String())
+	g.sb.WriteString(g.eqDefs.String())
 	for _, exp := range p.Exports {
 		g.writeLinef("")
 		g.genExport(exp)
@@ -352,6 +354,11 @@ type IRGen struct {
 	// enumTables maps each enum family owner (a standalone closed enum or an
 	// open root) to its emitted associated-data table.
 	enumTables map[*types.Type]*mir.EnumTable
+	// The name of the equality function emitted for each compared type
+	// (internEqFun). eqDefs collects their definitions, appended after the
+	// functions.
+	eqFuns map[*types.Type]string
+	eqDefs strings.Builder
 }
 
 // buildTypeNameToken renders a struct type name as an LLVM type token, quoting
@@ -1818,12 +1825,15 @@ func (f *funGen) genEnumRowPtr(tagReg string, enumType *types.Type) string {
 	return phi
 }
 
-// genBinary emits an operation whose operand types are already equal and
-// known, with the runtime checks the node's contract prescribes (mir.Binary):
-// overflow-checked `+ - *`, zero- and INT_MIN-checked `/ %`, range-checked
-// shifts, and the scalar-range check on a Rune result. Short-circuiting
-// `and`/`or` cannot occur: MIR has no such operators, they were lowered to
-// ifs.
+// Emit a binary operation, picking the instruction from the operand type.
+//
+// The operand types are already equal and known. The runtime checks are the
+// ones the node's contract prescribes (mir.Binary): overflow-checked `+ - *`,
+// zero- and INT_MIN-checked `/ %`, range-checked shifts, and the scalar-range
+// check on a Rune result. `==` and `!=` on a Str, slice or array have no
+// instruction and call the type's equality function (internEqFun).
+// Short-circuiting `and`/`or` cannot occur: MIR has no such operators, they
+// were lowered to ifs.
 func (f *funGen) genBinary(e *mir.Binary) string {
 	lhs := f.genExpr(e.LHS)
 	rhs := f.genExpr(e.RHS)
@@ -1836,6 +1846,17 @@ func (f *funGen) genBinary(e *mir.Binary) string {
 	case mir.BinOpEq, mir.BinOpNeq, mir.BinOpLt, mir.BinOpLte, mir.BinOpGt, mir.BinOpGte:
 		// Comparisons yield i1; nothing to check, and no Rune result.
 		reg := f.allocReg()
+		if isAggregate(t) {
+			// A Str, slice or array has no instruction that compares it. Its
+			// type's equality function does, and `!=` is that result inverted.
+			f.writeLinef("%s = call i1 @%s(ptr %s, ptr %s)", reg, f.g.internEqFun(t), lhs, rhs)
+			if e.Op == mir.BinOpEq {
+				return reg
+			}
+			differs := f.allocReg()
+			f.writeLinef("%s = xor i1 %s, true", differs, reg)
+			return differs
+		}
 		f.writeLinef("%s = %s %s %s, %s", reg, buildBinaryInstr(e.Op, t), ir, lhs, rhs)
 		return reg
 	case mir.BinOpAdd, mir.BinOpSub, mir.BinOpMul:
@@ -1970,6 +1991,136 @@ func buildBinaryInstr(op mir.BinOp, t *types.Type) string { //nolint:gocyclo // 
 		return pick("ashr", "lshr", "")
 	}
 	panic(base.Errorf("unknown binary operator %q", op))
+}
+
+// Emit the function `==` and `!=` call to compare two values of a Str, slice
+// or array type, once per type, and return its name.
+//
+// The function takes a pointer to each value and yields whether they are
+// equal: the same length, and every element equal to the one at its index.
+// How a type is compared is decided here, so each emitted function contains
+// exactly one of the two comparisons:
+//
+//   - Elements that are equal exactly when their bytes are (isBytewiseEq) are
+//     compared all at once: a slice by @__slice_eq_bytes, an array by
+//     @__bytes_eq over its whole storage.
+//   - Any other element is compared one by one, stopping at the first
+//     difference: a scalar by the instruction `==` emits for it, a Str, slice
+//     or array by its own equality function.
+//
+// For example:
+//
+//	[]U8, Str, [4]Int   -- bytes
+//	[]Float, [2]Str     -- element by element
+func (g *IRGen) internEqFun(t *types.Type) string { //nolint:funlen // one function body, emitted top to bottom
+	if name, ok := g.eqFuns[t]; ok {
+		return name
+	}
+	var elem *types.Type
+	isSlice := false
+	switch k := t.Kind.(type) {
+	case types.SliceType:
+		elem, isSlice = k.Elem, true
+	case types.ArrayType:
+		elem = k.Elem
+	case types.StructType:
+		// Str is the only struct `==` takes. It is laid out as its one field,
+		// the []U8 of its bytes, so that slice's function compares it.
+		if g.typeNames[t] != "%Str" {
+			panic(base.Errorf("equality of %s reached irgen", t))
+		}
+		name := g.internEqFun(k.Fields[0].Type)
+		g.eqFuns[t] = name
+		return name
+	default:
+		panic(base.Errorf("equality of %s reached irgen", t))
+	}
+	name := fmt.Sprintf("__eq.%d", t.ID)
+	g.eqFuns[t] = name
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "\ndefine internal i1 @%s(ptr %%a, ptr %%b) {\n", name)
+	if isBytewiseEq(elem) {
+		// A slice's bytes are counted from its length at run time, in elements
+		// of this size. An array's are its whole storage.
+		callee, size := "__slice_eq_bytes", g.measureIRTypeSize(elem)
+		if !isSlice {
+			callee, size = "__bytes_eq", g.measureIRTypeSize(t)
+		}
+		fmt.Fprintf(&sb, "    %%eq = call i1 @%s(ptr %%a, ptr %%b, i64 %d)\n", callee, size)
+		sb.WriteString("    ret i1 %eq\n")
+		sb.WriteString("}\n")
+		g.eqDefs.WriteString(sb.String())
+		return name
+	}
+	// The loop reads both runs of elements through aData, bData and length,
+	// and is entered from the block named pred. An array is its own storage
+	// with a static length. A slice says where its elements are and how many,
+	// and two slices of different lengths differ without an element read.
+	var aData, bData, length, pred string
+	sb.WriteString("entry:\n")
+	if isSlice {
+		aData, bData, length, pred = "%a_data", "%b_data", "%a_len", "start"
+		sb.WriteString("    %a_len_field = getelementptr {ptr, i64}, ptr %a, i32 0, i32 1\n")
+		sb.WriteString("    %a_len = load i64, ptr %a_len_field\n")
+		sb.WriteString("    %b_len_field = getelementptr {ptr, i64}, ptr %b, i32 0, i32 1\n")
+		sb.WriteString("    %b_len = load i64, ptr %b_len_field\n")
+		sb.WriteString("    %same_len = icmp eq i64 %a_len, %b_len\n")
+		sb.WriteString("    br i1 %same_len, label %start, label %differ\n")
+		sb.WriteString("start:\n")
+		sb.WriteString("    %a_data_field = getelementptr {ptr, i64}, ptr %a, i32 0, i32 0\n")
+		sb.WriteString("    %a_data = load ptr, ptr %a_data_field\n")
+		sb.WriteString("    %b_data_field = getelementptr {ptr, i64}, ptr %b, i32 0, i32 0\n")
+		sb.WriteString("    %b_data = load ptr, ptr %b_data_field\n")
+	} else {
+		aData, bData, pred = "%a", "%b", "entry"
+		length = fmt.Sprintf("%d", base.Cast[types.ArrayType](t.Kind).Length())
+	}
+	elemIR := g.buildTypeIR(elem)
+	sb.WriteString("    br label %loop\n")
+	sb.WriteString("loop:\n")
+	fmt.Fprintf(&sb, "    %%i = phi i64 [ 0, %%%s ], [ %%next, %%step ]\n", pred)
+	fmt.Fprintf(&sb, "    %%more = icmp ult i64 %%i, %s\n", length)
+	sb.WriteString("    br i1 %more, label %body, label %same\n")
+	sb.WriteString("body:\n")
+	fmt.Fprintf(&sb, "    %%a_elem = getelementptr %s, ptr %s, i64 %%i\n", elemIR, aData)
+	fmt.Fprintf(&sb, "    %%b_elem = getelementptr %s, ptr %s, i64 %%i\n", elemIR, bData)
+	if isAggregate(elem) {
+		fmt.Fprintf(&sb, "    %%eq = call i1 @%s(ptr %%a_elem, ptr %%b_elem)\n", g.internEqFun(elem))
+	} else {
+		fmt.Fprintf(&sb, "    %%x = load %s, ptr %%a_elem\n", elemIR)
+		fmt.Fprintf(&sb, "    %%y = load %s, ptr %%b_elem\n", elemIR)
+		fmt.Fprintf(&sb, "    %%eq = %s %s %%x, %%y\n", buildBinaryInstr(mir.BinOpEq, elem), elemIR)
+	}
+	sb.WriteString("    br i1 %eq, label %step, label %differ\n")
+	sb.WriteString("step:\n")
+	sb.WriteString("    %next = add i64 %i, 1\n")
+	sb.WriteString("    br label %loop\n")
+	sb.WriteString("same:\n")
+	sb.WriteString("    ret i1 true\n")
+	sb.WriteString("differ:\n")
+	sb.WriteString("    ret i1 false\n")
+	sb.WriteString("}\n")
+	g.eqDefs.WriteString(sb.String())
+	return name
+}
+
+// Report whether two values of the type are equal exactly when their bytes
+// are, which is what lets a whole run of them be compared at once.
+//
+// An integer and an enum are, and so is an array of them. A float is not: NaN
+// differs from itself, and 0.0 equals -0.0 though their bytes differ. A Bool
+// is not either: it is stored as an i1, and LLVM leaves the other seven bits
+// of that byte unspecified. A slice and a Str hold a pointer to their
+// elements, not the elements.
+func isBytewiseEq(t *types.Type) bool {
+	switch k := t.Kind.(type) {
+	case types.IntType, types.EnumType:
+		return true
+	case types.ArrayType:
+		return isBytewiseEq(k.Elem)
+	default:
+		return false
+	}
 }
 
 func (f *funGen) genUnary(e *mir.Unary) string {

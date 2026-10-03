@@ -743,8 +743,17 @@ const (
 	UnOpBitNot UnOp = "~"
 )
 
-// Binary is an arithmetic, comparison, or bitwise operation. Operand types
-// are known and equal, so codegen picks the instruction from the type alone.
+// An arithmetic, comparison, or bitwise operation.
+//
+// Operand types are known and equal, so codegen picks the instruction from
+// the type alone.
+//
+// `==` and `!=` are the only operators that take more than a scalar. Two Str,
+// slice or array values are equal when they have the same length and every
+// element equals the one at its index, by this same rule:
+//
+//	"ab" == "ab"              -- true
+//	[1.0, 2.0] == [1.0, 2.5]  -- false
 //
 // Integer arithmetic comes in two operator families the node carries as-is:
 // the checked `+ - * / %` and the wrapping `+% -% *%`. The wrapping family

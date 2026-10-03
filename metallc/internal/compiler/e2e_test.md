@@ -6888,6 +6888,113 @@ fun main() void {
 3
 ```
 
+## Equality
+
+**Str, slices and arrays compare by what they hold**
+
+Two of them are equal when they have the same length and every element equals
+the one at its index. An element compares the way it does on its own, so a
+`NaN` in an array still differs from itself and `0.0` still equals `-0.0`.
+
+```metall
+enum Color U8 = red | green | blue
+
+fun name() Str { "Foo" }
+
+fun main() void {
+    let s = "Foo"
+    DebugIntern.print_bool(s == "Foo")
+    DebugIntern.print_bool(s == "Bar")
+    DebugIntern.print_bool(s == "Fo")
+    DebugIntern.print_bool(s != "Bar")
+    DebugIntern.print_bool(name() == s)
+    DebugIntern.print_bool("" == "")
+
+    let bytes = [U8(1), 2, 3][..]
+    DebugIntern.print_bool(bytes == [U8(1), 2, 3][..])
+    DebugIntern.print_bool(bytes == [U8(1), 2, 4][..])
+    DebugIntern.print_bool(bytes == [U8(1), 2][..])
+    let empty []U8 = []
+    DebugIntern.print_bool(empty == [])
+    DebugIntern.print_bool(bytes != empty)
+
+    let ints = [1, 2, 3]
+    DebugIntern.print_bool(ints == [1, 2, 3])
+    DebugIntern.print_bool(ints == [1, 2, 4])
+    DebugIntern.print_bool(ints != [1, 2, 4])
+
+    let nan = 0.0 / 0.0
+    DebugIntern.print_bool([1.5, 2.5] == [1.5, 2.5])
+    DebugIntern.print_bool([1.5, nan] == [1.5, nan])
+    DebugIntern.print_bool([0.0][..] == [-0.0][..])
+
+    DebugIntern.print_bool([true, false][..] == [true, false][..])
+    DebugIntern.print_bool([true, false][..] == [true, true][..])
+
+    DebugIntern.print_bool([Color.red, Color.blue] == [Color.red, Color.blue])
+    DebugIntern.print_bool([Color.red, Color.blue] == [Color.red, Color.green])
+
+    let names = ["a", "bc"][..]
+    DebugIntern.print_bool(names == ["a", "bc"][..])
+    DebugIntern.print_bool(names == ["a", "bd"][..])
+    DebugIntern.print_bool(names == ["a"][..])
+
+    let grid = [[1, 2], [3, 4]]
+    DebugIntern.print_bool(grid == [[1, 2], [3, 4]])
+    DebugIntern.print_bool(grid == [[1, 2], [3, 5]])
+
+    let rows = [bytes, empty][..]
+    DebugIntern.print_bool(rows == [bytes, empty][..])
+    DebugIntern.print_bool(rows == [empty, bytes][..])
+
+    mut buf = [U8(1), 2, 0]
+    DebugIntern.print_bool(buf[..] == bytes)
+    buf[2] = 3
+    DebugIntern.print_bool(buf[..] == bytes)
+    DebugIntern.print_bool(bytes == buf[..])
+
+    let wide = [U128(1), 2][..]
+    DebugIntern.print_bool(wide == [U128(1), 2][..])
+    DebugIntern.print_bool(wide == [U128(1), 3][..])
+}
+```
+
+```output
+true
+false
+false
+true
+true
+true
+true
+false
+false
+true
+true
+true
+false
+true
+true
+false
+true
+true
+false
+true
+false
+true
+false
+false
+true
+false
+true
+false
+false
+true
+true
+true
+false
+```
+
 ## References To Temporaries
 
 **mut ref to temp struct, method call**

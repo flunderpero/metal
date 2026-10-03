@@ -60,7 +60,7 @@ pub fun HMAC256.update(h &mut HMAC256, data []U8) void {
 --- The MAC of all bytes fed so far.
 
     Be sure to always use `Digest.eq()` to compare hashes as it is
-    time-constant which `Slice.eq()` isn't.
+    time-constant which `Slice.eq()` or `==` aren't.
 
     It is safe to continue with `update()` calls afterwards. ---
 pub fun HMAC256.digest(h HMAC256) Digest<32> {

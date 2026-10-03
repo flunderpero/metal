@@ -523,7 +523,7 @@ pub fun Str.contains<P LPattern<[]U8>>(s Str, pattern P) Bool {
 }
 
 pub fun Str.eq(s Str, other Str) Bool {
-    s.data.eq(other.data)
+    s.data == other.data
 }
 
 pub fun Str.cmp(s Str, other Str) Ordering {
@@ -1130,7 +1130,7 @@ pub fun Slice.ltrim_utf8(s []U8, runes []Rune = [' ', '\t', '\n', '\r'][..]) []U
     for data.len > 0 {
         mut matched_any = false
         for rb in rbs {
-            if data.len >= rb.len and data[0..rb.len].eq(rb.bytes[0..rb.len]) {
+            if data.len >= rb.len and data[0..rb.len] == rb.bytes[0..rb.len] {
                 matched_any = true
                 data = data[rb.len..]
             }
@@ -1157,7 +1157,7 @@ pub fun Slice.rtrim_utf8(s []U8, runes [] Rune = [' ', '\t', '\n', '\r'][..]) []
     for data.len > 0 {
         mut matched_any = false
         for rb in rbs {
-            if data.len >= rb.len and data[data.len - rb.len..].eq(rb.bytes[0..rb.len]) {
+            if data.len >= rb.len and data[data.len - rb.len..] == rb.bytes[0..rb.len] {
                 matched_any = true
                 data = data[0..data.len - rb.len]
             }

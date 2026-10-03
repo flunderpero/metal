@@ -215,6 +215,36 @@ exit:
     ret void
 }
 
+; Report whether two slices hold the same bytes: the same length, and then the
+; same content.
+;
+; %a and %b point at the two {ptr, i64} headers, which is also what a pointer
+; to a Str is, and %elem_size is the size of one element in bytes. The bytes
+; themselves are compared by @__bytes_eq, which each target provides in
+; builtins_{posix,wasm}.ll.
+;
+; This is only right for elements that are equal exactly when their bytes
+; are. A float is not: NaN differs from itself, and 0.0 equals -0.0.
+define internal i1 @__slice_eq_bytes(ptr %a, ptr %b, i64 %elem_size) {
+entry:
+    %a_len_field = getelementptr {ptr, i64}, ptr %a, i32 0, i32 1
+    %a_len = load i64, ptr %a_len_field
+    %b_len_field = getelementptr {ptr, i64}, ptr %b, i32 0, i32 1
+    %b_len = load i64, ptr %b_len_field
+    %same_len = icmp eq i64 %a_len, %b_len
+    br i1 %same_len, label %compare, label %differ
+compare:
+    %a_data_field = getelementptr {ptr, i64}, ptr %a, i32 0, i32 0
+    %a_data = load ptr, ptr %a_data_field
+    %b_data_field = getelementptr {ptr, i64}, ptr %b, i32 0, i32 0
+    %b_data = load ptr, ptr %b_data_field
+    %n = mul i64 %a_len, %elem_size
+    %eq = call i1 @__bytes_eq(ptr %a_data, ptr %b_data, i64 %n)
+    ret i1 %eq
+differ:
+    ret i1 false
+}
+
 ; >>> Signed widening conversions.
 
 define internal i16 @"I8.to_i16"(i8 %v) alwaysinline {

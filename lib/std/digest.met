@@ -30,7 +30,7 @@ pub fun Digest.eq(d &Digest, other &Digest) Bool {
 
     Note: Never use the resulting byte slice to compare digests,
     always use `Digest.eq()` because it is constant time but `Slice.eq()`
-    is not which makes comparing digests prone to certain attacks. ---
+    and `==` are not which makes comparing digests prone to certain attacks. ---
 pub fun Digest.as_bytes(d &Digest) []U8 {
     d.data[..]
 }

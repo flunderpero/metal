@@ -198,7 +198,7 @@ func (c *Checker) checkExpr(e hir.Expr, hint *types.Type) (*types.Type, bool) { 
 	case *hir.Index:
 		return c.checkIndex(e)
 	case *hir.SubSlice:
-		return c.checkSubSlice(e)
+		return c.checkSubSlice(e, hint)
 	case *hir.RangeLit:
 		return c.checkRangeLit(e)
 	case *hir.ArrayLit:
@@ -1799,23 +1799,25 @@ func (c *Checker) checkBoolOp(e *hir.Binary) (*types.Type, bool) {
 	return c.reg.Bool, true
 }
 
-// Type both operands of a binary operator, letting a bare literal take its
-// type from the other side.
+// Type both operands of a binary operator, letting an operand with no type of
+// its own take its type from the other side.
 //
 // A number literal falls back to Int or Float when nothing else fixes its
 // type, so checking left to right would give `1.0 - t` the type of `1.0` and
-// report a mismatch on an F32 `t`. Whichever side is a bare literal is
+// report a mismatch on an F32 `t`. Whichever side has no type of its own is
 // therefore typed last, hinted by the side that carries a real type:
 //
 //	let u = 1.0 - t   -- t is F32, so 1.0 is too
+//	1 + 2 == n        -- n is U8, so 1 and 2 are too
+//	[1, 2] == bytes   -- bytes is [2]U8, so 1 and 2 are U8
 func (c *Checker) checkOperands(
 	lhs hir.Expr, rhs hir.Expr, hint *types.Type,
 ) (lhsType *types.Type, rhsType *types.Type, ok bool) {
-	if isNumberLit(lhs) && !isNumberLit(rhs) {
+	if isUntyped(lhs) && !isUntyped(rhs) {
 		rhsType, ok = c.check(rhs, hint)
 		if !ok {
-			// The literal is checked all the same. It is a separate
-			// expression, and an error in the other operand has nothing to do
+			// The left operand is checked all the same. It is a separate
+			// expression, and an error in the right one has nothing to do
 			// with it.
 			_, _ = c.check(lhs, hint)
 			return nil, nil, false
@@ -1834,14 +1836,44 @@ func (c *Checker) checkOperands(
 	return lhsType, rhsType, ok
 }
 
-// Report whether the expression is a bare number literal, which takes the type
-// its context requires. A rune literal is one of them: it doubles as an
-// integer literal of its code point, so `' ' == byte` types the literal as
-// the other operand's integer type.
-func isNumberLit(e hir.Expr) bool {
-	switch e.(type) {
-	case *hir.IntLit, *hir.FloatLit, *hir.RuneLit:
+// Report whether the expression has no type of its own and takes the type its
+// context requires.
+//
+// A number literal is one. So is a rune literal: it doubles as an integer
+// literal of its code point, so `' ' == byte` types the literal as the other
+// operand's integer type. Arithmetic has the type of its operands, so it has
+// none of its own exactly when neither operand has. An array literal takes its
+// element type from its first element, so it follows that element, and a
+// slice of an array follows the array. The empty slice has no element to take
+// a type from at all.
+//
+//	1, 1.5, 'a'          -- number literals
+//	1 + 2, -(1 + 2)      -- arithmetic on them
+//	[1, 2], [[1], [2]]   -- array literals that start with one
+//	[4 of 0]             -- an array filled with one
+//	[1, 2][..]           -- a slice of one of those
+//	[]                   -- the empty slice
+func isUntyped(e hir.Expr) bool {
+	switch e := e.(type) {
+	case *hir.IntLit, *hir.FloatLit, *hir.RuneLit, *hir.EmptySlice:
 		return true
+	case *hir.Unary:
+		return e.Op != hir.UnaryOpNot && isUntyped(e.Operand)
+	case *hir.Binary:
+		switch e.Op { //nolint:exhaustive // everything else is arithmetic
+		case hir.BinaryOpAnd, hir.BinaryOpOr, hir.BinaryOpEq, hir.BinaryOpNeq,
+			hir.BinaryOpLt, hir.BinaryOpLte, hir.BinaryOpGt, hir.BinaryOpGte:
+			// A comparison is a Bool whatever its operands are.
+			return false
+		default:
+			return isUntyped(e.LHS) && isUntyped(e.RHS)
+		}
+	case *hir.ArrayLit:
+		return len(e.Elems) > 0 && isUntyped(e.Elems[0])
+	case *hir.ArrayConstruct:
+		return e.Fill != nil && isUntyped(e.Fill)
+	case *hir.SubSlice:
+		return isUntyped(e.Subject)
 	default:
 		return false
 	}
@@ -1865,14 +1897,15 @@ func (c *Checker) checkArithOp(e *hir.Binary, hint *types.Type) (*types.Type, bo
 	return lhs, true
 }
 
-// checkOperandDomain reports a binary operator applied to a type it has no
-// meaning for, naming the domain the operator does accept.
+// Report a binary operator applied to a type it has no meaning for, naming
+// the domain the operator does accept.
 //
 // The left operand names the domain: it was typed first and the right one was
 // checked against it, so a domain error on the left explains the whole
 // expression. In `x op= v` the place is that left operand.
-// Equality also accepts an enum, whose discriminants compare but do not
-// order, which is why the ordering operators list a narrower domain.
+//
+// Equality takes more than the ordering operators do (isEqComparable): a
+// Bool, an enum, a Str, a slice and an array compare but do not order.
 func (c *Checker) checkOperandDomain(op hir.BinaryOp, left hir.Expr, lhs *types.Type) {
 	if isNever(lhs) {
 		return
@@ -1881,9 +1914,8 @@ func (c *Checker) checkOperandDomain(op hir.BinaryOp, left hir.Expr, lhs *types.
 	var expected string
 	switch op {
 	case hir.BinaryOpEq, hir.BinaryOpNeq:
-		_, isEnum := lhs.Kind.(types.EnumType)
-		ok = isNumeric(lhs) || lhs == c.reg.Bool || isEnum
-		expected = "an integer, float, or Bool"
+		ok = c.isEqComparable(lhs)
+		expected = "an integer, float, Bool, enum, Str, or a slice or array of those"
 	case hir.BinaryOpLt, hir.BinaryOpLte, hir.BinaryOpGt, hir.BinaryOpGte,
 		hir.BinaryOpAdd, hir.BinaryOpSub, hir.BinaryOpMul, hir.BinaryOpDiv:
 		ok = isNumeric(lhs)
@@ -1906,6 +1938,33 @@ func (c *Checker) checkOperandDomain(op hir.BinaryOp, left hir.Expr, lhs *types.
 func isNumeric(t *types.Type) bool {
 	switch t.Kind.(type) {
 	case types.IntType, types.FloatType:
+		return true
+	default:
+		return false
+	}
+}
+
+// Report whether `==` and `!=` compare two values of the type.
+//
+// A number, a Bool and an enum compare as the value they are. A Str, a slice
+// and an array compare by content, so they are comparable exactly when what
+// they hold is:
+//
+//	[]Str, [4][]U8   -- comparable
+//	[]Point, []&Int  -- not: a struct and a reference have no `==`
+func (c *Checker) isEqComparable(t *types.Type) bool {
+	switch k := t.Kind.(type) {
+	case types.IntType, types.FloatType, types.BoolType, types.EnumType:
+		return true
+	case types.SliceType:
+		return c.isEqComparable(k.Elem)
+	case types.ArrayType:
+		return c.isEqComparable(k.Elem)
+	case types.StructType:
+		d, isStruct := c.typeDecls[c.resolveBaseType(t)].(*hir.Struct)
+		return isStruct && d.Builtin && d.Name.Name == "Str"
+	case types.ErrorType:
+		// A type that could not be read might have been a comparable one.
 		return true
 	default:
 		return false

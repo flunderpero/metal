@@ -14,14 +14,14 @@ pub fun main() void {
     let @a = Arena()
 
     let out = when {
-    case mode.eq("bulk"):
+    case mode == "bulk":
         mut data = unsafe @a.slice_uninit.<U8>(bulk_len)
         for i in 0..bulk_len {
             data[i] = (i % 256).to_u8_wrapping()
         }
         let bytes []U8 = data
         fmt.to_str(sha.sha256(bytes), @a)
-    case mode.eq("small"):
+    case mode == "small":
         mut msg = [32 of U8(0)]
         mut acc = [32 of U8(0)]
         for i in 0..small_messages {
@@ -35,7 +35,7 @@ pub fun main() void {
             }
         }
         fmt.hex_str(acc[..], @a)
-    case mode.eq("chunked"):
+    case mode == "chunked":
         mut data = unsafe @a.slice_uninit.<U8>(chunked_len)
         for i in 0..chunked_len {
             data[i] = (i % 256).to_u8_wrapping()

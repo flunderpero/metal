@@ -179,7 +179,7 @@ fun SHA256.compress(s &mut SHA256, block []U8) void {
 --- The digest of all bytes fed so far.
 
     Be sure to always use `Digest.eq()` to compare hashes as it is
-    time-constant which `Slice.eq()` isn't.
+    time-constant which `Slice.eq()` or `==` aren't.
 
     It is safe to continue with `update()` calls afterwards. ---
 pub fun SHA256.digest(s SHA256) Digest<32> {
