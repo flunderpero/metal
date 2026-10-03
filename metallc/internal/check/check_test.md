@@ -16499,6 +16499,164 @@ test.met:11:5: type Q does not satisfy shape HasZero: method zero has signature 
     }
 ```
 
+**A method that promises nothing does not satisfy a noescape shape parameter**
+
+A shape's `noescape` is the same promise a fun type's is. `keep_local` relies
+on it to hand `keep` a reference to its own local, and `Box.keep` stores `x`.
+
+```metall module
+shape Keeper {
+    fun Keeper.keep(k &mut Keeper, x noescape &Int) void
+}
+
+struct Box {
+    held &Int
+}
+
+fun Box.keep(b &mut Box, x &Int) void {
+    b.held = x
+}
+
+fun keep_local<K Keeper>(k &mut K) void {
+    let local = 5
+    k.keep(&local)
+}
+
+fun store(b &mut Box) void {
+    keep_local(b)
+}
+```
+
+```error
+test.met:19:5: type test.Box does not satisfy shape Keeper: method keep has signature fun(&mut test.Box, &Int) void, expected fun(&mut test.Box, noescape &Int) void
+    fun store(b &mut Box) void {
+        keep_local(b)
+        ^^^^^^^^^^^^^
+    }
+```
+
+**A method that promises noescape satisfies a shape parameter that asks for nothing**
+
+```metall module
+shape Keeper {
+    fun Keeper.keep(k &mut Keeper, x &Int) void
+}
+
+struct Counter {
+    n Int
+}
+
+fun Counter.keep(c &mut Counter, x noescape &Int) void {
+    c.n += x.*
+}
+
+fun keep_one<K Keeper>(k &mut K, x &Int) void {
+    k.keep(x)
+}
+
+fun count(c &mut Counter, x &Int) void {
+    keep_one(c, x)
+}
+```
+
+```error
+```
+
+**A method with a noescape result does not satisfy a shape fun whose result is plain**
+
+A `noescape` result restricts whoever calls. `first` keeps what `peek`
+returns, which the shape allows and `Cell.peek` does not.
+
+```metall module
+shape Peek {
+    fun Peek.peek(p &Peek) &Int
+}
+
+struct Cell {
+    value Int
+}
+
+fun Cell.peek(c &Cell) noescape &Int {
+    &c.value
+}
+
+fun first<P Peek>(p &P) &Int {
+    p.peek()
+}
+
+fun read(c &Cell) &Int {
+    first(c)
+}
+```
+
+```error
+test.met:18:5: type test.Cell does not satisfy shape Peek: method peek has signature fun(&test.Cell) noescape &Int, expected fun(&test.Cell) &Int
+    fun read(c &Cell) &Int {
+        first(c)
+        ^^^^^^^^
+    }
+```
+
+**A method with a plain result satisfies a shape fun whose result is noescape**
+
+```metall module
+shape Peek {
+    fun Peek.peek(p &Peek) noescape &Int
+}
+
+struct Cell {
+    value Int
+}
+
+fun Cell.peek(c &Cell) &Int {
+    &c.value
+}
+
+fun peek_value<P Peek>(p &P) Int {
+    p.peek().*
+}
+
+fun read(c &Cell) Int {
+    peek_value(c)
+}
+```
+
+```error
+```
+
+**A shape whose fun promises nothing does not cover one whose fun promises noescape**
+
+Whatever `forward` passes on has a `keep` that is only known to satisfy
+`Loose`, which makes no promise about `x`, and `keep_local` relies on
+`Strict`'s.
+
+```metall module
+shape Loose {
+    fun Loose.keep(k &mut Loose, x &Int) void
+}
+
+shape Strict {
+    fun Strict.keep(k &mut Strict, x noescape &Int) void
+}
+
+fun keep_local<S Strict>(s &mut S) void {
+    let local = 5
+    s.keep(&local)
+}
+
+fun forward<L Loose>(l &mut L) void {
+    keep_local(l)
+}
+```
+
+```error
+test.met:15:5: type mismatch: expected Strict, got Loose
+    fun forward<L Loose>(l &mut L) void {
+        keep_local(l)
+        ^^^^^^^^^^^^^
+    }
+```
+
 **A type parameter bound by one shape does not satisfy another**
 
 ```metall module

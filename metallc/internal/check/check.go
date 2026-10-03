@@ -1239,9 +1239,11 @@ func (c *Checker) completeShape(d *hir.Shape, baseType *types.Type) {
 			c.errorAt(span, "a shape's fun cannot declare type parameters")
 		}
 		params := make([]*types.Type, 0, len(f.Params))
+		noescape := make([]bool, 0, len(f.Params))
 		for _, p := range f.Params {
 			paramType, _ := c.resolveType(p.Type)
 			params = append(params, paramType)
+			noescape = append(noescape, p.Noescape)
 			if p.Default != nil {
 				c.unsupported(p, "shape fun parameter defaults")
 			}
@@ -1263,7 +1265,7 @@ func (c *Checker) completeShape(d *hir.Shape, baseType *types.Type) {
 		sig := c.reg.Fun(types.FunType{
 			Params: params, Return: ret,
 			Sync: f.Sync == hir.SyncSync, Unsafe: f.Unsafe,
-			NoescapeParams: nil, NoescapeReturn: f.NoescapeReturn,
+			NoescapeParams: noescape, NoescapeReturn: f.NoescapeReturn,
 		}, f.Origin())
 		st.Funs = append(st.Funs, types.StructField{Name: f.Name.Name, Type: sig, Pub: f.Pub})
 	}
