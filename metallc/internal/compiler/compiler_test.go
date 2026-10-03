@@ -30,6 +30,28 @@ func TestCompileAndRunHello(t *testing.T) {
 	}
 }
 
+// Error traces are recorded into std.errors. A program built with no include
+// path that holds it still compiles, and its failing main reports the error
+// without a trace.
+func TestCompileAndRunUntracedWithoutStdErrors(t *testing.T) {
+	src := "enum Oops Err = bad\n\n" +
+		"fun fail() !Int {\n    Oops.bad\n}\n\n" +
+		"fun main() !void {\n    let n = try fail()\n    DebugIntern.print_int(n)\n}\n"
+	source := base.NewSource("test.met", "test", true, []rune(src))
+	opts := NewCompileOptsWithDefaults()
+	opts.MinimalPrelude = true
+	opts.OptLevel = OptLevelNone
+	opts.LLVMPasses = DefaultLLVMPasses
+	opts.Output = filepath.Join(t.TempDir(), "untraced")
+	exitCode, output, err := CompileAndRun(t.Context(), source, opts, true)
+	if err != nil {
+		t.Fatalf("CompileAndRun failed: %s", err)
+	}
+	if exitCode != 1 || output != "failed: test.Oops.bad\n" {
+		t.Fatalf("exit code = %d, output = %q, want 1 and %q", exitCode, output, "failed: test.Oops.bad\n")
+	}
+}
+
 // Every function body a program writes is checked, and what the file is
 // called says nothing about it. Only the prelude's own bodies are checked
 // where the program reaches them, so a program in a file called prelude.met

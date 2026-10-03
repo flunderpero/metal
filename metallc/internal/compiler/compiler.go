@@ -194,9 +194,13 @@ func Compile(ctx context.Context, source *base.Source, opts CompileOpts) error {
 		fmt.Println(parser.Debug(moduleID, true, 0, true))
 		return nil
 	}
-	if runtimeDiags := loadRuntimeModules(parser.Tree, opts); len(runtimeDiags) > 0 {
+	loaded, runtimeDiags := loadRuntimeModules(parser.Tree, opts)
+	if len(runtimeDiags) > 0 {
 		return runtimeDiags
 	}
+	// A trace is recorded into std.errors, so a program built without that
+	// module in reach has nowhere to record one and is built untraced.
+	opts.ErrorTracing = opts.ErrorTracing && loaded["std::errors"]
 	// Module resolution loads every module the roots import (the arena
 	// runtime pulls in std.ffi) and resolves comptime #if per module.
 	resolution, moduleDiags := modules.ResolveModules(
@@ -531,7 +535,8 @@ func CompileAndRun(
 	return exitCode, output, nil
 }
 
-// Parse the .met modules the driver adds to every program into its tree.
+// Parse the .met modules the driver adds to every program into its tree, and
+// report which of them were found.
 //
 // lib/runtime/arena.met is the allocator every program carries (gen's arena
 // nodes call its functions). Error tracing adds lib/std/errors.met, which
@@ -540,7 +545,7 @@ func CompileAndRun(
 // arena.met aliases via extern and that a -nostdlib wasm link has no libc to
 // resolve. Each one becomes a root of the tree, so module resolution loads
 // its imports and resolves its comptime blocks like any other root.
-func loadRuntimeModules(tree *parsetree.Tree, opts CompileOpts) base.Diagnostics {
+func loadRuntimeModules(tree *parsetree.Tree, opts CompileOpts) (map[string]bool, base.Diagnostics) {
 	files := []struct{ rel, module string }{
 		{filepath.Join("runtime", "arena.met"), "runtime::arena"},
 	}
@@ -554,20 +559,24 @@ func loadRuntimeModules(tree *parsetree.Tree, opts CompileOpts) base.Diagnostics
 			filepath.Join("runtime", "wasmalloc.met"), "runtime::wasmalloc",
 		})
 	}
+	loaded := map[string]bool{}
 	for _, f := range files {
-		if diags := loadRuntimeFile(tree, opts, f.rel, f.module); len(diags) > 0 {
-			return diags
+		found, diags := loadRuntimeFile(tree, opts, f.rel, f.module)
+		if len(diags) > 0 {
+			return nil, diags
 		}
+		loaded[f.module] = found
 	}
-	return nil
+	return loaded, nil
 }
 
-// Parse one runtime module, searched through opts.IncludePaths.
+// Parse one runtime module, searched through opts.IncludePaths, and report
+// whether it was found.
 //
 // Silently skipped when absent: a program that never uses an arena still
 // links, one that does fails at link time with the missing runtime$arena
 // symbols.
-func loadRuntimeFile(tree *parsetree.Tree, opts CompileOpts, relPath, moduleName string) base.Diagnostics {
+func loadRuntimeFile(tree *parsetree.Tree, opts CompileOpts, relPath, moduleName string) (bool, base.Diagnostics) {
 	for _, includePath := range opts.IncludePaths {
 		path := filepath.Join(includePath, relPath)
 		content, err := os.ReadFile(path)
@@ -577,11 +586,11 @@ func loadRuntimeFile(tree *parsetree.Tree, opts CompileOpts, relPath, moduleName
 		source := base.NewSource(path, moduleName, false, []rune(string(content)))
 		runtimeParser := parsetree.NewParser(token.Lex(source), tree)
 		if _, ok := runtimeParser.ParseModule(); !ok || len(runtimeParser.Diagnostics) > 0 {
-			return runtimeParser.Diagnostics
+			return true, runtimeParser.Diagnostics
 		}
-		return nil
+		return true, nil
 	}
-	return nil
+	return false, nil
 }
 
 // buildMacroExpander compiles and runs one generated macro program. It is an
