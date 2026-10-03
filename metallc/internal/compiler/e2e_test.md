@@ -3511,6 +3511,58 @@ fun main() void {
 99
 ```
 
+**A for-in over an array and a subslice that leaves out its end evaluate their subject once**
+
+`pick` and `grid` print each time they run, and each runs once however many
+elements are read. Reassigning `i` inside the body does not move the loop to
+the other row.
+
+```metall
+fun pick(n Int) Int {
+    DebugIntern.print_str("pick")
+    n
+}
+
+fun grid(rows &[2][3]Int) &[3]Int {
+    DebugIntern.print_str("grid")
+    &rows[1]
+}
+
+fun main() void {
+    let rows = [[1, 2, 3], [4, 5, 6]]
+    let views = [rows[0][..], rows[1][..]]
+    let tail = views[pick(1)][1..]
+    DebugIntern.print_int(tail.len)
+    for x in rows[pick(0)] {
+        DebugIntern.print_int(x)
+    }
+    for x in grid(&rows).* {
+        DebugIntern.print_int(x)
+    }
+    mut i = 0
+    for x in rows[i] {
+        DebugIntern.print_int(x)
+        i = 1
+    }
+}
+```
+
+```output
+pick
+2
+pick
+1
+2
+3
+grid
+4
+5
+6
+1
+2
+3
+```
+
 **for-in over iterators: concrete, index, type parameter, break/continue**
 
 ```metall

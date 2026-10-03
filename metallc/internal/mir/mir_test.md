@@ -1414,6 +1414,51 @@ Fun(name="test.main",return=void,main=true)
       args[2]=BoolConst(value=true): Bool
 ```
 
+**A subslice of a slice that leaves out its end reads the slice once**
+
+`rows[pick()]` is read into `__f0` once. `base` and the `hi` that stands for
+the left-out end both read `__f0`, so `pick` is called once.
+
+```metall module
+fun pick() Int {
+    0
+}
+
+fun tail(rows [][]Int) []Int {
+    rows[pick()][1..]
+}
+```
+
+```mir
+Fun(name="test.pick",return=Int)
+  body=Block(scope=true): Int
+    exprs[0]=IntConst(value=0): Int
+
+Fun(name="test.tail",return=[]Int)
+  params[0]=Local(name="rows",type=[][]Int)
+  locals[0]=Local(name="rows",type=[][]Int)
+  locals[1]=Local(index=1,name="__f0",type=[]Int)
+  body=Block(scope=true): []Int
+    exprs[0]=Block(): []Int
+      exprs[0]=Store()
+        place=LocalPlace(): []Int
+          local=Local(index=1,name="__f0",type=[]Int)
+        value=Load(): []Int
+          place=IndexPlace(): []Int
+            base=LocalPlace(): [][]Int
+              local=Local(name="rows",type=[][]Int)
+            index=Call(fun=test.pick): Int
+      exprs[1]=SliceMake(): []Int
+        base=Load(): []Int
+          place=LocalPlace(): []Int
+            local=Local(index=1,name="__f0",type=[]Int)
+        lo=IntConst(value=1): Int
+        hi=Len(): Int
+          value=Load(): []Int
+            place=LocalPlace(): []Int
+              local=Local(index=1,name="__f0",type=[]Int)
+```
+
 **An addition at run time is not a constant element**
 
 `1 + 1` is an addition wherever it is written and stays a `Binary` node, so
@@ -1752,7 +1797,9 @@ Fun(name="test.main",return=void,main=true)
 The counter starts at -1 and increments at the top of the loop body, so
 `continue` re-enters through the increment. The element read is `unchecked`
 because the counter is bounded by the very length a check would test. The
-written index binding `i` is that counter, not a second local.
+written index binding `i` is that counter, not a second local. The array's
+address is taken into `__f1` once, before the loop, and the length and every
+element are read through it, so the iterand is evaluated once.
 
 ```metall module
 fun main() void {
@@ -1765,8 +1812,9 @@ fun main() void {
 ```mir
 Fun(name="test.main",return=void,main=true)
   locals[0]=Local(name="__f0",type=[2]Int)
-  locals[1]=Local(index=1,name="i",type=Int)
-  locals[2]=Local(index=2,name="x",type=Int)
+  locals[1]=Local(index=1,name="__f1",type=&[2]Int)
+  locals[2]=Local(index=2,name="i",type=Int)
+  locals[3]=Local(index=3,name="x",type=Int)
   body=Block(scope=true)
     exprs[0]=Block()
       exprs[0]=Store()
@@ -1776,47 +1824,57 @@ Fun(name="test.main",return=void,main=true)
           elems[0]=IntConst(value=5): Int
           elems[1]=IntConst(value=6): Int
       exprs[1]=Store()
+        place=LocalPlace(): &[2]Int
+          local=Local(index=1,name="__f1",type=&[2]Int)
+        value=AddrOf(): &[2]Int
+          place=LocalPlace(): [2]Int
+            local=Local(name="__f0",type=[2]Int)
+      exprs[2]=Store()
         place=LocalPlace(): Int
-          local=Local(index=1,name="i",type=Int)
+          local=Local(index=2,name="i",type=Int)
         value=IntConst(value=-1): Int
-      exprs[2]=Loop()
+      exprs[3]=Loop()
         body=Block()
           exprs[0]=Store()
             place=LocalPlace(): Int
-              local=Local(index=1,name="i",type=Int)
+              local=Local(index=2,name="i",type=Int)
             value=Binary(op="+"): Int
               lhs=Load(): Int
                 place=LocalPlace(): Int
-                  local=Local(index=1,name="i",type=Int)
+                  local=Local(index=2,name="i",type=Int)
               rhs=IntConst(value=1): Int
           exprs[1]=If()
             cond=Binary(op="<"): Bool
               lhs=Load(): Int
                 place=LocalPlace(): Int
-                  local=Local(index=1,name="i",type=Int)
+                  local=Local(index=2,name="i",type=Int)
               rhs=Len(): Int
                 value=Load(): [2]Int
-                  place=LocalPlace(): [2]Int
-                    local=Local(name="__f0",type=[2]Int)
+                  place=DerefPlace(): [2]Int
+                    ptr=Load(): &[2]Int
+                      place=LocalPlace(): &[2]Int
+                        local=Local(index=1,name="__f1",type=&[2]Int)
             then=Block(scope=true)
               exprs[0]=Store()
                 place=LocalPlace(): Int
-                  local=Local(index=2,name="x",type=Int)
+                  local=Local(index=3,name="x",type=Int)
                 value=Load(): Int
                   place=IndexPlace(unchecked=true): Int
-                    base=LocalPlace(): [2]Int
-                      local=Local(name="__f0",type=[2]Int)
+                    base=DerefPlace(): [2]Int
+                      ptr=Load(): &[2]Int
+                        place=LocalPlace(): &[2]Int
+                          local=Local(index=1,name="__f1",type=&[2]Int)
                     index=Load(): Int
                       place=LocalPlace(): Int
-                        local=Local(index=1,name="i",type=Int)
+                        local=Local(index=2,name="i",type=Int)
               exprs[1]=Call(fun=DebugIntern.print_int)
                 args[0]=Binary(op="+"): Int
                   lhs=Load(): Int
                     place=LocalPlace(): Int
-                      local=Local(index=2,name="x",type=Int)
+                      local=Local(index=3,name="x",type=Int)
                   rhs=Load(): Int
                     place=LocalPlace(): Int
-                      local=Local(index=1,name="i",type=Int)
+                      local=Local(index=2,name="i",type=Int)
                 args[1]=IntConst(value=1): Int
                 args[2]=BoolConst(value=true): Bool
             else=Block()

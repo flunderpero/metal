@@ -1647,10 +1647,11 @@ func (lw *mirLowerer) lowerLenAccess(e *hir.FieldAccess) Expr {
 // `..=` becomes Hi + 1, an ordinary checked-family Binary add, so an upper
 // bound at Int max panics under the overflow policy like any surface `+`.
 // The subject lowers to its place, through one reference level, and Base
-// loads it (a default slice Hi re-loads the same place, which is pure). An
-// array literal bypasses the place and stays a direct value so a
-// constant-promoted literal is sliced where it lives (its shared global)
-// instead of through a stack copy.
+// loads it. A slice whose Hi is left out is read once into a temporary that
+// Base and Hi both read, so an index or a call in the subject runs once and
+// Lo cannot change the slice Hi measures. An array literal bypasses the
+// place and stays a direct value so a constant-promoted literal is sliced
+// where it lives (its shared global) instead of through a stack copy.
 func (lw *mirLowerer) lowerSubSlice(e *hir.SubSlice) Expr {
 	subjT := lw.lookupType(e.Subject)
 	container := subjT
@@ -1658,13 +1659,11 @@ func (lw *mirLowerer) lowerSubSlice(e *hir.SubSlice) Expr {
 		container = ref.Elem
 	}
 	var stores []Expr
-	var basePlace Place
 	var base Expr
 	if _, isLit := e.Subject.(*hir.ArrayLit); isLit {
 		base = lw.lowerExpr(e.Subject)
 	} else {
-		basePlace = lw.lowerSubjectPlace(e.Subject, &stores)
-		base = &Load{newNode(container, e.Subject.Origin()), basePlace}
+		base = &Load{newNode(container, e.Subject.Origin()), lw.lowerSubjectPlace(e.Subject, &stores)}
 	}
 	intT, _ := lw.reg.Builtin("Int")
 	var lo Expr = &IntConst{newNode(intT, e.Origin()), big.NewInt(0)}
@@ -1677,7 +1676,16 @@ func (lw *mirLowerer) lowerSubSlice(e *hir.SubSlice) Expr {
 		if arr, isArray := container.Kind.(types.ArrayType); isArray {
 			hi = &IntConst{newNode(intT, e.Origin()), big.NewInt(arr.Length())}
 		} else {
-			hi = &Len{node: newNode(intT, e.Origin()), Value: &Load{newNode(container, e.Subject.Origin()), basePlace}}
+			at := e.Subject.Origin()
+			header := lw.declareTemp(container, at)
+			stores = append(stores, &Store{
+				node: newNode(lw.reg.Void, at), Place: &LocalPlace{newNode(container, at), header}, Value: base,
+			})
+			base = &Load{newNode(container, at), &LocalPlace{newNode(container, at), header}}
+			hi = &Len{
+				node:  newNode(intT, e.Origin()),
+				Value: &Load{newNode(container, at), &LocalPlace{newNode(container, at), header}},
+			}
 		}
 	default:
 		hi = lw.lowerExpr(e.Range.Hi)
@@ -1721,10 +1729,12 @@ func (lw *mirLowerer) lowerRange(e *hir.RangeLit) Expr {
 //	}
 //
 // The element access is Unchecked: the counter is bounded by the very
-// length the check would test. An array iterates its place in storage (a
-// `&mut` binding writes elements in place); a slice's header is copied into
-// a private temporary first, so reassigning the iterated variable inside
-// the body does not redirect the loop.
+// length the check would test. An array is iterated in its storage, through
+// an address taken once before the loop (a `&mut` binding writes elements in
+// place). A slice's header is copied into a private temporary first. Either
+// way the iterand is evaluated once, so an index or a call in it runs once,
+// and reassigning the iterated variable, or what selected it, inside the
+// body does not redirect the loop.
 func (lw *mirLowerer) lowerForIn(e *hir.ForIn) Expr { //nolint:funlen // one linear rewrite
 	cf, ok := lw.info.ForIns[e]
 	if !ok {
@@ -1734,19 +1744,30 @@ func (lw *mirLowerer) lowerForIn(e *hir.ForIn) Expr { //nolint:funlen // one lin
 	if cf.Form == check.ForInIterator {
 		return lw.lowerForInIter(e, cf, iterT)
 	}
-	stores := make([]Expr, 0, 2) // the iterable temp (if any) and the counter init
+	stores := make([]Expr, 0, 3) // the iterand's temporaries and the counter init
+	void := lw.reg.Void
+	origin := e.Origin()
 	var elemT *types.Type
 	var iterPlace Place
 	if cf.Form == check.ForInArray {
 		elemT = base.Cast[types.ArrayType](iterT.Kind).Elem
-		iterPlace = lw.lowerPlace(e.Iter, &stores)
+		place := lw.lowerPlace(e.Iter, &stores)
+		mut := e.Ref && e.Mut
+		ref := lw.reg.Ref(iterT, mut, origin)
+		addr := lw.declareTemp(ref, origin)
+		stores = append(stores, &Store{
+			node: newNode(void, origin), Place: &LocalPlace{newNode(ref, origin), addr},
+			Value: &AddrOf{newNode(ref, origin), place, mut},
+		})
+		iterPlace = &DerefPlace{
+			newNode(iterT, origin),
+			&Load{newNode(ref, origin), &LocalPlace{newNode(ref, origin), addr}},
+		}
 	} else {
 		elemT = base.Cast[types.SliceType](iterT.Kind).Elem
 		iterPlace = lw.materialize(e.Iter, &stores)
 	}
 	intT, _ := lw.reg.Builtin("Int")
-	void := lw.reg.Void
-	origin := e.Origin()
 	var idxLocal *Local
 	if cf.Index != nil {
 		idxLocal = lw.declareLocal(cf.Index.Name, cf.Index.Type, origin)
