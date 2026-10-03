@@ -908,7 +908,7 @@ func (p *Parser) ParsePrimaryExpr(minPrecedence int) (NodeID, bool) { //nolint:f
 		}
 		expr = when
 	case token.Try:
-		try_, ok := p.parseTry()
+		try_, ok := p.parseTry(true)
 		if !ok {
 			return ParseFailed, false
 		}
@@ -2133,15 +2133,28 @@ func (p *Parser) parseSyncMode() SyncMode {
 	return SyncNone
 }
 
-func (p *Parser) parseTry() (NodeID, bool) {
+// Parse a `try`, with its `is` and `else` when withElse is set.
+//
+// A `try` written directly after another one only unwraps: the `is` and the
+// `else` after the chain belong to the outermost `try`. Wrapped in
+// parentheses, the inner `try` takes an `else` of its own.
+func (p *Parser) parseTry(withElse bool) (NodeID, bool) {
 	t, ok := p.expect(token.Try)
 	if !ok {
 		return ParseFailed, false
 	}
 	span := t.Span
-	expr, ok := p.ParseExpr(0)
+	var expr NodeID
+	if p.lookAhead(token.Try) {
+		expr, ok = p.parseTry(false)
+	} else {
+		expr, ok = p.ParseExpr(0)
+	}
 	if !ok {
 		return ParseFailed, false
+	}
+	if !withElse {
+		return p.NewTry(expr, nil, nil, span.Combine(p.span())), true
 	}
 	var is *NodeID
 	if next, ok := p.mayPeek(); ok && next.Kind == token.Is {

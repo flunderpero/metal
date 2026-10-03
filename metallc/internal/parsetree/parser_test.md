@@ -5424,6 +5424,42 @@ Try(else.binding=e)
       expr=Ident(name="e")
 ```
 
+**The is and else after `try try` belong to the outer try**
+
+The inner `try` only unwraps. Parentheses give the else to the inner one, as
+the next case shows.
+
+```metall
+try try lock() is Int else { return false }
+```
+
+```ast
+Try()
+  expr=Try()
+    expr=Call()
+      callee=Ident(name="lock")
+  is=SimpleType(name="Int")
+  else.body=Block()
+    exprs=Return()
+      expr=Bool(value=false)
+```
+
+**A parenthesized inner try keeps its own else**
+
+```metall
+try (try lock() else { return false })
+```
+
+```ast
+Try()
+  expr=Try()
+    expr=Call()
+      callee=Ident(name="lock")
+    else.body=Block()
+      exprs=Return()
+        expr=Bool(value=false)
+```
+
 **Try inside match arm without else leaves else for match**
 
 ```metall
