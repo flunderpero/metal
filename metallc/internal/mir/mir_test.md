@@ -299,6 +299,36 @@ Fun(name="__const_init",return=void)
       value=IntConst(value=1): Int
 ```
 
+**A borrowed constant declared as a union is stored as the union**
+
+`None()` is wrapped into the `?Int` that `nothing` is declared as, so the
+global `test.nothing` is an `Option<Int>`, the type `&nothing` points at.
+
+```metall module
+let nothing ?Int = None()
+
+fun get() &?Int {
+    &nothing
+}
+```
+
+```mir
+Global(name="test.nothing",type=Option<Int>)
+Fun(name="test.get",return=&Option<Int>)
+  body=Block(scope=true): &Option<Int>
+    exprs[0]=AddrOf(): &Option<Int>
+      place=GlobalPlace(): Option<Int>
+        global=Global(name="test.nothing",type=Option<Int>)
+
+Fun(name="__const_init",return=void)
+  body=Block()
+    exprs[0]=Store()
+      place=GlobalPlace(): Option<Int>
+        global=Global(name="test.nothing",type=Option<Int>)
+      value=UnionMake(tag=1): Option<Int>
+        value=StructMake(): None
+```
+
 ## Unions
 
 **A variant value returned where a union is expected wraps explicitly**

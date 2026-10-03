@@ -653,7 +653,13 @@ func (lw *mirLowerer) lowerGlobalPlace(d *hir.GlobalLet, origin base.Origin) Pla
 		name += d.Owner.Name + "."
 	}
 	name += d.Name.Name
-	g := &Global{Name: name, Type: lw.lookupType(d.Value), Origin: d.Origin()}
+	// The value is recorded at its own type, and the storage holds whatever
+	// the value is wrapped into: `let nothing ?Int = None()` stores a `?Int`.
+	t := lw.lookupType(d.Value)
+	if wrap, wrapped := lw.info.UnionAutoWraps[d.Value]; wrapped {
+		t = wrap.Union
+	}
+	g := &Global{Name: name, Type: t, Origin: d.Origin()}
 	lw.globalOf[d] = g
 	lw.out.Globals = append(lw.out.Globals, g)
 	// The initializer belongs to no instance and to no enclosing function:
