@@ -9410,6 +9410,18 @@ test.met:1:18: associated-data field defaults are not supported; use ?T for an o
                      ^
 ```
 
+**An associated-data field cannot be `noescape`**
+
+```metall module
+enum Code(n noescape Int) U8 = ok(1) | bad(2)
+```
+
+```error
+test.met:1:11: noescape applies to function parameters, not to an enum's associated data
+    enum Code(n noescape Int) U8 = ok(1) | bad(2)
+              ^^^^^^^^^^^^^^
+```
+
 **An associated-data field of an unknown type keeps the rest of the enum**
 
 `Nope` does not exist, and that is the only thing wrong here. `Color.red` is
