@@ -72,12 +72,12 @@ func (p *metallPrinter) writeDecl(d Decl) {
 	case *Struct:
 		p.writeStruct(d)
 	case *Union:
-		p.writeLine(p.formatMods(d.Pub, false, d.Sync, d.Unsafe, d.Nocopy) + "union " + d.Name.Name +
+		p.writeLine(p.formatMods(d.Pub, d.Nocopy, d.Unsafe, d.Sync) + "union " + d.Name.Name +
 			p.formatTypeParams(d.TypeParams) + " = " + p.formatTypeList(d.Variants, " | "))
 	case *Enum:
 		p.writeEnum(d)
 	case *Shape:
-		p.writeLine(p.formatMods(d.Pub, false, SyncNone, false, false) + "shape " + d.Name.Name +
+		p.writeLine(p.formatMods(d.Pub, false, false, SyncNone) + "shape " + d.Name.Name +
 			p.formatTypeParams(d.TypeParams) + " {")
 		p.indent++
 		for _, f := range d.Funs {
@@ -109,14 +109,15 @@ func joinOwner(owner, name string) string {
 	return owner + "." + name
 }
 
-// formatMods renders the shared declaration modifier prefix in surface order.
-func (p *metallPrinter) formatMods(pub bool, extern bool, sync SyncMode, unsafe bool, nocopy bool) string {
+// Render the modifiers of a type declaration in the one order the parser
+// takes them: `pub nocopy unsafe sync struct`.
+func (p *metallPrinter) formatMods(pub bool, nocopy bool, unsafe bool, sync SyncMode) string {
 	s := ""
 	if pub {
 		s += "pub "
 	}
-	if extern {
-		s += "extern "
+	if nocopy {
+		s += "nocopy "
 	}
 	if unsafe {
 		s += "unsafe "
@@ -127,9 +128,6 @@ func (p *metallPrinter) formatMods(pub bool, extern bool, sync SyncMode, unsafe 
 	case SyncUnsync:
 		s += "unsync "
 	case SyncNone:
-	}
-	if nocopy {
-		s += "nocopy "
 	}
 	return s
 }
@@ -176,15 +174,16 @@ func (p *metallPrinter) formatFunSignature(f *Fun) string {
 		}
 		s += " "
 	}
-	if f.Unsafe {
-		s += "unsafe "
-	}
 	switch f.Sync {
 	case SyncSync:
 		s += "sync "
 	case SyncUnsync:
 		s += "unsync "
 	case SyncNone:
+	}
+	// An extern fun is unsafe without writing it, and cannot write it.
+	if f.Unsafe && !f.Extern {
+		s += "unsafe "
 	}
 	params := make([]string, 0, len(f.Params))
 	for _, param := range f.Params {
@@ -235,10 +234,9 @@ func (p *metallPrinter) formatTypeParams(tps []*TypeParam) string {
 func (p *metallPrinter) writeStruct(d *Struct) {
 	head := p.formatMods(
 		d.Pub,
-		d.Extern,
-		d.Sync,
-		d.Unsafe,
 		d.Nocopy,
+		d.Unsafe,
+		d.Sync,
 	) + "struct " + d.Name.Name + p.formatTypeParams(
 		d.TypeParams,
 	)

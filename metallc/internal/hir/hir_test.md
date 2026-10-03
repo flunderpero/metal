@@ -2,8 +2,9 @@
 
 Each case lowers surface Metall into HIR and asserts one or both dumps: `hir`
 is the structural tree, `desugared` renders the HIR back as Metall source and
-shows what the sugar became. The default parses a single statement. A `module`
-tag parses a whole module.
+shows what the sugar became. A `desugared` dump is Metall that parses again
+and prints the same once more. The default parses a single statement. A
+`module` tag parses a whole module.
 
 ## Imports
 
@@ -30,6 +31,42 @@ Module(fileName="test.met",name="test",main=true)
   decls[2]=Fun(name="main")
     return=NamedType(name="void")
     body=Block()
+```
+
+## Modifiers
+
+**Every modifier prints back in the order it is written**
+
+A declaration's modifiers have one order: `pub nocopy unsafe sync` before
+`struct` or `union`, `pub unsync unsafe` before `fun`. An `extern fun` is
+unsafe without writing it, and `unsafe` cannot be written on it.
+
+```metall module
+pub nocopy unsafe sync struct Shared {
+    count Int
+}
+
+nocopy unsync union Local = Int | Str
+
+pub unsync unsafe fun poke() void {}
+
+pub extern fun abs(n I32) I32
+
+extern("labs") fun labs_(n Int) Int
+```
+
+```desugared
+pub nocopy unsafe sync struct Shared {
+    count Int
+}
+
+nocopy unsync union Local = Int | Str
+
+pub unsync unsafe fun poke() void {}
+
+pub extern fun abs(n I32) I32
+
+extern("labs") fun labs_(n Int) Int
 ```
 
 ## Loops

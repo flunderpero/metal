@@ -40,12 +40,18 @@ func TestHIRPreludeRoundTrip(t *testing.T) {
 	}
 }
 
-// runHIRMDTest lowers the input and compares the requested dumps: `hir` is
-// the tree form, `desugared` the Metall form. A `module` tag parses a whole
-// module, the default is a single statement.
+// Lower the input and compare the requested dumps: `hir` is the tree form,
+// `desugared` the Metall form.
+//
+// A `module` tag parses a whole module, the default is a single statement.
+// A `desugared` dump must also parse again and print the same once more,
+// which is what makes it Metall rather than Metall-looking text.
 func runHIRMDTest(_ *testing.T, assert base.Assert, tc mdtest.TestCase) map[string]string {
-	source := base.NewSource("test.met", "test", true, []rune(tc.Input))
-	parser := parsetree.NewParser(token.Lex(source), parsetree.NewTree(1))
+	newParser := func(input string) *parsetree.Parser {
+		source := base.NewSource("test.met", "test", true, []rune(input))
+		return parsetree.NewParser(token.Lex(source), parsetree.NewTree(1))
+	}
+	parser := newParser(tc.Input)
 
 	results := map[string]string{}
 	if slices.Contains(tc.Tags, "module") {
@@ -57,6 +63,11 @@ func runHIRMDTest(_ *testing.T, assert base.Assert, tc mdtest.TestCase) map[stri
 		}
 		if _, want := tc.Want["desugared"]; want {
 			results["desugared"] = PrintMetall(m)
+			reparser := newParser(results["desugared"])
+			again, _ := reparser.ParseModule()
+			assert.Equal("", reparser.Diagnostics.String(), "the desugared module does not parse")
+			assert.Equal(results["desugared"], PrintMetall(Lower(reparser.Tree, again)),
+				"the desugared module prints differently once parsed again")
 		}
 		return results
 	}
@@ -68,6 +79,11 @@ func runHIRMDTest(_ *testing.T, assert base.Assert, tc mdtest.TestCase) map[stri
 	}
 	if _, want := tc.Want["desugared"]; want {
 		results["desugared"] = PrintMetallExpr(e)
+		reparser := newParser(results["desugared"])
+		again, _ := reparser.ParseStmt()
+		assert.Equal("", reparser.Diagnostics.String(), "the desugared statement does not parse")
+		assert.Equal(results["desugared"], PrintMetallExpr(LowerExpr(reparser.Tree, again)),
+			"the desugared statement prints differently once parsed again")
 	}
 	return results
 }
