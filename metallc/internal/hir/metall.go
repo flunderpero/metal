@@ -565,7 +565,15 @@ func (p *metallPrinter) formatExpr(e Expr, minPrec int) string { //nolint:funlen
 
 func (p *metallPrinter) formatClosure(e *Closure) string {
 	f := e.Fun
-	s := "fun"
+	s := ""
+	switch f.Sync {
+	case SyncSync:
+		s = "sync "
+	case SyncUnsync:
+		s = "unsync "
+	case SyncNone:
+	}
+	s += "fun"
 	if len(e.Captures) > 0 {
 		caps := make([]string, 0, len(e.Captures))
 		for _, c := range e.Captures {
@@ -585,12 +593,21 @@ func (p *metallPrinter) formatClosure(e *Closure) string {
 	for _, param := range f.Params {
 		ps := param.Name.Name
 		if _, inferred := param.Type.(*InferredType); !inferred {
+			if param.Noescape {
+				ps += " noescape"
+			}
 			ps += " " + p.formatTypeExpr(param.Type)
+		}
+		if param.Default != nil {
+			ps += " = " + p.formatExpr(param.Default, 0)
 		}
 		params = append(params, ps)
 	}
 	s += "(" + strings.Join(params, ", ") + ")"
 	if _, inferred := f.Return.(*InferredType); !inferred {
+		if f.NoescapeReturn {
+			s += " noescape"
+		}
 		s += " " + p.formatTypeExpr(f.Return)
 	}
 	nested := &metallPrinter{sb: strings.Builder{}, indent: p.indent}

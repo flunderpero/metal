@@ -293,6 +293,20 @@ let f = fun[a, &b, &mut c](x Int) Int {
 }
 ```
 
+**A fun literal keeps `unsync`, `noescape` and its parameter defaults**
+
+```metall
+let pick = unsync fun(r noescape &Int, n Int = 2) noescape &Int {
+    r
+}
+```
+
+```desugared
+let pick = unsync fun(r noescape &Int, n Int = 2) noescape &Int {
+    r
+}
+```
+
 ## Local declarations
 
 **A named fun or struct inside a body is a declaration, not a value**
