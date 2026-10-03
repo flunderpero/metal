@@ -74,6 +74,13 @@ func (c *Checker) checkClosure(e *hir.Closure, hint *types.Type) (*types.Type, b
 		// and the body are still checked and still report what is wrong in
 		// them. The rest resolve too: each names a type of its own.
 		params = append(params, paramType)
+		if p.Default != nil {
+			// A literal is only ever called through its fun type, which carries
+			// no defaults, so no call can leave this argument out. The value is
+			// an expression of its own and is read all the same.
+			c.errorf(p, "function literal parameters cannot have defaults: a fun value is called with every argument")
+			_, _ = c.check(p.Default, nil)
+		}
 		// A literal written where a `noescape` parameter is expected adopts
 		// the annotation, exactly as it adopts the expected parameter type.
 		// It is then checked against the promise like any declaration, so

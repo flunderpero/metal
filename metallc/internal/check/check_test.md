@@ -4135,6 +4135,22 @@ test.met:3:9: expected 1 arguments, got 2
     }
 ```
 
+**A default on a function literal's parameter does not compile**
+
+```metall
+{
+    let f = fun(a Int, b Int = 2) Int { a + b }
+}
+```
+
+```error
+test.met:2:24: function literal parameters cannot have defaults: a fun value is called with every argument
+    {
+        let f = fun(a Int, b Int = 2) Int { a + b }
+                           ^^^^^^^^^
+    }
+```
+
 **A fun type naming an unknown type still takes the parameters it lists**
 
 `Nope` does not exist, so nothing says what `g` returns. `g` is still written
@@ -18845,6 +18861,33 @@ test.met:3:32: unknown identifier: no_such_default
             fun Sh.f(s Sh, a Int = no_such_default) Int
                                    ^^^^^^^^^^^^^^^
         }
+```
+
+**A function literal's parameter takes no default, and the value is read anyway**
+
+A function literal is only ever called through its fun type, and a fun type
+has no defaults, so no call can leave `a` out. The value is written beside the
+parameter like any other, so the name in it that does not exist is reported
+too.
+
+```metall
+{
+    let f = fun(a Int = no_such_default) Int { a }
+}
+```
+
+```error
+test.met:2:17: function literal parameters cannot have defaults: a fun value is called with every argument
+    {
+        let f = fun(a Int = no_such_default) Int { a }
+                    ^^^^^^^^^^^^^^^^^^^^^^^
+    }
+
+test.met:2:25: unknown identifier: no_such_default
+    {
+        let f = fun(a Int = no_such_default) Int { a }
+                            ^^^^^^^^^^^^^^^
+    }
 ```
 
 **A shape's fun takes no type parameters**
