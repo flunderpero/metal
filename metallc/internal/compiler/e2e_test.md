@@ -4272,6 +4272,37 @@ fun main() void {
 other
 ```
 
+**An arm's `if` that assigns the matched variable does not change what later arms bind**
+
+The `if` on the first arm gives `x` a `Str` and is false, so the next `Int`
+arm runs and binds the 7 the match started with. The second match shows that
+the assignment happened.
+
+```metall
+union IntOrStr = Int | Str
+
+fun main() void {
+    mut x IntOrStr = 7
+    match x {
+        case Int n if {
+            x = "seven"
+            false
+        }: DebugIntern.print_int(n)
+        case Int m: DebugIntern.print_int(m)
+        case Str s: DebugIntern.print_str(s)
+    }
+    match x {
+        case Int n: DebugIntern.print_int(n)
+        case Str s: DebugIntern.print_str(s)
+    }
+}
+```
+
+```output
+7
+seven
+```
+
 **union match else with binding**
 
 ```metall

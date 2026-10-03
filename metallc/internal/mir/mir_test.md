@@ -674,7 +674,8 @@ Fun(name="test.declare",return=Result<void>)
 `case Int n if n > 10` and `case Int` both match tag 0, so the switch holds
 one case with two candidates in the order they were written. When the `if` on
 the first is false the second runs, which is what makes `classify(5)` yield 0
-rather than leaving the match with no arm taken.
+rather than leaving the match with no arm taken. A match with an `if` switches
+on `__f0`, a copy of `x`, for the reason the next case shows.
 
 ```metall module
 union IntOrStr = Int | Str
@@ -692,31 +693,114 @@ fun classify(x IntOrStr) Int {
 Fun(name="test.classify",return=Int)
   params[0]=Local(name="x",type=IntOrStr)
   locals[0]=Local(name="x",type=IntOrStr)
-  locals[1]=Local(index=1,name="n",type=Int)
+  locals[1]=Local(index=1,name="__f0",type=IntOrStr)
+  locals[2]=Local(index=2,name="n",type=Int)
   body=Block(scope=true): Int
-    exprs[0]=Switch(): Int
-      subject=Load(): IntOrStr
+    exprs[0]=Block(): Int
+      exprs[0]=Store()
+        place=LocalPlace(): IntOrStr
+          local=Local(index=1,name="__f0",type=IntOrStr)
+        value=Load(): IntOrStr
+          place=LocalPlace(): IntOrStr
+            local=Local(name="x",type=IntOrStr)
+      exprs[1]=Switch(): Int
+        subject=Load(): IntOrStr
+          place=LocalPlace(): IntOrStr
+            local=Local(index=1,name="__f0",type=IntOrStr)
+        cases[0]=SwitchCase(tags=[0])
+          candidates[0]=SwitchCandidate()
+            binding=Local(index=2,name="n",type=Int)
+            guard=Binary(op=">"): Bool
+              lhs=Load(): Int
+                place=LocalPlace(): Int
+                  local=Local(index=2,name="n",type=Int)
+              rhs=IntConst(value=10): Int
+            body=Block(scope=true): Int
+              exprs[0]=Load(): Int
+                place=LocalPlace(): Int
+                  local=Local(index=2,name="n",type=Int)
+          candidates[1]=SwitchCandidate()
+            body=Block(scope=true): Int
+              exprs[0]=IntConst(value=0): Int
+        cases[1]=SwitchCase(tags=[1])
+          candidates[0]=SwitchCandidate()
+            body=Block(scope=true): Int
+              exprs[0]=IntConst(value=-1): Int
+```
+
+**A match with an `if` switches on a copy of its subject**
+
+An `if` runs after the switch reads the tag and before a later arm binds, and
+it may assign the variable being matched. The subject is copied into `__f0`
+first, and the switch and every binding read the copy, so `m` binds the `Int`
+the match started with although the `if` assigned `y` a `Str`.
+
+```metall module
+union IntOrStr = Int | Str
+
+fun last(x IntOrStr) Int {
+    mut y = x
+    match y {
+        case Int n if {
+            y = "seven"
+            false
+        }: n
+        case Int m: m
+        case Str: 0
+    }
+}
+```
+
+```mir
+Fun(name="test.last",return=Int)
+  params[0]=Local(name="x",type=IntOrStr)
+  locals[0]=Local(name="x",type=IntOrStr)
+  locals[1]=Local(index=1,name="y",type=IntOrStr)
+  locals[2]=Local(index=2,name="__f0",type=IntOrStr)
+  locals[3]=Local(index=3,name="n",type=Int)
+  locals[4]=Local(index=4,name="m",type=Int)
+  body=Block(scope=true): Int
+    exprs[0]=Store()
+      place=LocalPlace(): IntOrStr
+        local=Local(index=1,name="y",type=IntOrStr)
+      value=Load(): IntOrStr
         place=LocalPlace(): IntOrStr
           local=Local(name="x",type=IntOrStr)
-      cases[0]=SwitchCase(tags=[0])
-        candidates[0]=SwitchCandidate()
-          binding=Local(index=1,name="n",type=Int)
-          guard=Binary(op=">"): Bool
-            lhs=Load(): Int
-              place=LocalPlace(): Int
-                local=Local(index=1,name="n",type=Int)
-            rhs=IntConst(value=10): Int
-          body=Block(scope=true): Int
-            exprs[0]=Load(): Int
-              place=LocalPlace(): Int
-                local=Local(index=1,name="n",type=Int)
-        candidates[1]=SwitchCandidate()
-          body=Block(scope=true): Int
-            exprs[0]=IntConst(value=0): Int
-      cases[1]=SwitchCase(tags=[1])
-        candidates[0]=SwitchCandidate()
-          body=Block(scope=true): Int
-            exprs[0]=IntConst(value=-1): Int
+    exprs[1]=Block(): Int
+      exprs[0]=Store()
+        place=LocalPlace(): IntOrStr
+          local=Local(index=2,name="__f0",type=IntOrStr)
+        value=Load(): IntOrStr
+          place=LocalPlace(): IntOrStr
+            local=Local(index=1,name="y",type=IntOrStr)
+      exprs[1]=Switch(): Int
+        subject=Load(): IntOrStr
+          place=LocalPlace(): IntOrStr
+            local=Local(index=2,name="__f0",type=IntOrStr)
+        cases[0]=SwitchCase(tags=[0])
+          candidates[0]=SwitchCandidate()
+            binding=Local(index=3,name="n",type=Int)
+            guard=Block(scope=true): Bool
+              exprs[0]=Store()
+                place=LocalPlace(): IntOrStr
+                  local=Local(index=1,name="y",type=IntOrStr)
+                value=UnionMake(tag=1): IntOrStr
+                  value=StrConst(value="seven"): Str
+              exprs[1]=BoolConst(): Bool
+            body=Block(scope=true): Int
+              exprs[0]=Load(): Int
+                place=LocalPlace(): Int
+                  local=Local(index=3,name="n",type=Int)
+          candidates[1]=SwitchCandidate()
+            binding=Local(index=4,name="m",type=Int)
+            body=Block(scope=true): Int
+              exprs[0]=Load(): Int
+                place=LocalPlace(): Int
+                  local=Local(index=4,name="m",type=Int)
+        cases[1]=SwitchCase(tags=[1])
+          candidates[0]=SwitchCandidate()
+            body=Block(scope=true): Int
+              exprs[0]=IntConst(value=0): Int
 ```
 
 **An or-pattern is one arm body reached from every tag it names**

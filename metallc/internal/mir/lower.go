@@ -1237,18 +1237,31 @@ func (lw *mirLowerer) lowerExprInner(e hir.Expr) Expr { //nolint:funlen // one c
 }
 
 // lowerMatch lowers a union match into a Switch. The subject lowers once (a
-// non-place subject is materialized into a temporary first) and its value is
-// the union's address. Arms regroup into cases by candidate chain (see
-// Switch in mir.go): tags whose arm lists are identical share one case, and
-// each case lowers its arms as candidates in source order, so an arm shared
-// between cases lowers once per case. Bindings become fresh locals.
+// non-place subject, and the subject of a by-value union match with a guard,
+// is materialized into a temporary first) and its value is the union's
+// address. Arms regroup into cases by candidate chain (see Switch in
+// mir.go): tags whose arm lists are identical share one case, and each case
+// lowers its arms as candidates in source order, so an arm shared between
+// cases lowers once per case. Bindings become fresh locals.
 func (lw *mirLowerer) lowerMatch(m *hir.Match) Expr { //nolint:funlen // one linear rewrite
 	cm, ok := lw.info.MatchArms[m]
 	if !ok {
 		panic(base.Errorf("no checked match recorded (checker/lowering out of sync)"))
 	}
 	var stores []Expr
-	place := lw.lowerPlace(m.Subject, &stores)
+	// A guard runs after the dispatch read the tag and before a later arm
+	// binds, and it may assign the matched variable. A union is matched
+	// through its address, so a by-value match with a guard matches a copy,
+	// and every arm binds the value the dispatch saw. An enum is a scalar the
+	// dispatch already holds, and a by-reference match binds the storage
+	// itself.
+	guarded := slices.ContainsFunc(m.Arms, func(a *hir.MatchArm) bool { return a.Guard != nil })
+	var place Place
+	if guarded && !cm.ByRef && cm.Enum == nil {
+		place = lw.materialize(m.Subject, &stores)
+	} else {
+		place = lw.lowerPlace(m.Subject, &stores)
+	}
 	subject := &Load{newNode(lw.lookupType(m.Subject), m.Subject.Origin()), place}
 	out := &Switch{node: newNode(lw.lookupType(m), m.Origin()), Subject: subject, Cases: nil, Else: nil}
 	var tagOrder []int
