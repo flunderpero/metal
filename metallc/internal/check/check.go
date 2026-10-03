@@ -1858,7 +1858,17 @@ func (c *Checker) checkAllocatorNaming(at hir.Node, name string, atName bool, t 
 // reporting an unknown name, and still counts what the type states around it.
 func (c *Checker) declareGlobalLet(d *hir.GlobalLet) {
 	want, _ := c.resolveOptType(d.Type)
-	t, _ := c.check(d.Value, want)
+	got, ok := c.check(d.Value, want)
+	// A written type is the constant's type even where the value is in error,
+	// exactly as a local let's is, so every read of the name is held to what
+	// the author declared.
+	t := got
+	if want != nil {
+		if ok && !c.isAssignable(want, got) {
+			c.reportTypeMismatch(d.Value, "type mismatch", want, got)
+		}
+		t = want
+	}
 	// A module-level arena would hide where allocations come from, so an
 	// allocator is bound in the function that uses it and nowhere else.
 	// Neither spelling is allowed here, and the @ is the one the author
@@ -1873,9 +1883,9 @@ func (c *Checker) declareGlobalLet(d *hir.GlobalLet) {
 	switch {
 	case d.Name.At:
 		c.errorf(d, "an @-identifier is only valid inside a function")
-	case holdsAllocator(t):
+	case holdsAllocator(got):
 		c.errorf(d, "an allocator cannot be a module-level constant: create it inside a function")
-	case !isNever(t) && c.resolveConstness(d.Value) == constNo:
+	case !isNever(got) && c.resolveConstness(d.Value) == constNo:
 		c.errorf(d.Value, "module-level constant must be a constant expression")
 	}
 	binding := &Binding{Name: d.Name.Name, Type: t, Decl: d, Mut: d.Mut, Module: c.module, Shape: nil}

@@ -5677,6 +5677,47 @@ fun main() void {}
 ```error
 ```
 
+**A module-level constant's value must have the type written for it**
+
+```metall module
+let s Str = 123
+fun main() void {}
+```
+
+```error
+test.met:1:13: type mismatch: expected Str, got Int
+    let s Str = 123
+                ^^^
+    fun main() void {}
+```
+
+**A module-level constant takes its type from the annotation even when the value names nothing**
+
+`missing_name` does not exist, but `n` is written as a `Str`, and a constant
+takes its type from the annotation rather than from the value. So `n` is a
+`Str` in `main`, and passing it where an `Int` belongs is reported as well.
+
+```metall module
+let n Str = missing_name
+
+fun main() void {
+    DebugIntern.print_int(n)
+}
+```
+
+```error
+test.met:1:13: unknown identifier: missing_name
+    let n Str = missing_name
+                ^^^^^^^^^^^^
+    
+
+test.met:4:27: type mismatch: expected Int, got Str
+    fun main() void {
+        DebugIntern.print_int(n)
+                              ^
+    }
+```
+
 **A namespaced constant is readable from another constant and from a body**
 
 ```metall module
