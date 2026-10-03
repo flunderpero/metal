@@ -49,7 +49,9 @@ func (e *expander) resolveTypeOfArg(moduleID parsetree.NodeID, argID parsetree.N
 		e.report(e.tree.Node(argID).Span, "comp.type_of takes exactly one type argument")
 		return Arg{}, false
 	}
-	r := &typeRenderer{expander: e, moduleID: moduleID, preamble: strings.Builder{}, counter: 0}
+	r := &typeRenderer{
+		expander: e, moduleID: moduleID, preamble: strings.Builder{}, counter: 0, describing: map[string]bool{},
+	}
 	expr, ok := r.render(access.TypeArgs[0])
 	if !ok {
 		return Arg{}, false
@@ -64,6 +66,9 @@ type typeRenderer struct {
 	moduleID parsetree.NodeID
 	preamble strings.Builder
 	counter  int
+	// The declarations being described on the way down to the current type.
+	// One that holds itself would be described forever.
+	describing map[string]bool
 }
 
 // bind names an expression in the generated main so it can be referred to.
@@ -108,6 +113,12 @@ func (r *typeRenderer) render(typeID parsetree.NodeID) (string, bool) {
 	if expr, isBuiltin := lookupBuiltinCompType(simple.Name.Name); isBuiltin {
 		return expr, true
 	}
+	if r.describing[simple.Name.Name] {
+		r.report(simple.Name.Span, "comp.type_of cannot describe %s: it holds itself", simple.Name.Name)
+		return "", false
+	}
+	r.describing[simple.Name.Name] = true
+	defer delete(r.describing, simple.Name.Name)
 	switch decl := r.findDeclared(simple.Name.Name).(type) {
 	case parsetree.Struct:
 		return r.renderStruct(decl)

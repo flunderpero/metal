@@ -463,3 +463,44 @@ test.met:4:39: comp.type_of describes named types only
     describe_macro.describe(comp.type_of.<[]Int>())
                                           ^^^^^
 ```
+
+**A type that holds itself cannot be described**
+
+A `Chain` holds a `Chain`, and describing one would describe its `next` field,
+whose type is a `Chain` to be described again, forever. A `Pair` holds two
+`Leaf`s side by side, which is no cycle, so only `Chain` is reported, where its
+field names it again.
+
+```metall
+use std.comp
+use local.describe_macro
+
+struct Leaf {
+    n Int
+}
+
+struct Pair {
+    left Leaf
+    right Leaf
+}
+
+struct Chain {
+    next Chain
+}
+
+describe_macro.describe(comp.type_of.<Pair>())
+describe_macro.describe(comp.type_of.<Chain>())
+
+fun main() void {}
+```
+
+```expander
+```
+
+```error
+test.met:14:10: comp.type_of cannot describe Chain: it holds itself
+    struct Chain {
+        next Chain
+             ^^^^^
+    }
+```
