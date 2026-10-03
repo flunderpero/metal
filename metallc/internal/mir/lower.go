@@ -928,18 +928,25 @@ func (lw *mirLowerer) lowerBlock(b *hir.Block) *Block {
 	out := &Block{node: newNode(lw.lookupType(b), b.Origin()), Exprs: nil, Scope: true}
 	lw.openBlocks = append(lw.openBlocks, out)
 	for _, e := range b.Exprs {
-		if ds, ok := e.(*hir.DeclStmt); ok {
-			if fun, isFun := ds.Decl.(*hir.Fun); isFun && lw.isEmittable(fun) && lw.funOf[fun].Body == nil {
+		switch e := e.(type) {
+		case *hir.DeclStmt:
+			if fun, isFun := e.Decl.(*hir.Fun); isFun && lw.isEmittable(fun) && lw.funOf[fun].Body == nil {
 				lw.lowerBody(lw.funOf[fun], fun)
 			}
-			continue
-		}
-		if d, isDefer := e.(*hir.Defer); isDefer {
+		case *hir.Defer:
 			top := len(lw.deferScopes) - 1
-			lw.deferScopes[top] = append(lw.deferScopes[top], deferItem{body: d.Body, arena: nil})
+			lw.deferScopes[top] = append(lw.deferScopes[top], deferItem{body: e.Body, arena: nil})
+		default:
+			out.Exprs = append(out.Exprs, lw.lowerExpr(e))
 			continue
 		}
-		out.Exprs = append(out.Exprs, lw.lowerExpr(e))
+		// A declaration or a defer lowers to nothing where it stands, but one
+		// that ends a block typed as a union still yields the void it stands
+		// for, wrapped.
+		if wrap, wrapped := lw.info.UnionAutoWraps[e]; wrapped {
+			void := &Block{node: newNode(lw.reg.Void, e.Origin()), Exprs: nil, Scope: false}
+			out.Exprs = append(out.Exprs, lw.lowerUnionMake(wrap, void, e.Origin()))
+		}
 	}
 	armed := lw.deferScopes[len(lw.deferScopes)-1]
 	if _, diverges := out.Type().Kind.(types.NeverType); len(armed) > 0 && !diverges {

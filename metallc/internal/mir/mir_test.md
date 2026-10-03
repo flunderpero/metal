@@ -593,6 +593,50 @@ Fun(name="test.main",return=void,main=true)
         args[2]=BoolConst(value=true): Bool
 ```
 
+**A `!void` body that ends in a defer or a declaration still returns success**
+
+`touch` keeps its success in `__f0` while the defer runs, then returns it.
+
+```metall module
+fun note() void {}
+
+fun touch() !void {
+    defer {
+        note()
+    }
+}
+
+fun declare() !void {
+    struct Point {
+        x Int
+    }
+}
+```
+
+```mir
+Fun(name="test.note",return=void)
+  body=Block(scope=true)
+
+Fun(name="test.touch",return=Result<void>)
+  locals[0]=Local(name="__f0",type=Result<void>)
+  body=Block(scope=true): Result<void>
+    exprs[0]=Store()
+      place=LocalPlace(): Result<void>
+        local=Local(name="__f0",type=Result<void>)
+      value=UnionMake(): Result<void>
+        value=Block()
+    exprs[1]=Block(scope=true)
+      exprs[0]=Call(fun=test.note)
+    exprs[2]=Load(): Result<void>
+      place=LocalPlace(): Result<void>
+        local=Local(name="__f0",type=Result<void>)
+
+Fun(name="test.declare",return=Result<void>)
+  body=Block(scope=true): Result<void>
+    exprs[0]=UnionMake(): Result<void>
+      value=Block()
+```
+
 ## Match
 
 **Arms on the same variant share one case, and a false `if` tries the next arm**
