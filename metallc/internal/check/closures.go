@@ -205,11 +205,12 @@ func (c *Checker) checkClosure(e *hir.Closure, hint *types.Type) (*types.Type, b
 		c.leaveScope()
 		// A body in error leaves the literal's declared type standing: the
 		// signature is what the context reads, and it was written out here.
-		// A void literal throws its tail away, and any other hands it back.
+		// A void literal is held to it like a void function: a tail value
+		// has nowhere to go.
+		if ok && !c.isAssignable(ret, got) && !isNever(got) {
+			c.reportTypeMismatch(findLastExprOrBlock(d.Body), "type mismatch", ret, got)
+		}
 		if ok && !isVoid(ret) {
-			if !c.isAssignable(ret, got) && !isNever(got) {
-				c.reportTypeMismatch(findLastExprOrBlock(d.Body), "type mismatch", ret, got)
-			}
 			c.checkNocopyReturn(findLastExprOrBlock(d.Body))
 		}
 	}

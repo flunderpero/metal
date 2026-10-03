@@ -72,9 +72,7 @@ func (c *Checker) checkExpr(e hir.Expr, hint *types.Type) (*types.Type, bool) { 
 	case *hir.If:
 		return c.checkIf(e, hint)
 	case *hir.Loop:
-		// A loop is void whatever its body does, so an error inside the body
-		// does not change the loop's type.
-		_, _ = c.check(e.Body, nil)
+		c.checkLoopBody(e, e.Body)
 		return c.reg.Void, true
 	case *hir.Break:
 		if e.Target == nil {
@@ -374,6 +372,20 @@ func (c *Checker) checkUnusedResult(e hir.Expr, got *types.Type) {
 		return
 	}
 	c.errorf(e, "expression result of type %s is unused, assign to _ to discard", got)
+}
+
+// Check the body of a loop, which yields nothing.
+//
+// A loop is void whatever its body does, so an error inside the body does not
+// change the loop's type. Nothing reads what the body's last expression
+// produces either, so a value there is held to void exactly as an else-less
+// if's branch is, and `_ =` is how a program says the throw-away is
+// deliberate.
+func (c *Checker) checkLoopBody(loop hir.Expr, body *hir.Block) {
+	t, ok := c.check(body, nil)
+	if ok && !isVoid(t) && !isNever(t) {
+		c.errorf(loop, "loop body type mismatch: expected void, got %s", t)
+	}
 }
 
 // declareLocals runs the module-level declaration phases over the

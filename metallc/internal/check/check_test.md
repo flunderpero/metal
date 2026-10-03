@@ -1385,6 +1385,79 @@ for { }
 ```error
 ```
 
+**A loop body is held to void**
+
+Nothing reads what a loop body's last expression produces, so a value there
+has nowhere to go. That holds for every form of `for`, and each of the three
+loops is reported.
+
+```metall
+{
+    mut n = 0
+    for {
+        n += 1
+        if n > 2 {
+            break
+        }
+        n
+    }
+    for n < 5 {
+        n += 1
+        n
+    }
+    for i in 0..3 {
+        i
+    }
+}
+```
+
+```error
+test.met:3:5: loop body type mismatch: expected void, got Int
+        mut n = 0
+        for {
+        ^
+            n += 1
+            if n > 2 {
+                break
+            }
+            n
+        }
+        ^
+        for n < 5 {
+
+test.met:10:5: loop body type mismatch: expected void, got Int
+        }
+        for n < 5 {
+        ^
+            n += 1
+            n
+        }
+        ^
+        for i in 0..3 {
+
+test.met:14:5: loop body type mismatch: expected void, got Int
+        }
+        for i in 0..3 {
+        ^
+            i
+        }
+        ^
+    }
+```
+
+**A loop body may discard its last value**
+
+```metall
+{
+    for i in 0..3 {
+        _ = i * 2
+    }
+}
+```
+
+```error
+```
+
 **For in range**
 
 ```metall
@@ -3483,6 +3556,27 @@ test.met:4:5: type mismatch: expected void, got Int
         get()
         ^^^^^
     }
+```
+
+**a void function literal's body may not produce a value either**
+
+```metall module
+fun get() Int { 42 }
+
+fun main() void {
+    let f = fun() void {
+        get()
+    }
+    f()
+}
+```
+
+```error
+test.met:5:9: type mismatch: expected void, got Int
+        let f = fun() void {
+            get()
+            ^^^^^
+        }
 ```
 
 **a default parameter may not be a reference**
@@ -6641,8 +6735,7 @@ fun foo() void {
 **A function literal cannot hand back a nocopy value it reads through a capture**
 
 `get` and the literal handed to `apply` both return what `&h` points at, which
-`h` goes on owning. `peek` returns nothing, so its last line is read and
-thrown away rather than handed back.
+`h` goes on owning.
 
 ```metall module
 nocopy struct Handle { id Int }
@@ -6655,7 +6748,6 @@ fun main() void {
     let h = Handle(1)
     let get = fun[&h]() Handle { h.* }
     let got = apply(fun[&h]() { h.* })
-    let peek = fun[&h]() void { h.* }
 }
 ```
 
@@ -6670,7 +6762,7 @@ test.met:10:33: cannot copy value of nocopy type test.Handle
         let get = fun[&h]() Handle { h.* }
         let got = apply(fun[&h]() { h.* })
                                     ^^^
-        let peek = fun[&h]() void { h.* }
+    }
 ```
 
 **A nocopy element may be bound by reference in a for-in**

@@ -361,9 +361,7 @@ func (c *Checker) checkForIn(e *hir.ForIn) (*types.Type, bool) { //nolint:funlen
 	if info.Index != nil {
 		c.bind(e, info.Index)
 	}
-	// A loop is void whatever its body does, so an error inside the body does
-	// not change the loop's type.
-	_, _ = c.check(e.Body, nil)
+	c.checkLoopBody(e, e.Body)
 	c.leaveScope()
 	return c.reg.Void, true
 }
@@ -384,7 +382,7 @@ func (c *Checker) checkForInBodyAlone(e *hir.ForIn) (*types.Type, bool) {
 		intT, _ := c.reg.Builtin("Int")
 		c.bind(e, &Binding{Name: e.Index.Name, Type: intT, Decl: e.Iter, Mut: false, Module: c.module, Shape: nil})
 	}
-	_, _ = c.check(e.Body, nil)
+	c.checkLoopBody(e, e.Body)
 	c.leaveScope()
 	return c.reg.Error, false
 }
