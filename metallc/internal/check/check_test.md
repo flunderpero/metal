@@ -5891,14 +5891,17 @@ test.met:1:20: unknown type: Other
 **A struct that stores itself may be written into an array**
 
 `Node` stores a `Node`, so it has no size, and that is reported where the field
-is written. The array below is still checked, and `0` is not a `Node`.
+is written. What `next` should have been is not known, so the `0` written for
+it is not held against it. The array below is still checked, and `true` is not
+an `Int`.
 
 ```metall module
 struct Node {
     next Node
+    id Int
 }
 
-let xs = [Node(0)]
+let xs = [Node(0, true)]
 
 fun main() void {}
 ```
@@ -5908,13 +5911,12 @@ test.met:2:5: recursive type Node has infinite size; break the cycle with a refe
     struct Node {
         next Node
         ^^^^^^^^^
-    }
+        id Int
 
-test.met:5:16: type mismatch: expected Node, got Int
+test.met:6:19: type mismatch: expected Int, got Bool
     
-    let xs = [Node(0)]
-                   ^
-    
+    let xs = [Node(0, true)]
+                      ^^^^
 ```
 
 **Two module-level constants of one name do not compile**
@@ -7744,6 +7746,123 @@ test.met:2:5: recursive type Node has infinite size; break the cycle with a refe
     }
 ```
 
+**Two structs that store each other are one cycle, reported once**
+
+An `A` stores a `B` and a `B` stores an `A`, so neither has a size. Making
+either field a reference fixes both, so the cycle is reported once, at the
+field that closes it.
+
+```metall module
+struct A {
+    b B
+}
+
+struct B {
+    a A
+}
+```
+
+```error
+test.met:6:5: recursive type B has infinite size; break the cycle with a reference (`&` or `?&`)
+    struct B {
+        a A
+        ^^^
+    }
+```
+
+**Every instance of a generic struct that stores itself is as broken as the struct**
+
+`Node` stores a `Node`, which is reported once. `Holder` names `Node<Int>`
+before `Node` is declared, and `Node<Int>` is still that same `Node`: passing
+one, copying one and promising `noescape` on one report nothing more.
+
+```metall module
+struct Holder {
+    n &Node<Int>
+}
+
+struct Node<T> {
+    next Node<T>
+    value T
+}
+
+fun walk(n noescape Node<Int>) void {}
+
+fun copy(n Node<Int>) Node<Int> {
+    let m = n
+    m
+}
+```
+
+```error
+test.met:6:5: recursive type Node has infinite size; break the cycle with a reference (`&` or `?&`)
+    struct Node<T> {
+        next Node<T>
+        ^^^^^^^^^^^^
+        value T
+```
+
+**A struct that stores itself through a generic declared below it has no finite size**
+
+An `A<T>` stores a `W<A<T>>`, and a `W` stores its `T`, which is that `A<T>`.
+`W` is declared below `A`, and the cycle is reported all the same, at the field
+of `A` that closes it. `Holder` names `A<Int>` above all of them, and `A<Int>`
+is that same broken `A`: promising `noescape` on one reports nothing more.
+
+```metall module
+struct Holder {
+    a &A<Int>
+}
+
+struct A<T> {
+    w W<A<T>>
+}
+
+struct W<T> {
+    t T
+}
+
+fun walk(a noescape A<Int>) void {}
+```
+
+```error
+test.met:6:5: recursive type A has infinite size; break the cycle with a reference (`&` or `?&`)
+    struct A<T> {
+        w W<A<T>>
+        ^^^^^^^^^
+    }
+```
+
+**A struct declared after one that stores itself may name it anywhere**
+
+`Chain` stores a `Chain`, which is reported once. `Holder` names `Chain` in a
+function type that promises `noescape`, and as a type argument that has to be
+sync. What `next` should have been is not known, so neither says anything
+more.
+
+```metall module
+struct Chain {
+    next Chain
+}
+
+struct SyncBox<sync T> {
+    t T
+}
+
+struct Holder {
+    f fun(noescape Chain) void
+    b SyncBox<Chain>
+}
+```
+
+```error
+test.met:2:5: recursive type Chain has infinite size; break the cycle with a reference (`&` or `?&`)
+    struct Chain {
+        next Chain
+        ^^^^^^^^^^
+    }
+```
+
 **Recursive struct through a reference has finite size**
 
 ```metall
@@ -7751,6 +7870,28 @@ test.met:2:5: recursive type Node has infinite size; break the cycle with a refe
     struct List {
         head Int
         tail ?&List
+    }
+}
+```
+
+```error
+```
+
+**Structs declared in a generic function may hold one another**
+
+`L` holds the function's `T`, `K` holds an `L`, and `M` holds a `K`. None of
+them holds itself, so each has a size whatever `T` is, and nothing is reported.
+
+```metall module
+fun f<T>(x T) void {
+    struct L {
+        t T
+    }
+    struct K {
+        l L
+    }
+    struct M {
+        k K
     }
 }
 ```
@@ -8331,8 +8472,8 @@ arguments are**
 
 `Wrap<Nope>` names a type argument that does not exist. `Wrap` is still the
 declaration the variant names, and a `Wrap` stores a `Node` by value, so a
-`Node` would have to contain a `Node`. Neither declaration has a size and both
-are reported.
+`Node` would have to contain a `Node`. Neither declaration has a size, but it
+is one cycle, and it is reported once, where `Node` lists `Wrap<Nope>`.
 
 ```metall module
 struct Wrap<T> {
@@ -8353,17 +8494,10 @@ test.met:6:25: unknown type: Nope
                             ^^^^
     
 
-test.met:2:5: recursive type Wrap has infinite size; break the cycle with a reference (`&` or `?&`)
-    struct Wrap<T> {
-        node Node
-        ^^^^^^^^^
-        extra T
-
-test.met:6:1: recursive type Node has infinite size; break the cycle with a reference (`&` or `?&`)
+test.met:6:20: recursive type Node has infinite size; break the cycle with a reference (`&` or `?&`)
     
     union Node = Int | Wrap<Nope>
-    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    
+                       ^^^^^^^^^^
 ```
 
 **A value auto-wraps only into a variant the union lists**
@@ -8554,6 +8688,67 @@ test.met:2:23: recursive type Foo has infinite size; break the cycle with a refe
         union Foo = Str | Foo
                           ^^^
     }
+```
+
+**A union that holds itself through an optional has no finite size**
+
+A `?Shape` that holds a `Shape` stores it by value, so listing `?Shape` puts a
+`Shape` inside a `Shape` as much as listing `Shape` does. What that variant
+should have been is not known, so returning a `?Shape` as a `Shape` is not held
+against it. Copying a `Shape` and returning one report nothing more.
+
+```metall module
+union Shape = Int | ?Shape
+
+fun first(s Shape) Shape {
+    let t = s
+    t
+}
+
+fun wrap(o ?Shape) Shape {
+    o
+}
+```
+
+```error
+test.met:1:21: recursive type Shape has infinite size; break the cycle with a reference (`&` or `?&`)
+    union Shape = Int | ?Shape
+                        ^^^^^^
+```
+
+**A union that holds itself through a generic declared below it has no finite size**
+
+A `Box<Shape>` stores its `T`, which is the `Shape`. `Box` is declared below
+`Shape`, and the cycle is reported all the same. What that variant should have
+been is not known, so storing a `Box<Shape>` as a `Shape` and matching it out
+again is not held against it. Copying a `Shape` and returning one report
+nothing more.
+
+```metall module
+union Shape = Int | Box<Shape>
+
+struct Box<T> {
+    inner T
+}
+
+fun first(s Shape) Shape {
+    let t = s
+    t
+}
+
+fun size(b Box<Shape>) Int {
+    let s Shape = b
+    match s {
+        case Int i: i
+        case Box<Shape> c: 0
+    }
+}
+```
+
+```error
+test.met:1:1: recursive type Shape has infinite size; break the cycle with a reference (`&` or `?&`)
+    union Shape = Int | Box<Shape>
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ```
 
 **A variant may only use the type parameters its union declares**
@@ -13492,6 +13687,39 @@ test.met:2:24: noescape is meaningless on a parameter that cannot carry a refere
         let f fun(noescape Bool) Int = fun[](b Bool) Int { 1 }
                            ^^^^
         DebugIntern.print_int(f(true))
+```
+
+**noescape is not reported on a struct whose field has no known type**
+
+`Chain` stores a `Chain`, so it has no size, and `Nope` does not exist. Each is
+reported where it is written. What either `next` should have been is not
+known, so neither is whether `noescape` on a `Chain` or a `Lost` confines
+anything, and nothing more is reported.
+
+```metall module
+struct Chain {
+    next Chain
+}
+
+struct Lost {
+    next Nope
+}
+
+fun walk(c noescape Chain, l noescape Lost) void {}
+```
+
+```error
+test.met:2:5: recursive type Chain has infinite size; break the cycle with a reference (`&` or `?&`)
+    struct Chain {
+        next Chain
+        ^^^^^^^^^^
+    }
+
+test.met:6:10: unknown type: Nope
+    struct Lost {
+        next Nope
+             ^^^^
+    }
 ```
 
 **A plain function cannot stand where a noescape parameter is expected**

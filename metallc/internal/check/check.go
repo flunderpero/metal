@@ -644,11 +644,11 @@ func (c *Checker) checkModules(mods ...*hir.Module) {
 		c.module = m.Name
 		c.completeTypes(declared[i])
 	}
-	c.reg.EndTypeDecls()
 	for i, m := range mods {
 		c.module = m.Name
 		c.checkFiniteSizes(declared[i])
 	}
+	c.reg.EndTypeDecls()
 	for i, m := range mods {
 		c.module = m.Name
 		c.completeEnums(declared[i])
@@ -1037,6 +1037,15 @@ func (c *Checker) completeTypes(declared []TypeDecl) { //nolint:funlen // four p
 					continue
 				}
 				seen[f.Name.Name] = true
+				// A field holding the struct by value has no finite size. It
+				// keeps its slot with the error type, so no later walk over the
+				// fields can follow the cycle forever.
+				if c.isValueContaining(fieldType, baseType, map[*types.Type]bool{}) {
+					c.errorf(f,
+						"recursive type %s has infinite size; break the cycle with a reference (`&` or `?&`)",
+						d.Name)
+					fieldType = c.reg.Error
+				}
 				st.Fields = append(st.Fields, types.StructField{
 					Name: f.Name.Name, Type: fieldType, Pub: f.Pub,
 				})
@@ -1069,14 +1078,15 @@ func (c *Checker) completeTypes(declared []TypeDecl) { //nolint:funlen // four p
 					c.errorf(v, "duplicate union variant: %s", variant)
 					continue
 				}
-				// A variant holding the union by value has no finite size.
-				// It is dropped rather than installed, so no later walk over
-				// the variants can follow the cycle forever.
+				// A variant holding the union by value has no finite size. It
+				// keeps its slot with the error type, the way a struct field
+				// does, so no later walk over the variants can follow the cycle
+				// forever.
 				if c.isValueContaining(variant, baseType, map[*types.Type]bool{}) {
 					c.errorf(v,
 						"recursive type %s has infinite size; break the cycle with a reference (`&` or `?&`)",
 						d.Name)
-					continue
+					variant = c.reg.Error
 				}
 				seen[variant] = true
 				ut.Variants = append(ut.Variants, variant)
@@ -1089,7 +1099,7 @@ func (c *Checker) completeTypes(declared []TypeDecl) { //nolint:funlen // four p
 	}
 }
 
-// Report a struct that stores itself by value.
+// Report a struct or union that stores itself by value, and cut the cycle.
 //
 // A value field's storage is part of the struct's own storage, so a field
 // that reaches the struct again without a reference in between demands a
@@ -1097,9 +1107,12 @@ func (c *Checker) completeTypes(declared []TypeDecl) { //nolint:funlen // four p
 // pointer is one word wide whatever it points at, which is what breaks the
 // cycle.
 //
-// This runs after the declaration batch closes, because a field type that is
-// an instance of a generic declaration (`?List` is `Option<List>`) has its
-// own members only from then on.
+// completeTypes cuts a cycle as soon as the declaration that closes it
+// completes. The ones left run through a generic declaration that completes
+// later, `struct A { w W<A> }` above `struct W<T> { t T }`, and they are cut
+// here the same way: the field or variant keeps its slot with the error type.
+// This runs before the declaration batch closes, so every instance of a
+// generic declaration completes from the members that are left.
 func (c *Checker) checkFiniteSizes(declared []TypeDecl) {
 	for _, td := range declared {
 		switch d := td.Decl.(type) {
@@ -1108,56 +1121,82 @@ func (c *Checker) checkFiniteSizes(declared []TypeDecl) {
 			if !isStructType {
 				continue
 			}
-			for _, f := range st.Fields {
+			for i, f := range st.Fields {
 				if !c.isValueContaining(f.Type, td.BaseType, map[*types.Type]bool{}) {
 					continue
 				}
 				// A duplicate field is dropped from the resolved list, so the
 				// written field is found by name, not by index.
 				at := hir.Node(d)
-				if i := slices.IndexFunc(d.Fields, func(g *hir.Field) bool { return g.Name.Name == f.Name }); i >= 0 {
-					at = d.Fields[i]
+				if j := slices.IndexFunc(d.Fields, func(g *hir.Field) bool { return g.Name.Name == f.Name }); j >= 0 {
+					at = d.Fields[j]
 				}
 				c.errorf(at,
 					"recursive type %s has infinite size; break the cycle with a reference (`&` or `?&`)",
 					d.Name)
-				break
+				st.Fields[i].Type = c.reg.Error
 			}
 		case *hir.Union:
 			ut, isUnionType := td.BaseType.Kind.(types.UnionType)
 			if !isUnionType {
 				continue
 			}
-			for _, v := range ut.Variants {
+			cut := false
+			for i, v := range ut.Variants {
 				if c.isValueContaining(v, td.BaseType, map[*types.Type]bool{}) {
-					c.errorf(d,
-						"recursive type %s has infinite size; break the cycle with a reference (`&` or `?&`)",
-						d.Name)
-					break
+					ut.Variants[i] = c.reg.Error
+					cut = true
 				}
+			}
+			if cut {
+				c.errorf(d,
+					"recursive type %s has infinite size; break the cycle with a reference (`&` or `?&`)",
+					d.Name)
 			}
 		}
 	}
 }
 
 // isValueContaining reports whether target's storage is part of t's storage.
+//
+// An instance mentioned while a batch of declarations completes has no members
+// until the batch closes, so an instance's members are read off its
+// declaration. Any other type is read as it is: a struct declared in a generic
+// function's body names the function's type params but is generic only once
+// its batch closes, and substituting into it before then fails.
 func (c *Checker) isValueContaining(t *types.Type, target *types.Type, seen map[*types.Type]bool) bool {
 	if t == nil || seen[t] {
 		return false
 	}
 	seen[t] = true
-	if c.resolveBaseType(t) == target {
+	baseType := c.resolveBaseType(t)
+	if baseType == target {
 		return true
 	}
-	switch k := t.Kind.(type) {
+	m := map[*types.Type]*types.Type{}
+	_, args, isInstance := c.reg.InstanceArgs(t)
+	if isInstance {
+		params, _ := c.reg.GenericParams(baseType)
+		for i, p := range params {
+			m[p] = args[i]
+		}
+	}
+	switch k := baseType.Kind.(type) {
 	case types.StructType:
 		for _, f := range k.Fields {
-			if c.isValueContaining(f.Type, target, seen) {
+			member := f.Type
+			if isInstance {
+				member = c.reg.Substitute(member, m)
+			}
+			if c.isValueContaining(member, target, seen) {
 				return true
 			}
 		}
 	case types.UnionType:
 		for _, v := range k.Variants {
+			if isInstance {
+				v = c.reg.Substitute(v, m)
+			}
 			if c.isValueContaining(v, target, seen) {
 				return true
 			}
@@ -1626,22 +1665,12 @@ func (c *Checker) isFunSync(
 // its declaration states it with `sync` or `unsync`. Anything
 // pointing into storage the type does not own (a reference, a slice, an
 // allocator) is never sync, and neither is a bare type parameter: what will
-// bind it is unknown unless it was declared `sync`.
-func (c *Checker) isSync(t *types.Type) bool {
-	return c.isSyncIn(t, map[*types.Type]bool{})
-}
-
-// A type whose members reach it again is reported for having no finite size,
-// but a deferred generic instance (`?U` inside `U`) completes after this can
-// run, so the walk has to terminate on one.
-func (c *Checker) isSyncIn(t *types.Type, seen map[*types.Type]bool) bool { //nolint:gocyclo // one case per type kind
-	if seen[t] {
-		return true
-	}
-	seen[t] = true
+// bind it is unknown unless it was declared `sync`. A type that could not be
+// read stands for whatever was meant, so it is not held against anything.
+func (c *Checker) isSync(t *types.Type) bool { //nolint:gocyclo // one case per type kind
 	switch k := t.Kind.(type) {
 	case types.VoidType, types.NeverType, types.BoolType, types.IntType, types.FloatType, types.EnumType,
-		types.ValueType:
+		types.ValueType, types.ErrorType:
 		return true
 	case types.StructType:
 		if decl, isStruct := c.typeDecls[c.resolveBaseType(t)].(*hir.Struct); isStruct &&
@@ -1649,7 +1678,7 @@ func (c *Checker) isSyncIn(t *types.Type, seen map[*types.Type]bool) bool { //no
 			return decl.Sync == hir.SyncSync
 		}
 		for _, f := range k.Fields {
-			if !c.isSyncIn(f.Type, seen) {
+			if !c.isSync(f.Type) {
 				return false
 			}
 		}
@@ -1659,13 +1688,13 @@ func (c *Checker) isSyncIn(t *types.Type, seen map[*types.Type]bool) bool { //no
 			return decl.Sync == hir.SyncSync
 		}
 		for _, v := range k.Variants {
-			if !c.isSyncIn(v, seen) {
+			if !c.isSync(v) {
 				return false
 			}
 		}
 		return true
 	case types.ArrayType:
-		return c.isSyncIn(k.Elem, seen)
+		return c.isSync(k.Elem)
 	case types.TypeParamType:
 		return k.Sync
 	case types.FunType:
@@ -1781,10 +1810,11 @@ func isNoescapeMeaningless(reg *types.Registry, t *types.Type) bool {
 
 // Reports whether a value of the type can hold a borrow: a reference, an
 // allocator, a raw pointer, a slice (which borrows its backing), a fun value
-// (it may capture references), or an aggregate holding one of those.
+// (it may capture references), or an aggregate holding one of those. A type
+// that could not be read stands for whatever was meant, which may be one too.
 func carriesReference(t *types.Type) bool {
 	switch k := t.Kind.(type) {
-	case types.RefType, types.AllocatorType, types.PtrType, types.SliceType, types.FunType:
+	case types.RefType, types.AllocatorType, types.PtrType, types.SliceType, types.FunType, types.ErrorType:
 		return true
 	case types.StructType:
 		return slices.ContainsFunc(k.Fields, func(f types.StructField) bool { return carriesReference(f.Type) })
@@ -1799,23 +1829,11 @@ func carriesReference(t *types.Type) bool {
 // A wrapper counts: `?Arena` still names an allocator capability, so it stays
 // @-bound.
 func holdsAllocator(t *types.Type) bool {
-	// A union that lists itself is reported for having no finite size, but
-	// this runs before that, so the walk has to terminate on one.
-	seen := map[*types.Type]bool{}
-	todo := []*types.Type{t}
-	for len(todo) > 0 {
-		cur := todo[len(todo)-1]
-		todo = todo[:len(todo)-1]
-		if seen[cur] {
-			continue
-		}
-		seen[cur] = true
-		switch kind := cur.Kind.(type) {
-		case types.AllocatorType:
-			return true
-		case types.UnionType:
-			todo = append(todo, kind.Variants...)
-		}
+	switch kind := t.Kind.(type) {
+	case types.AllocatorType:
+		return true
+	case types.UnionType:
+		return slices.ContainsFunc(kind.Variants, holdsAllocator)
 	}
 	return false
 }

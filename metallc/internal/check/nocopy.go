@@ -81,24 +81,13 @@ func (c *Checker) checkPayloadCopy(at base.Span, subject hir.Expr, t *types.Type
 // A reference, a slice, or a raw pointer to a nocopy value is copyable: it
 // duplicates the way to the value, never the value.
 func (c *Checker) isCopyable(t *types.Type) bool {
-	return c.isCopyableIn(t, map[*types.Type]bool{})
-}
-
-// isCopyableIn walks a type's value-typed contents, treating a type already on
-// the path as copyable so a recursive declaration (reported elsewhere for
-// having no finite size) terminates the walk instead of overflowing it.
-func (c *Checker) isCopyableIn(t *types.Type, visiting map[*types.Type]bool) bool {
 	switch k := t.Kind.(type) {
 	case types.StructType:
 		if c.isDeclaredNocopy(t) {
 			return false
 		}
-		if visiting[t] {
-			return true
-		}
-		visiting[t] = true
 		for _, f := range k.Fields {
-			if !c.isCopyableIn(f.Type, visiting) {
+			if !c.isCopyable(f.Type) {
 				return false
 			}
 		}
@@ -107,18 +96,14 @@ func (c *Checker) isCopyableIn(t *types.Type, visiting map[*types.Type]bool) boo
 		if c.isDeclaredNocopy(t) {
 			return false
 		}
-		if visiting[t] {
-			return true
-		}
-		visiting[t] = true
 		for _, v := range k.Variants {
-			if !c.isCopyableIn(v, visiting) {
+			if !c.isCopyable(v) {
 				return false
 			}
 		}
 		return true
 	case types.ArrayType:
-		return c.isCopyableIn(k.Elem, visiting)
+		return c.isCopyable(k.Elem)
 	default:
 		return true
 	}
