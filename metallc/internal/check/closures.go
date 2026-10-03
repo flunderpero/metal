@@ -222,6 +222,20 @@ func (c *Checker) checkClosure(e *hir.Closure, hint *types.Type) (*types.Type, b
 	}, e.Origin())
 	c.info.Closures[e] = cc
 	c.info.Funs[d] = sig
+	// A capture is not part of the fun type, so where the context wants a
+	// sync fun and a capture is all that stands in the way, a type mismatch
+	// would show two types that differ in `sync` alone. The capture is what
+	// has to change, and it is what is reported.
+	if hintSig != nil && hintSig.Sync {
+		asSync := base.Cast[types.FunType](sig.Kind)
+		asSync.Sync = true
+		capture, found := c.findUnsyncCapture(cc.Captures)
+		if found && c.isAssignable(hint, c.reg.Fun(asSync, sig.Origin)) {
+			c.errorf(capture.Inner.Decl, "capture `%s` keeps this function from being sync: "+
+				"a sync function captures only sync values, by value", capture.Inner.Name)
+			return sig, false
+		}
+	}
 	// A literal that wrote its own signature out has that type whatever the
 	// context required, so it reports it. A part of the signature that could
 	// not be read travels as the error type, exactly as a declaration's does:

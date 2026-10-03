@@ -17001,16 +17001,38 @@ fun main() void {
 ```
 
 ```error
-test.met:11:31: type mismatch: expected sync fun() Int, got fun() Int
+test.met:11:35: capture `counter` keeps this function from being sync: a sync function captures only sync values, by value
         mut counter = 1
         DebugIntern.print_int(run(fun[&counter]() Int { counter.* }))
-                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                      ^^^^^^^^
         let n = 3
 
-test.met:14:31: type mismatch: expected sync fun() Int, got fun() Int
+test.met:14:35: capture `h` keeps this function from being sync: a sync function captures only sync values, by value
         let h = Handle(&n)
         DebugIntern.print_int(run(fun[h]() Int { h.at.* }))
-                                  ^^^^^^^^^^^^^^^^^^^^^^^
+                                      ^
+    }
+```
+
+**A function literal that differs from a sync fun type in more than its captures is a type mismatch**
+
+`fun[&counter](n Int)` captures by reference, but it also takes a parameter
+`run` never passes, so the two fun types are what is reported.
+
+```metall module
+fun run(f sync fun() Int) Int { f() }
+
+fun main() void {
+    mut counter = 1
+    DebugIntern.print_int(run(fun[&counter](n Int) Int { counter.* + n }))
+}
+```
+
+```error
+test.met:5:31: type mismatch: expected sync fun() Int, got fun(Int) Int
+        mut counter = 1
+        DebugIntern.print_int(run(fun[&counter](n Int) Int { counter.* + n }))
+                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     }
 ```
 
@@ -17037,10 +17059,10 @@ fun main() void {
 ```
 
 ```error
-test.met:9:31: type mismatch: expected sync fun() Int, got fun() Int
+test.met:9:35: capture `p` keeps this function from being sync: a sync function captures only sync values, by value
         let p = Plain(1)
         DebugIntern.print_int(run(fun[p]() Int { p.n }))
-                                  ^^^^^^^^^^^^^^^^^^^^
+                                      ^
         let n = 2
 ```
 
@@ -17304,10 +17326,10 @@ test.met:3:5: type mismatch: expected sync fun(&Int) void, got fun(&Int) void
 ```
 
 ```error
-test.met:6:16: type mismatch: expected sync fun() void, got fun() void
+test.met:6:20: capture `arr` keeps this function from being sync: a sync function captures only sync values, by value
         let arr = [&v]
         takes_sync(fun[arr]() void { _ = arr })
-                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                       ^^^
     }
 ```
 
@@ -17338,10 +17360,10 @@ fun main() void {
 ```
 
 ```error
-test.met:6:16: type mismatch: expected sync fun() void, got fun() void
+test.met:6:20: capture `u` keeps this function from being sync: a sync function captures only sync values, by value
         let u = RefOrInt(&v)
         takes_sync(fun[u]() void { _ = u })
-                   ^^^^^^^^^^^^^^^^^^^^^^^
+                       ^
     }
 ```
 
@@ -17411,10 +17433,10 @@ fun main() void {
 ```
 
 ```error
-test.met:5:13: type mismatch: expected sync fun() void, got fun() void
+test.met:5:17: capture `u` keeps this function from being sync: a sync function captures only sync values, by value
         let u = NotSync(42)
         is_sync(fun[u]() void { _ = u })
-                ^^^^^^^^^^^^^^^^^^^^^^^
+                    ^
     }
 ```
 
@@ -17480,10 +17502,10 @@ fun main() void {
 ```
 
 ```error
-test.met:6:13: type mismatch: expected sync fun() void, got fun() void
+test.met:6:17: capture `o` keeps this function from being sync: a sync function captures only sync values, by value
         let o = Outer(Inner(1))
         is_sync(fun[o]() void { _ = o })
-                ^^^^^^^^^^^^^^^^^^^^^^^
+                    ^
     }
 ```
 

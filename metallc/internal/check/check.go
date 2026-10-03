@@ -1643,13 +1643,8 @@ func (c *Checker) isFunSync(
 	if mode == hir.SyncUnsync {
 		return false
 	}
-	for _, capture := range captures {
-		if _, byRef := capture.Inner.Type.Kind.(types.RefType); byRef {
-			return false
-		}
-		if !c.isSync(capture.Outer.Type) {
-			return false
-		}
+	if _, found := c.findUnsyncCapture(captures); found {
+		return false
 	}
 	for _, p := range params {
 		if !c.isSync(p) {
@@ -1657,6 +1652,21 @@ func (c *Checker) isFunSync(
 		}
 	}
 	return c.isSync(ret)
+}
+
+// Find a capture that keeps a function from being sync: one taken by
+// reference, which points back into the frame it came from, or one of a type
+// that is not sync.
+func (c *Checker) findUnsyncCapture(captures []CheckedCapture) (CheckedCapture, bool) {
+	for _, capture := range captures {
+		if _, byRef := capture.Inner.Type.Kind.(types.RefType); byRef {
+			return capture, true
+		}
+		if !c.isSync(capture.Outer.Type) {
+			return capture, true
+		}
+	}
+	return CheckedCapture{}, false
 }
 
 // isSync reports whether a value of the type is safe to share across
