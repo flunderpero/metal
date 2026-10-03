@@ -2258,6 +2258,45 @@ Module(fileName="test.met",name="test",main=true)
       type=SimpleType(name="Bool")
 ```
 
+**A struct or union in a block takes the modifiers of one in a module**
+
+```metall
+{
+    unsafe sync struct Mutex { locked Bool }
+    unsync struct Cursor { at Int }
+    nocopy unsync union Entry = Int | Str
+}
+```
+
+```ast
+Block()
+  exprs[0]=Struct(name="Mutex",unsafe=true,sync=true)
+    fields=StructField(name="locked")
+      type=SimpleType(name="Bool")
+  exprs[1]=Struct(name="Cursor",unsync=true)
+    fields=StructField(name="at")
+      type=SimpleType(name="Int")
+  exprs[2]=Union(name="Entry",nocopy=true,unsync=true)
+    variants[0]=SimpleType(name="Int")
+    variants[1]=SimpleType(name="Str")
+```
+
+**A declaration in a block cannot be `pub`**
+
+```metall
+{
+    pub struct Point { x Int }
+}
+```
+
+```error
+test.met:2:5: unexpected token: expected start of an expression, got <pub>
+    {
+        pub struct Point { x Int }
+        ^^^
+    }
+```
+
 **Sync type parameter**
 
 ```metall

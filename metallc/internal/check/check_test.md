@@ -16706,6 +16706,27 @@ test.met:1:6: a sync struct must be declared `unsafe sync struct`: asserting it 
          ^^^^^^^^^^^^^^^^^^^^^^^^^^
 ```
 
+**A sync struct declared in a block needs the unsafe keyword too**
+
+```metall module
+fun main() void {
+    sync struct Counter {
+        n Int
+    }
+}
+```
+
+```error
+test.met:2:10: a sync struct must be declared `unsafe sync struct`: asserting it is safe to share across threads is a soundness claim
+    fun main() void {
+        sync struct Counter {
+             ^
+            n Int
+        }
+        ^
+    }
+```
+
 **unsafe on a type declaration only accompanies sync**
 
 The soundness claim is the only thing `unsafe` means on a struct or union, so

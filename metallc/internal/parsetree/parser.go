@@ -840,6 +840,18 @@ func (p *Parser) ParsePrimaryExpr(minPrecedence int) (NodeID, bool) { //nolint:f
 	if !ok {
 		return ParseFailed, false
 	}
+	// A type declaration in a block takes the same modifiers as one at module
+	// level, except `pub`.
+	if t.Kind != token.Pub {
+		switch {
+		case p.lookAheadTypeDecl(token.Struct):
+			return p.ParseStruct()
+		case p.lookAheadTypeDecl(token.Union):
+			return p.ParseUnion()
+		case p.lookAheadTypeDecl(token.Enum):
+			return p.ParseEnum()
+		}
+	}
 	var expr NodeID
 	switch t.Kind { //nolint:exhaustive
 	case token.LParen:
@@ -872,45 +884,12 @@ func (p *Parser) ParsePrimaryExpr(minPrecedence int) (NodeID, bool) { //nolint:f
 			return ParseFailed, false
 		}
 		expr = fun
-	case token.Struct:
-		struct_, ok := p.ParseStruct()
-		if !ok {
-			return ParseFailed, false
-		}
-		expr = struct_
-	case token.Nocopy:
-		// nocopy can precede struct or union.
-		if p.lookAheadTypeDecl(token.Struct) {
-			struct_, ok := p.ParseStruct()
-			if !ok {
-				return ParseFailed, false
-			}
-			expr = struct_
-		} else {
-			union, ok := p.ParseUnion()
-			if !ok {
-				return ParseFailed, false
-			}
-			expr = union
-		}
 	case token.Shape:
 		shape, ok := p.ParseShape()
 		if !ok {
 			return ParseFailed, false
 		}
 		expr = shape
-	case token.Union:
-		union, ok := p.ParseUnion()
-		if !ok {
-			return ParseFailed, false
-		}
-		expr = union
-	case token.Enum:
-		enum, ok := p.ParseEnum()
-		if !ok {
-			return ParseFailed, false
-		}
-		expr = enum
 	case token.Match:
 		match, ok := p.ParseMatch()
 		if !ok {
