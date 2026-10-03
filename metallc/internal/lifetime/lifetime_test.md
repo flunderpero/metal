@@ -8333,6 +8333,38 @@ test.met:12:17: cannot reassign a union whose variant is borrowed by `x` in a by
                     x.v
 ```
 
+**reassigning the scrutinee in an arm's `if` is reported even when the arm binds nothing**
+
+When the `if` is false, the union goes on to the next arm for the same
+variant, and `case Int &mut i` reads it as an `Int`. So no `if` of a
+by-reference match may re-tag the union, whether or not its own arm binds
+anything.
+
+```metall
+{
+    union U = Int | Str
+    fun confuse() Int {
+        mut u U = 5
+        match &mut u {
+            case Int if {
+                u = "gotcha"
+                false
+            }: 0
+            case Int &mut i: i.*
+            case Str: 0
+        }
+    }
+}
+```
+
+```error
+test.met:7:17: cannot reassign a union in a guard of a by-reference match on it
+                case Int if {
+                    u = "gotcha"
+                    ^^^^^^^^^^^^
+                    false
+```
+
 **a discard assignment under a ref binding is accepted**
 
 `_` names no storage, so a discard cannot re-tag the borrowed union and is not a

@@ -506,8 +506,8 @@ type graph struct {
 	changed bool
 	// Whether this walk reports. Only the last walk over a stable graph does.
 	report bool
-	// The by-reference match bindings live at the point being walked, with
-	// the storage each aliases, which a whole-union write is checked against.
+	// The storage by-reference matches read as one variant at the point being
+	// walked, which a whole-union write is checked against.
 	open    []openBind
 	effects *FunEffects
 }
@@ -1003,10 +1003,22 @@ func (g *graph) reachSwitch(e *mir.Switch) Regions {
 		// variant while the guard and body run.
 		live := len(g.open)
 		if bindRef && binding != nil {
-			g.open = append(g.open, openBind{storage: subject, name: binding.Name})
+			g.open = append(g.open, openBind{storage: subject, message: fmt.Sprintf(
+				"cannot reassign a union whose variant is borrowed by `%s` in a by-reference match arm", binding.Name)})
 		}
 		if guard != nil {
+			// A false guard hands the storage on to the next arm for the
+			// same variant, which reads it as that variant, so an arm with
+			// no binding holds it open while its guard runs as well.
+			guarding := len(g.open)
+			if byRef && binding == nil {
+				g.open = append(g.open, openBind{
+					storage: subject,
+					message: "cannot reassign a union in a guard of a by-reference match on it",
+				})
+			}
 			g.reach(guard)
+			g.open = g.open[:guarding]
 		}
 		out.add(g.reach(body))
 		g.open = g.open[:live]
@@ -1422,10 +1434,11 @@ func (g *graph) confine(site mir.Expr) Regions {
 	return Regions{r: nil}
 }
 
-// One by-reference binding, live for as long as its arm body and guard run.
+// Storage a by-reference match reads as one variant, open for as long as the
+// reading may still happen, and what a whole-union write into it reports.
 type openBind struct {
 	storage Regions
-	name    string
+	message string
 }
 
 // Record that a store or call writes a whole union into storage, and report
@@ -1446,8 +1459,7 @@ func (g *graph) markRetag(site mir.Expr, storage Regions) {
 		if !mayRetag(storage, b.storage) {
 			continue
 		}
-		g.reportAt(site.Span(), fmt.Sprintf(
-			"cannot reassign a union whose variant is borrowed by `%s` in a by-reference match arm", b.name), nil)
+		g.reportAt(site.Span(), b.message, nil)
 		return
 	}
 }
