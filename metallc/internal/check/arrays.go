@@ -71,7 +71,7 @@ func (c *Checker) checkArrayLit(e *hir.ArrayLit, hint *types.Type) (*types.Type,
 		rest = e.Elems[1:]
 		if firstOK && !isNever(first) {
 			elem = first
-			c.checkNocopy(e.Elems[0], elem)
+			c.checkNocopy(e.Elems[0])
 		}
 	}
 	for _, el := range rest {
@@ -84,7 +84,7 @@ func (c *Checker) checkArrayLit(e *hir.ArrayLit, hint *types.Type) (*types.Type,
 		if !c.isAssignable(elem, got) {
 			c.reportTypeMismatch(el, "array literal element type mismatch", elem, got)
 		}
-		c.checkNocopy(el, got)
+		c.checkNocopy(el)
 	}
 	if !firstOK {
 		return c.reg.Error, false
@@ -157,6 +157,7 @@ func (c *Checker) checkIndex(e *hir.Index) (*types.Type, bool) {
 	switch k := elemContainer.Kind.(type) {
 	case types.ArrayType:
 		elem = k.Elem
+		subjectOK = subjectOK && c.checkNocopyTemporary(e.Subject)
 	case types.SliceType:
 		elem = k.Elem
 	default:
@@ -205,6 +206,7 @@ func (c *Checker) checkSubSlice(e *hir.SubSlice) (*types.Type, bool) {
 	switch k := elemContainer.Kind.(type) {
 	case types.ArrayType:
 		elem = k.Elem
+		subjectOK = subjectOK && c.checkNocopyTemporary(e.Subject)
 		if throughRef != nil {
 			mut = throughRef.Mut
 			break
@@ -308,6 +310,9 @@ func (c *Checker) checkForIn(e *hir.ForIn) (*types.Type, bool) { //nolint:funlen
 	var elemMut bool
 	switch k := t.Kind.(type) {
 	case types.ArrayType:
+		if !c.checkNocopyTemporary(e.Iter) {
+			return c.checkForInBodyAlone(e)
+		}
 		info.Form = ForInArray
 		elem = k.Elem
 		_, elemMut = c.isPlaceMutable(e.Iter)

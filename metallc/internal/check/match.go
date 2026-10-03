@@ -81,7 +81,7 @@ type CheckedMatchElse struct {
 // (never-typed arms drop out), and receive the context's type hint.
 func (c *Checker) checkMatch(m *hir.Match, hint *types.Type) (*types.Type, bool) { //nolint:funlen,gocognit // linear
 	subject, ok := c.check(m.Subject, nil)
-	if !ok {
+	if !ok || !c.checkNocopyTemporary(m.Subject) {
 		return c.checkMatchBodiesAlone(m)
 	}
 	matched := subject
@@ -181,6 +181,8 @@ func (c *Checker) checkMatch(m *hir.Match, hint *types.Type) (*types.Type, bool)
 				bindType, bindOK = c.resolveMatchBindingType(arm.Patterns[0], bindBase, arm.Ref, arm.Mut, refMut)
 				if !bindOK {
 					bindType, armOK = c.reg.Error, false
+				} else {
+					c.checkPayloadCopy(arm.Binding.Span, m.Subject, bindType)
 				}
 			}
 			info.Arms[i].Binding = &Binding{
@@ -239,8 +241,13 @@ func (c *Checker) checkMatch(m *hir.Match, hint *types.Type) (*types.Type, bool)
 				info.Else.BindsSubject = false
 			}
 			bindType, bindOK := c.resolveMatchBindingType(m, bindBase, m.Else.Ref, m.Else.Mut, refMut)
-			if !bindOK {
+			switch {
+			case !bindOK:
 				bindType, rejected = c.reg.Error, true
+			case !rejected:
+				// Once an arm is in error, which variants are left uncovered
+				// is unknown, and so is what the binding takes.
+				c.checkPayloadCopy(m.Else.Binding.Span, m.Subject, bindType)
 			}
 			info.Else.Binding = &Binding{
 				Name:   m.Else.Binding.Name,

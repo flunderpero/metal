@@ -2289,11 +2289,7 @@ func (c *Checker) checkFunBody(d *hir.Fun) {
 	// The body opens a scope of its own so a local may shadow a parameter.
 	got, bodyOK := c.check(d.Body, sig.Return)
 	if bodyOK {
-		tail := hir.Expr(d.Body)
-		if n := len(d.Body.Exprs); n > 0 {
-			tail = d.Body.Exprs[n-1]
-		}
-		c.checkNocopyReturn(tail, got)
+		c.checkNocopyReturn(findLastExprOrBlock(d.Body))
 	}
 	if generic {
 		c.genericFun--
@@ -2310,7 +2306,7 @@ func (c *Checker) checkFunBody(d *hir.Fun) {
 	}
 }
 
-func findLastExprOrBlock(b *hir.Block) hir.Node {
+func findLastExprOrBlock(b *hir.Block) hir.Expr {
 	if len(b.Exprs) > 0 {
 		return b.Exprs[len(b.Exprs)-1]
 	}

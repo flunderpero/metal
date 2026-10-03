@@ -5984,6 +5984,72 @@ fun main() void {
 ```error
 ```
 
+**A `try` of a new nocopy value hands on a new value**
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Pair {
+    h Handle
+    n Int
+}
+
+fun open(id Int) !Handle {
+    Handle(id)
+}
+
+fun bind(id Int) !Int {
+    let h = try open(id)
+    h.id
+}
+
+fun give(id Int) !Handle {
+    return try open(id)
+}
+
+fun give_tail(id Int) !Handle {
+    try open(id)
+}
+
+fun build(id Int) !Pair {
+    Pair(try open(id), 1)
+}
+```
+
+```error
+```
+
+**A `match` hands on a new nocopy value when every arm does**
+
+`pick` builds a new `Handle` in each arm. In `unwrap` the arm hands back its
+binding `h`, which leaves the function like any returned local.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun open(id Int) !Handle {
+    Handle(id)
+}
+
+fun pick(k ?Int) Handle {
+    let h = match k {
+        case Int i: Handle(i)
+        case None: Handle(0)
+    }
+    h
+}
+
+fun unwrap(id Int) Handle {
+    match open(id) {
+        case Handle h: h
+        case Err: Handle(0)
+    }
+}
+```
+
+```error
+```
+
 **Binding a nocopy name to a second name is a copy**
 
 `h` is a place, owned by the binding it was read out of, so `let h2 = h` would
@@ -6224,6 +6290,61 @@ test.met:5:29: cannot copy value of nocopy type test.Handle
                                 ^^^
 ```
 
+**A copyable value wrapped into a nocopy union copies nothing**
+
+`!Handle` and `Slot` are nocopy because they can hold a `Handle`. What
+`open`, `open_tail` and `count` hand over is an `OpenErr` or an `Int`, which
+only becomes the union where it is returned or bound, so none of it is a copy.
+`peek` does copy: the `Handle` it reads through `r` is reported as a `Handle`,
+at the branch that reads it.
+
+```metall module
+nocopy struct Handle { id Int }
+
+enum OpenErr Err = denied
+
+union Slot = Handle | Int
+
+fun open(id Int) !Handle {
+    if id < 0 {
+        return OpenErr.denied
+    }
+    Handle(id)
+}
+
+fun open_tail(id Int) !Handle {
+    if id < 0 {
+        OpenErr.denied
+    } else {
+        Handle(id)
+    }
+}
+
+fun count(n Int) Slot {
+    let doubled Slot = n * 2
+    if n > 9 {
+        return n + 1
+    }
+    doubled
+}
+
+fun peek(r &Handle, ok Bool) ?Handle {
+    if ok {
+        r.*
+    } else {
+        None()
+    }
+}
+```
+
+```error
+test.met:32:9: cannot copy value of nocopy type test.Handle
+        if ok {
+            r.*
+            ^^^
+        } else {
+```
+
 **An array fill would copy its value into every element**
 
 ```metall module
@@ -6239,6 +6360,33 @@ test.met:4:13: cannot fill an array with nocopy type test.Handle; use unsafe [N 
     fun main() void {
         let a = [3 of Handle(1)]
                 ^^^^^^^^^^^^^^^^
+    }
+```
+
+**An arena slice fill would copy its value into every element**
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun main() void {
+    let @a = Arena()
+    let hs = unsafe @a.slice_uninit.<Handle>(2)
+    let filled = @a.slice(3, Handle(1))
+    let grown = @a.grow.<Handle>(hs, 4, Handle(2))
+}
+```
+
+```error
+test.met:6:18: cannot fill a slice with nocopy type test.Handle: use unsafe `Arena.slice_uninit` and set each element
+        let hs = unsafe @a.slice_uninit.<Handle>(2)
+        let filled = @a.slice(3, Handle(1))
+                     ^^^^^^^^^^^^^^^^^^^^^^
+        let grown = @a.grow.<Handle>(hs, 4, Handle(2))
+
+test.met:7:17: cannot fill a slice with nocopy type test.Handle: use unsafe `Arena.grow_uninit` and set each element
+        let filled = @a.slice(3, Handle(1))
+        let grown = @a.grow.<Handle>(hs, 4, Handle(2))
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     }
 ```
 
@@ -6274,6 +6422,21 @@ fun foo() void {
     mut h = Handle(1)
     h = Handle(2)
     _ = h
+}
+```
+
+```error
+```
+
+**An uninitialized array of a nocopy type is a new value**
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun main() void {
+    mut hs = unsafe [2 uninit Handle]
+    hs[0] = Handle(1)
+    hs[1] = Handle(2)
 }
 ```
 
@@ -6320,6 +6483,85 @@ test.met:5:22: cannot copy value of nocopy type test.Handle
         _ = r
 ```
 
+**Binding a nocopy payload by value copies it out of a subject that keeps it**
+
+Each `h` takes a `Handle` out of the value it is bound from, while that value
+goes on holding it: what `r` points at, the field `b.maybe`, the local
+`maybe`. In `from_try` the `else` binds the `Handle` that `try` leaves behind
+in what `r` points at. `borrow` binds a reference instead, which is no copy.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Box {
+    maybe ?Handle
+}
+
+union Reply = Int | Handle
+
+fun through_ref(r &?Handle) Int {
+    match r.* {
+        case Handle h: h.id
+        case None: 0
+    }
+}
+
+fun from_field(b &Box) Int {
+    match b.maybe {
+        case None: 0
+        else h: h.id
+    }
+}
+
+fun from_local() Int {
+    let maybe ?Handle = Handle(1)
+    match maybe {
+        case Handle h: h.id
+        case None: 0
+    }
+}
+
+fun from_try(r &Reply) Int {
+    let n = try r.* else h {
+        return h.id
+    }
+    n
+}
+
+fun borrow(r &?Handle) Int {
+    match r {
+        case Handle &h: h.id
+        case None: 0
+    }
+}
+```
+
+```error
+test.met:11:21: cannot copy value of nocopy type test.Handle
+        match r.* {
+            case Handle h: h.id
+                        ^
+            case None: 0
+
+test.met:19:14: cannot copy value of nocopy type test.Handle
+            case None: 0
+            else h: h.id
+                 ^
+        }
+
+test.met:26:21: cannot copy value of nocopy type test.Handle
+        match maybe {
+            case Handle h: h.id
+                        ^
+            case None: 0
+
+test.met:32:26: cannot copy value of nocopy type test.Handle
+    fun from_try(r &Reply) Int {
+        let n = try r.* else h {
+                             ^
+            return h.id
+```
+
 **A nocopy value may be captured by reference**
 
 ```metall module
@@ -6331,6 +6573,41 @@ fun foo() void {
 ```
 
 ```error
+```
+
+**A function literal cannot hand back a nocopy value it reads through a capture**
+
+`get` and the literal handed to `apply` both return what `&h` points at, which
+`h` goes on owning. `peek` returns nothing, so its last line is read and
+thrown away rather than handed back.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun apply<T>(f fun() T) T {
+    f()
+}
+
+fun main() void {
+    let h = Handle(1)
+    let get = fun[&h]() Handle { h.* }
+    let got = apply(fun[&h]() { h.* })
+    let peek = fun[&h]() void { h.* }
+}
+```
+
+```error
+test.met:9:34: cannot copy value of nocopy type test.Handle
+        let h = Handle(1)
+        let get = fun[&h]() Handle { h.* }
+                                     ^^^
+        let got = apply(fun[&h]() { h.* })
+
+test.met:10:33: cannot copy value of nocopy type test.Handle
+        let get = fun[&h]() Handle { h.* }
+        let got = apply(fun[&h]() { h.* })
+                                    ^^^
+        let peek = fun[&h]() void { h.* }
 ```
 
 **A nocopy element may be bound by reference in a for-in**
@@ -6359,6 +6636,24 @@ fun pick(b Bool) Handle {
 ```error
 ```
 
+**A branch that leaves hands no nocopy value on**
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun pick(ok Bool) Handle {
+    let h = if ok {
+        Handle(1)
+    } else {
+        return Handle(2)
+    }
+    h
+}
+```
+
+```error
+```
+
 **A nocopy field read through a reference cannot be returned**
 
 ```metall module
@@ -6374,12 +6669,290 @@ test.met:3:27: cannot copy value of nocopy type test.Handle
                               ^^^
 ```
 
+**A `try` cannot take a nocopy value out of what a reference points at**
+
+`try r.*` takes the `Handle` out of what `r` points at, which goes on holding
+it, whatever the result is used for: a receiver, a field read, a discard. In
+`hand_back` the `try` yields an `Int`, and where `r` holds a `Handle` it hands
+that `Handle` to the caller instead, which copies it all the same.
+
+```metall module
+nocopy struct Handle { id Int }
+
+union Reply = Int | Handle
+
+fun Handle.bump(h &mut Handle) void {
+    h.id += 1
+}
+
+fun bump_through(r &mut !Handle) !void {
+    (try r.*).bump()
+}
+
+fun peek(r &!Handle) !Int {
+    let id = (try r.*).id
+    id
+}
+
+fun drop_through(r &!Handle) !void {
+    _ = try r.*
+}
+
+fun hand_back(r &Reply) Reply {
+    let n = try r.*
+    Reply(n + 1)
+}
+```
+
+```error
+test.met:10:6: cannot copy value of nocopy type test.Handle
+    fun bump_through(r &mut !Handle) !void {
+        (try r.*).bump()
+         ^^^^^^^
+    }
+
+test.met:14:15: cannot copy value of nocopy type test.Handle
+    fun peek(r &!Handle) !Int {
+        let id = (try r.*).id
+                  ^^^^^^^
+        id
+
+test.met:19:9: cannot copy value of nocopy type test.Handle
+    fun drop_through(r &!Handle) !void {
+        _ = try r.*
+            ^^^^^^^
+    }
+
+test.met:23:13: cannot copy value of nocopy type test.Handle
+    fun hand_back(r &Reply) Reply {
+        let n = try r.*
+                ^^^^^^^
+        Reply(n + 1)
+```
+
 **A returned nocopy may be handed straight to `@a.new`**
 
 ```metall module
 nocopy struct Handle { id Int }
 fun make() Handle { Handle(1) }
 fun store(@a Arena) &Handle { @a.new(make()) }
+```
+
+```error
+```
+
+**A block or `if` that reads a nocopy value is copied where a place is needed**
+
+A receiver that is borrowed, a field read and `&` all need the value to live
+somewhere. A block or an `if` is not a place, so its value is stored in a
+temporary first, and that temporary is a copy of what `r`, `a` or `b` point
+at: `bump` would change the copy. Each branch of the `if` copies on its own.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun Handle.bump(h &mut Handle) void {
+    h.id += 1
+}
+
+fun bump_block(r &mut Handle) void {
+    {
+        r.*
+    }.bump()
+}
+
+fun bump_either(a &mut Handle, b &mut Handle, first Bool) void {
+    (if first { a.* } else { b.* }).bump()
+}
+
+fun read_field(r &Handle) Int {
+    {
+        r.*
+    }.id
+}
+
+fun borrow(r &mut Handle) void {
+    let t = &mut {
+        r.*
+    }
+    t.bump()
+}
+```
+
+```error
+test.met:9:9: cannot copy value of nocopy type test.Handle
+        {
+            r.*
+            ^^^
+        }.bump()
+
+test.met:14:17: cannot copy value of nocopy type test.Handle
+    fun bump_either(a &mut Handle, b &mut Handle, first Bool) void {
+        (if first { a.* } else { b.* }).bump()
+                    ^^^
+    }
+
+test.met:14:30: cannot copy value of nocopy type test.Handle
+    fun bump_either(a &mut Handle, b &mut Handle, first Bool) void {
+        (if first { a.* } else { b.* }).bump()
+                                 ^^^
+    }
+
+test.met:19:9: cannot copy value of nocopy type test.Handle
+        {
+            r.*
+            ^^^
+        }.id
+
+test.met:25:9: cannot copy value of nocopy type test.Handle
+        let t = &mut {
+            r.*
+            ^^^
+        }
+```
+
+**A nocopy array read out of a place is copied where it is indexed, sliced or iterated**
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun first(r &[2]Handle) Int {
+    {
+        r.*
+    }[0].id
+}
+
+fun head(r &[2]Handle) Int {
+    let s = {
+        r.*
+    }[..]
+    s[0].id
+}
+
+fun total(r &[2]Handle) Int {
+    mut sum = 0
+    for &h in {
+        r.*
+    } {
+        sum += h.id
+    }
+    sum
+}
+```
+
+```error
+test.met:5:9: cannot copy value of nocopy type [2]test.Handle
+        {
+            r.*
+            ^^^
+        }[0].id
+
+test.met:11:9: cannot copy value of nocopy type [2]test.Handle
+        let s = {
+            r.*
+            ^^^
+        }[..]
+
+test.met:19:9: cannot copy value of nocopy type [2]test.Handle
+        for &h in {
+            r.*
+            ^^^
+        } {
+```
+
+**A nocopy union read out of a place is copied where it is matched or tried**
+
+```metall module
+nocopy struct Handle { id Int }
+
+union Reply = Int | Handle
+
+fun kind(r &Reply) Int {
+    match {
+        r.*
+    } {
+        case Int: 1
+        case Handle: 2
+    }
+}
+
+fun peek(r &Reply) Int {
+    match &{
+        r.*
+    } {
+        case Int &n: n.*
+        case Handle &h: h.id
+    }
+}
+
+fun number(r &Reply) Int {
+    let n = try {
+        r.*
+    } else {
+        return 0
+    }
+    n
+}
+```
+
+```error
+test.met:7:9: cannot copy value of nocopy type test.Reply
+        match {
+            r.*
+            ^^^
+        } {
+
+test.met:16:9: cannot copy value of nocopy type test.Reply
+        match &{
+            r.*
+            ^^^
+        } {
+
+test.met:25:9: cannot copy value of nocopy type test.Reply
+        let n = try {
+            r.*
+            ^^^
+        } else {
+```
+
+**A new nocopy value may be used where a place is needed**
+
+```metall module
+nocopy struct Handle { id Int }
+
+union Reply = Int | Handle
+
+fun Handle.bump(h &mut Handle) void {
+    h.id += 1
+}
+
+fun make() Handle {
+    Handle(1)
+}
+
+fun pair() [2]Handle {
+    [Handle(1), Handle(2)]
+}
+
+fun reply() Reply {
+    Reply(Handle(1))
+}
+
+fun main() void {
+    {
+        Handle(1)
+    }.bump()
+    (if true { make() } else { Handle(2) }).bump()
+    let id = make().id
+    let t = &mut make()
+    let first = pair()[0].id
+    for &h in pair() {
+    }
+    match reply() {
+        case Int: {}
+        case Handle: {}
+    }
+}
 ```
 
 ```error

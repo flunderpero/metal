@@ -1,6 +1,7 @@
 package check
 
 import (
+	"github.com/flunderpero/metall/metallc/internal/base"
 	"github.com/flunderpero/metall/metallc/internal/hir"
 	"github.com/flunderpero/metall/metallc/internal/types"
 )
@@ -11,21 +12,21 @@ import (
 // Duplication is what the declaration forbids, not movement: a value that
 // nothing else still owns may be handed on freely. An expression therefore
 // falls into one of two groups. A FRESH value (a construction, a call
-// result, an array literal of fresh elements) has no other owner yet and may
-// be stored, passed, or captured. A PLACE (a name, a field read, an element
-// read) is owned by whatever it was read out of, and reading it out again
-// would leave two owners of one resource, which is exactly the mistake
-// `nocopy` exists to catch. Borrowing a place with `&` is always fine: a
-// reference is not a second owner.
+// result, an array built in place, a `try` of a fresh value) has no other
+// owner yet and may be stored, passed, or captured. A PLACE (a name, a field
+// read, an element read) is owned by whatever it was read out of, and reading
+// it out again would leave two owners of one resource, which is exactly the
+// mistake `nocopy` exists to catch. Borrowing a place with `&` is always fine:
+// a reference is not a second owner.
 
 // checkNocopy reports an expression that would copy a value whose type forbids
 // it, and returns whether the use is allowed.
-func (c *Checker) checkNocopy(e hir.Expr, t *types.Type) bool {
-	if c.isCopyable(t) || isFreshValue(e) {
-		return true
+func (c *Checker) checkNocopy(e hir.Expr) bool {
+	copies := c.findNocopyCopies(e, false, nil)
+	for _, copied := range copies {
+		c.errorf(copied, "cannot copy value of nocopy type %s", c.qualify(c.info.Types[copied]))
 	}
-	c.errorf(e, "cannot copy value of nocopy type %s", c.qualify(t))
-	return false
+	return len(copies) == 0
 }
 
 // checkNocopyReturn reports a returned nocopy value that is copied instead of
@@ -35,11 +36,43 @@ func (c *Checker) checkNocopy(e hir.Expr, t *types.Type) bool {
 // out a whole local or a by-value parameter transfers the only ownership
 // there was. Reading one out through a reference does not, because whatever
 // the reference points at stays alive and keeps owning the value.
-func (c *Checker) checkNocopyReturn(e hir.Expr, t *types.Type) {
-	if c.isCopyable(t) || c.isNocopyMove(e) {
-		return
+func (c *Checker) checkNocopyReturn(e hir.Expr) {
+	for _, copied := range c.findNocopyCopies(e, true, nil) {
+		c.errorf(copied, "cannot copy value of nocopy type %s", c.qualify(c.info.Types[copied]))
 	}
-	c.errorf(e, "cannot copy value of nocopy type %s", c.qualify(t))
+}
+
+// Report a nocopy value that is needed as a place although it is none, and
+// return whether the use is allowed.
+//
+// Anything but a name, a field, an element or what a reference points at is
+// stored in a temporary first, and storing it keeps the value the way a `let`
+// does:
+//
+//	{ r.* }.bump()   -- bumps a temporary copy of r.*
+//	&{ r.* }         -- points at a temporary copy of r.*
+func (c *Checker) checkNocopyTemporary(e hir.Expr) bool {
+	switch e.(type) {
+	case *hir.Ident, *hir.FieldAccess, *hir.Deref, *hir.Index:
+		return true
+	}
+	return c.checkNocopy(e)
+}
+
+// Report a nocopy value that a `match` or `try` takes by value out of a subject
+// that goes on owning it, and return whether taking it is allowed.
+//
+// A fresh subject owns nothing afterwards. A name, a field, an element or what
+// a reference points at still holds the value, so what was taken would be a
+// second owner:
+//
+//	match r.* { case Res res: res.id }   -- r is a `&?Res`: res is a copy
+func (c *Checker) checkPayloadCopy(at base.Span, subject hir.Expr, t *types.Type) bool {
+	if c.isCopyable(t) || len(c.findNocopyCopies(subject, false, nil)) == 0 {
+		return true
+	}
+	c.errorAt(at, "cannot copy value of nocopy type %s", c.qualify(t))
+	return false
 }
 
 // isCopyable reports whether a value of the type may be duplicated: false for a
@@ -116,55 +149,61 @@ func (c *Checker) isDeclaredNocopy(t *types.Type) bool {
 	}
 }
 
-// isFreshValue reports whether an expression produces a value nothing else
-// owns yet.
-func isFreshValue(e hir.Expr) bool {
+// Find the parts of an expression that would copy a nocopy value out of
+// something that goes on owning it, and append them to found.
+//
+// A part copies only when its own type is nocopy, the type it has before the
+// context wraps it into a union: `OpenErr.denied` returned from a function
+// returning `!Handle` is a copyable enum value. A construction, a call result
+// and an array built here are fresh, so is a `try` of a fresh value, and an
+// expression that never produces a value hands nothing on. A block, an `if`
+// and a `match` hand on what their branches produce, so each branch is a part
+// of its own:
+//
+//	let h = if ok { Handle(1) } else { return Handle(2) }   -- fresh
+//	let h = if ok { r.* } else { Handle(2) }                -- copies r.*
+//
+// A returned name moves out of the frame that dies with it, unless it names a
+// module-level constant, which outlives every frame.
+func (c *Checker) findNocopyCopies(e hir.Expr, returned bool, found []hir.Expr) []hir.Expr {
+	if t := c.info.Types[e]; c.isCopyable(t) || isNever(t) {
+		return found
+	}
 	switch e := e.(type) {
-	case *hir.Construct, *hir.Call:
-		return true
-	case *hir.Block:
-		if len(e.Exprs) == 0 {
-			return true
-		}
-		return isFreshValue(e.Exprs[len(e.Exprs)-1])
-	case *hir.If:
-		if !isFreshValue(e.Then) {
-			return false
-		}
-		return e.Else == nil || isFreshValue(e.Else)
+	case *hir.Construct, *hir.Call, *hir.ArrayConstruct:
+		return found
 	case *hir.ArrayLit:
 		// The array itself is built here whatever its elements are. Each
 		// element is checked where it is written, so the aggregate never
 		// reports a copy its parts did not.
-		return true
-	default:
-		return false
-	}
-}
-
-// isNocopyMove reports whether returning an expression moves the value out of
-// the dying frame rather than copying it. A module-level constant outlives
-// every frame, so naming one copies it like any other place.
-func (c *Checker) isNocopyMove(e hir.Expr) bool {
-	switch e := e.(type) {
-	case *hir.Ident:
-		b, bound := c.info.Bindings[e]
-		if !bound {
-			return true
+		return found
+	case *hir.Try:
+		if len(c.findNocopyCopies(e.Subject, false, nil)) == 0 {
+			return found
 		}
-		_, isGlobal := b.Decl.(*hir.GlobalLet)
-		return !isGlobal
+	case *hir.Ident:
+		if _, isGlobal := c.info.Bindings[e].Decl.(*hir.GlobalLet); returned && !isGlobal {
+			return found
+		}
 	case *hir.Block:
 		if len(e.Exprs) == 0 {
-			return true
+			return found
 		}
-		return c.isNocopyMove(e.Exprs[len(e.Exprs)-1])
+		return c.findNocopyCopies(e.Exprs[len(e.Exprs)-1], returned, found)
 	case *hir.If:
-		if !c.isNocopyMove(e.Then) {
-			return false
+		found = c.findNocopyCopies(e.Then, returned, found)
+		if e.Else == nil {
+			return found
 		}
-		return e.Else == nil || c.isNocopyMove(e.Else)
-	default:
-		return isFreshValue(e)
+		return c.findNocopyCopies(e.Else, returned, found)
+	case *hir.Match:
+		for _, arm := range e.Arms {
+			found = c.findNocopyCopies(arm.Body, returned, found)
+		}
+		if e.Else == nil {
+			return found
+		}
+		return c.findNocopyCopies(e.Else.Body, returned, found)
 	}
+	return append(found, e)
 }

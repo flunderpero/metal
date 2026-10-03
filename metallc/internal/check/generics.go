@@ -16,7 +16,7 @@ import (
 // call's CheckedCall for MIR lowering's worklist. Substitution results are
 // memoized through the registry's interning, so repeated calls with the same
 // tuple share every type.
-func (c *Checker) checkGenericCall(
+func (c *Checker) checkGenericCall( //nolint:funlen // one linear pass over a generic call
 	e *hir.Call, fun *hir.Fun, receiver hir.Expr,
 ) (*types.Type, bool) {
 	if _, intercepted := c.info.Builtins[fun]; fun.Builtin && !intercepted {
@@ -88,6 +88,14 @@ func (c *Checker) checkGenericCall(
 	instSig := c.reg.Substitute(c.info.Funs[fun], m)
 	instKind := base.Cast[types.FunType](instSig.Kind)
 	c.checkCallArgs(args, instKind.Params, receiver)
+	// Every element the call adds starts as a copy of the one fill value, the
+	// way `[N of v]` fills an array.
+	if kind := c.info.Builtins[fun]; (kind == BuiltinArenaSlice || kind == BuiltinArenaGrow) &&
+		!c.isCopyable(typeArgs[0]) {
+		c.errorf(e, "cannot fill a slice with nocopy type %s: use unsafe `%s.%s_uninit` and set each element",
+			c.qualify(typeArgs[0]), fun.Owner, fun.Name)
+		return c.reg.Error, false
+	}
 	form := CallGeneric
 	if fun.Extern {
 		form = CallGenericExtern

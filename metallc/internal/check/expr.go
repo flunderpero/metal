@@ -101,7 +101,7 @@ func (c *Checker) checkExpr(e hir.Expr, hint *types.Type) (*types.Type, bool) { 
 			if !c.isAssignable(ret, got) {
 				c.reportTypeMismatch(e.Value, "type mismatch", ret, got)
 			}
-			c.checkNocopyReturn(e.Value, got)
+			c.checkNocopyReturn(e.Value)
 		}
 		// A return leaves the function whatever the value it hands back turned
 		// out to be, so it produces no value and what follows it is
@@ -162,6 +162,7 @@ func (c *Checker) checkExpr(e hir.Expr, hint *types.Type) (*types.Type, bool) { 
 		return c.checkUnary(e, hint)
 	case *hir.RefExpr:
 		place, ok := c.check(e.Place, nil)
+		ok = ok && c.checkNocopyTemporary(e.Place)
 		if e.Mut {
 			// Mutability comes from the binding the place names, not from its
 			// type, so it is checked even where the place has no type.
@@ -270,7 +271,7 @@ func (c *Checker) checkLet(e *hir.Let) (*types.Type, bool) {
 		c.errorf(e, "allocators must be bound to an @-identifier (e.g. `let @%s = ...`)", e.Name)
 		ok = false
 	}
-	if ok && !c.checkNocopy(e.Value, got) {
+	if ok && !c.checkNocopy(e.Value) {
 		ok = false
 	}
 	binding := &Binding{Name: e.Name.Name, Type: got, Decl: e, Mut: e.Mut, Module: c.module, Shape: nil}
@@ -310,7 +311,7 @@ func (c *Checker) checkAssign(e *hir.Assign) (*types.Type, bool) {
 		if !isNever(place) && !c.isAssignable(place, got) {
 			c.reportTypeMismatch(e.Value, "type mismatch", place, got)
 		}
-		c.checkNocopy(e.Value, got)
+		c.checkNocopy(e.Value)
 	}
 	// Mutability comes from the binding the place names, not from its type, so
 	// it is checked even where the place has no type.
@@ -842,9 +843,10 @@ func (c *Checker) checkFieldAccess(e *hir.FieldAccess) (*types.Type, bool) { //n
 					return c.reg.Error, false
 				}
 				c.info.FieldAccesses[e] = CheckedFieldAccess{Kind: FieldAccessField, Index: i}
-				// A field of unknown type was reported at the declaration,
-				// so reading the field hands the error type on.
-				return f.Type, !isError(f.Type)
+				// The field is read where the value lives, which needs a
+				// place. A field of unknown type was reported at the
+				// declaration, so reading the field hands the error type on.
+				return f.Type, c.checkNocopyTemporary(e.Subject) && !isError(f.Type)
 			}
 		}
 	}
@@ -1166,8 +1168,10 @@ func (c *Checker) checkCallArgs(args []hir.Expr, params []*types.Type, receiver 
 			got = c.resolveUnionAutoWrap(arg, got, want)
 		}
 		fits := c.isAssignable(want, got)
-		if arg == receiver {
-			fits = fits || c.needsAutoRefReceiver(arg, got, want)
+		if arg == receiver && !fits && c.needsAutoRefReceiver(arg, got, want) {
+			// The receiver is borrowed where it is, which needs a place.
+			fits = true
+			c.checkNocopyTemporary(arg)
 		}
 		if !fits {
 			c.reportTypeMismatch(arg, "type mismatch", want, got)
@@ -1176,7 +1180,7 @@ func (c *Checker) checkCallArgs(args []hir.Expr, params []*types.Type, receiver 
 		// a copy, so the parameter is what says whether this is a copy at
 		// all: a receiver's borrow is implicit and nowhere in its own type.
 		if _, borrowed := want.Kind.(types.RefType); !borrowed {
-			c.checkNocopy(arg, got)
+			c.checkNocopy(arg)
 		}
 	}
 }
@@ -1466,7 +1470,7 @@ func (c *Checker) checkConstruct( //nolint:funlen,gocyclo // one case per constr
 			if !c.isAssignable(want, got) {
 				c.reportTypeMismatch(arg, "type mismatch", want, got)
 			}
-			c.checkNocopy(arg, got)
+			c.checkNocopy(arg)
 		}
 		c.info.Constructs[e] = &CheckedConstruct{Form: ConstructStruct, Args: args, Eval: buildEvalOrder(args, e.Args)}
 		return t, true
@@ -1496,7 +1500,7 @@ func (c *Checker) checkConstruct( //nolint:funlen,gocyclo // one case per constr
 		if got != t && !isNever(got) {
 			c.errorf(arg, "type %s is not a variant of %s", got, t)
 		}
-		c.checkNocopy(arg, c.info.Types[arg])
+		c.checkNocopy(arg)
 		c.info.Constructs[e] = &CheckedConstruct{Form: ConstructUnion, Args: []hir.Expr{arg}, Eval: nil}
 		return t, true
 	default:

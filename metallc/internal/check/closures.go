@@ -167,6 +167,7 @@ func (c *Checker) checkClosure(e *hir.Closure, hint *types.Type) (*types.Type, b
 			return c.reg.Error, false
 		}
 		ret = body
+		c.checkNocopyReturn(findLastExprOrBlock(d.Body))
 		// A `return` yields from this literal, not from the function around
 		// it, so its type joins the last expression's in the result.
 		// Inference sees only the last one, so the rest are joined in here.
@@ -197,8 +198,12 @@ func (c *Checker) checkClosure(e *hir.Closure, hint *types.Type) (*types.Type, b
 		c.leaveScope()
 		// A body in error leaves the literal's declared type standing: the
 		// signature is what the context reads, and it was written out here.
-		if ok && !c.isAssignable(ret, got) && !isNever(got) && !isVoid(ret) {
-			c.reportTypeMismatch(findLastExprOrBlock(d.Body), "type mismatch", ret, got)
+		// A void literal throws its tail away, and any other hands it back.
+		if ok && !isVoid(ret) {
+			if !c.isAssignable(ret, got) && !isNever(got) {
+				c.reportTypeMismatch(findLastExprOrBlock(d.Body), "type mismatch", ret, got)
+			}
+			c.checkNocopyReturn(findLastExprOrBlock(d.Body))
 		}
 	}
 

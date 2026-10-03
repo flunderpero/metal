@@ -51,7 +51,7 @@ func (c *Checker) checkTry(t *hir.Try, hint *types.Type) (*types.Type, bool) { /
 		return c.reg.Never, false
 	}
 	subject, ok := c.check(t.Subject, nil)
-	if !ok {
+	if !ok || !c.checkNocopyTemporary(t.Subject) {
 		return c.checkTryElseAlone(t)
 	}
 	matched := subject
@@ -142,7 +142,7 @@ func (c *Checker) checkTry(t *hir.Try, hint *types.Type) (*types.Type, bool) { /
 		return c.checkTryElseAlone(t)
 	}
 	successType, bindOK := c.resolveMatchBindingType(t, successBase, false, false, refMut)
-	if !bindOK {
+	if !bindOK || !c.checkPayloadCopy(t.Span(), t.Subject, successType) {
 		return c.checkTryElseAlone(t)
 	}
 	info.SuccessType = successType
@@ -166,12 +166,14 @@ func (c *Checker) checkTry(t *hir.Try, hint *types.Type) (*types.Type, bool) { /
 		if !c.isAssignable(ret, got) {
 			c.reportTypeMismatch(t, "type mismatch", ret, got)
 		}
+		c.checkPayloadCopy(t.Span(), t.Subject, info.ErrType)
 	} else {
 		if t.Else.Binding.Name != "" {
 			bindType, elseOK := c.resolveMatchBindingType(t, info.ErrType, false, false, refMut)
 			if !elseOK {
 				return c.checkTryElseAlone(t)
 			}
+			c.checkPayloadCopy(t.Else.Binding.Span, t.Subject, bindType)
 			info.ElseBinding = &Binding{
 				Name: t.Else.Binding.Name, Type: bindType, Decl: t.Else.Body, Mut: false, Module: c.module,
 				Shape: nil,
