@@ -135,12 +135,15 @@ func (c *Checker) checkArrayConstruct(e *hir.ArrayConstruct, hint *types.Type) (
 		return val, true
 	}
 	// Every element is a copy of the one fill value, which is the one thing a
-	// nocopy type rules out.
-	if !c.isCopyable(val) {
+	// nocopy type rules out. What is copied is the value as written, before
+	// it is wrapped into the element type: `[4 of None()]` copies a None.
+	fill := c.info.Types[e.Fill]
+	if !c.isCopyable(fill) {
 		c.errorf(e, "cannot fill an array with nocopy type %s; use unsafe [N uninit T] and set each element",
-			c.qualify(val))
+			c.qualify(fill))
 		return c.reg.Error, false
 	}
+	c.registerTypeParamCopies(c.funDecl, e.Span(), fill)
 	return c.reg.Array(val, length, e.Origin()), true
 }
 
@@ -333,6 +336,7 @@ func (c *Checker) checkForIn(e *hir.ForIn) (*types.Type, bool) { //nolint:funlen
 			c.errorf(e.Iter, "cannot iterate over nocopy iterator %s", c.qualify(t))
 			return c.checkForInBodyAlone(e)
 		}
+		c.registerTypeParamCopies(c.funDecl, e.Iter.Span(), t)
 	}
 	bindType := elem
 	if e.Ref {
@@ -345,10 +349,13 @@ func (c *Checker) checkForIn(e *hir.ForIn) (*types.Type, bool) { //nolint:funlen
 			return c.checkForInBodyAlone(e)
 		}
 		bindType = c.reg.Ref(elem, e.Mut, e.Origin())
-	} else if !c.isCopyable(elem) {
-		c.errorAt(e.Binding.Span,
-			"cannot copy value of nocopy type %s; iterate by reference with `for &`", c.qualify(elem))
-		return c.checkForInBodyAlone(e)
+	} else {
+		if !c.isCopyable(elem) {
+			c.errorAt(e.Binding.Span,
+				"cannot copy value of nocopy type %s; iterate by reference with `for &`", c.qualify(elem))
+			return c.checkForInBodyAlone(e)
+		}
+		c.registerTypeParamCopies(c.funDecl, e.Binding.Span, elem)
 	}
 	info.Elem = &Binding{Name: e.Binding.Name, Type: bindType, Decl: e, Mut: false, Module: c.module, Shape: nil}
 	if e.Index.Name != "" {
@@ -420,6 +427,7 @@ func (c *Checker) resolveForInNext( //nolint:funlen // one linear pass over the 
 			return nil, false
 		}
 		nextSig = sig
+		c.shapeUses = append(c.shapeUses, ShapeUse{Self: t, Sig: sig, Name: "next", In: c.funDecl})
 	} else {
 		b, found := c.info.FindMember(c.reg, t, "next")
 		if found {
@@ -447,6 +455,8 @@ func (c *Checker) resolveForInNext( //nolint:funlen // one linear pass over the 
 			m[p] = info.NextTypeArgs[i]
 		}
 		nextSig = c.reg.Substitute(nextSig, m)
+		c.genericUses = append(c.genericUses,
+			GenericUse{Fun: next, Args: info.NextTypeArgs, At: e.Iter, In: c.funDecl})
 	}
 	c.demandPreludeBody(next)
 	ft := base.Cast[types.FunType](nextSig.Kind)

@@ -285,6 +285,7 @@ func (c *Checker) resolveCapture(capture *hir.Capture) (*Binding, *types.Type, b
 			c.errorf(capture, "cannot copy value of nocopy type %s", c.qualify(outer.Type))
 			return nil, nil, false
 		}
+		c.registerTypeParamCopies(c.funDecl, capture.Span(), outer.Type)
 		return outer, outer.Type, true
 	case hir.CaptureByRef:
 		return outer, c.reg.Ref(outer.Type, false, capture.Origin()), true

@@ -89,12 +89,21 @@ func (c *Checker) checkGenericCall( //nolint:funlen // one linear pass over a ge
 	instKind := base.Cast[types.FunType](instSig.Kind)
 	c.checkCallArgs(args, instKind.Params, receiver)
 	// Every element the call adds starts as a copy of the one fill value, the
-	// way `[N of v]` fills an array.
-	if kind := c.info.Builtins[fun]; (kind == BuiltinArenaSlice || kind == BuiltinArenaGrow) &&
-		!c.isCopyable(typeArgs[0]) {
-		c.errorf(e, "cannot fill a slice with nocopy type %s: use unsafe `%s.%s_uninit` and set each element",
-			c.qualify(typeArgs[0]), fun.Owner, fun.Name)
-		return c.reg.Error, false
+	// way `[N of v]` fills an array. A slice copies only the fill as written,
+	// before it is wrapped into the element type: `false` fills a
+	// `[]MapSlot<K, V>` with copies of a Bool. A grow also copies every
+	// element it carries over, so there the element type is what is copied.
+	if kind := c.info.Builtins[fun]; kind == BuiltinArenaSlice || kind == BuiltinArenaGrow {
+		copied := typeArgs[0]
+		if kind == BuiltinArenaSlice {
+			copied = c.info.Types[args[2]]
+		}
+		if !c.isCopyable(copied) {
+			c.errorf(e, "cannot fill a slice with nocopy type %s: use unsafe `%s.%s_uninit` and set each element",
+				c.qualify(copied), fun.Owner, fun.Name)
+			return c.reg.Error, false
+		}
+		c.registerTypeParamCopies(c.funDecl, e.Span(), copied)
 	}
 	form := CallGeneric
 	if fun.Extern {
@@ -104,6 +113,7 @@ func (c *Checker) checkGenericCall( //nolint:funlen // one linear pass over a ge
 		Form: form, Target: fun, Args: args, Eval: buildEvalOrder(args, e.Args),
 		Demand: &Instantiation{Fun: fun, TypeArgs: typeArgs, Sig: instSig},
 	}
+	c.genericUses = append(c.genericUses, GenericUse{Fun: fun, Args: typeArgs, At: e, In: c.funDecl})
 	return instKind.Return, true
 }
 
@@ -299,6 +309,7 @@ func (c *Checker) resolveGenericFunValue(
 	}
 	sig = c.reg.Substitute(c.info.Funs[fun], m)
 	c.info.FunValues[e] = &Instantiation{Fun: fun, TypeArgs: typeArgs, Sig: sig}
+	c.genericUses = append(c.genericUses, GenericUse{Fun: fun, Args: typeArgs, At: e, In: c.funDecl})
 	return sig, true, true
 }
 

@@ -800,6 +800,8 @@ func (c *Checker) checkFieldAccess(e *hir.FieldAccess) (*types.Type, bool) { //n
 			if !memberOK {
 				return c.reg.Error, false
 			}
+			c.shapeUses = append(c.shapeUses,
+				ShapeUse{Self: b.Type, Sig: member.Type, Name: e.Name.Name, In: c.funDecl})
 			c.info.FieldMembers[e] = member
 			c.info.FieldAccesses[e] = CheckedFieldAccess{Kind: FieldAccessMember, Index: -1}
 			return member.Type, true
@@ -904,6 +906,7 @@ func (c *Checker) checkFieldAccess(e *hir.FieldAccess) (*types.Type, bool) { //n
 		if !found {
 			return c.reg.Error, false
 		}
+		c.shapeUses = append(c.shapeUses, ShapeUse{Self: t, Sig: member.Type, Name: e.Name.Name, In: c.funDecl})
 		c.info.FieldMembers[e] = member
 		c.info.FieldAccesses[e] = CheckedFieldAccess{Kind: FieldAccessMember, Index: -1}
 		return member.Type, true

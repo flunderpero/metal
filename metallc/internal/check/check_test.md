@@ -6623,11 +6623,15 @@ test.met:32:9: cannot copy value of nocopy type test.Handle
 
 **An array fill would copy its value into every element**
 
+A `None()` fill copies only the `None`, whatever element type it is wrapped
+into.
+
 ```metall module
 nocopy struct Handle { id Int }
 
 fun main() void {
     let a = [3 of Handle(1)]
+    let b [3]?Handle = [3 of None()]
 }
 ```
 
@@ -6636,10 +6640,14 @@ test.met:4:13: cannot fill an array with nocopy type test.Handle; use unsafe [N 
     fun main() void {
         let a = [3 of Handle(1)]
                 ^^^^^^^^^^^^^^^^
-    }
+        let b [3]?Handle = [3 of None()]
 ```
 
 **An arena slice fill would copy its value into every element**
+
+A `None()` fill copies only the `None`, whatever element type it is wrapped
+into. A grow also copies every element it carries over, so there the element
+type itself has to be copyable.
 
 ```metall module
 nocopy struct Handle { id Int }
@@ -6649,6 +6657,8 @@ fun main() void {
     let hs = unsafe @a.slice_uninit.<Handle>(2)
     let filled = @a.slice(3, Handle(1))
     let grown = @a.grow.<Handle>(hs, 4, Handle(2))
+    let empty = @a.slice.<?Handle>(3, None())
+    let more = @a.grow.<?Handle>(empty, 4, None())
 }
 ```
 
@@ -6663,6 +6673,12 @@ test.met:7:17: cannot fill a slice with nocopy type test.Handle: use unsafe `Are
         let filled = @a.slice(3, Handle(1))
         let grown = @a.grow.<Handle>(hs, 4, Handle(2))
                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        let empty = @a.slice.<?Handle>(3, None())
+
+test.met:9:16: cannot fill a slice with nocopy type Option<test.Handle>: use unsafe `Arena.grow_uninit` and set each element
+        let empty = @a.slice.<?Handle>(3, None())
+        let more = @a.grow.<?Handle>(empty, 4, None())
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     }
 ```
 
@@ -7230,6 +7246,520 @@ fun main() void {
 ```
 
 ```error
+```
+
+**A generic function that copies a value of its type parameter cannot take a nocopy type**
+
+A generic body is checked once, for whichever type it is given. `dup` reads
+`x` twice, so `dup(Res(1))` would leave two owners of one `Res`. `push` stores
+`v` into the list and `get` hands back an element the list still holds, so
+both copy a `T` too. Taking `dup` as a value with `Res` puts `Res` in just
+the same. Each is reported where `Res` is put in for `T`, with the line in the
+generic that copies. Creating the list copies no `T`, so `List<Res>.new` is
+fine.
+
+```metall module
+nocopy struct Res {
+    id Int
+}
+
+struct List<T> {
+    len Int
+    data []mut T
+}
+
+fun List.new(capacity Int, @a Arena) List {
+    let data = unsafe @a.slice_uninit.<T>(capacity)
+    List(0, data)
+}
+
+fun List.push(l &mut List, v T) void {
+    l.data[l.len] = v
+    l.len += 1
+}
+
+fun List.get(l &List, i Int) T {
+    l.data[i]
+}
+
+fun dup<T>(x T) T {
+    let a = x
+    let b = x
+    b
+}
+
+fun main() void {
+    let r = dup(Res(1))
+    let @local = Arena()
+    mut l = List<Res>.new(32, @local)
+    l.push(Res(2))
+    let first = l.get(0)
+    let copier = dup.<Res>
+}
+```
+
+```error
+test.met:31:13: cannot copy value of nocopy type test.Res: dup copies its T at test.met:25:13
+    fun main() void {
+        let r = dup(Res(1))
+                ^^^^^^^^^^^
+        let @local = Arena()
+
+test.met:34:5: cannot copy value of nocopy type test.Res: List.push copies its T at test.met:16:21
+        mut l = List<Res>.new(32, @local)
+        l.push(Res(2))
+        ^^^^^^^^^^^^^^
+        let first = l.get(0)
+
+test.met:35:17: cannot copy value of nocopy type test.Res: List.get copies its T at test.met:21:5
+        l.push(Res(2))
+        let first = l.get(0)
+                    ^^^^^^^^
+        let copier = dup.<Res>
+
+test.met:36:18: cannot copy value of nocopy type test.Res: dup copies its T at test.met:25:13
+        let first = l.get(0)
+        let copier = dup.<Res>
+                     ^^^^^^^^^
+    }
+```
+
+**A generic function that only borrows or returns its type parameter may take a nocopy type**
+
+`read_id` only borrows its `T`, and `keep` returns the `x` it was given, which
+moves it out like any returned parameter. Naming a generic type with a nocopy
+argument copies nothing either: `size` takes a `List<Res>`, and that
+`List.push` copies its `T` matters only where it is called. `slots` fills
+its slice with `None()`, which copies no `T`.
+
+```metall module
+nocopy struct Res {
+    id Int
+}
+
+shape HasId {
+    fun HasId.id_of(h &HasId) Int
+}
+
+fun Res.id_of(r &Res) Int {
+    r.id
+}
+
+struct List<T> {
+    len Int
+    data []mut T
+}
+
+fun List.push(l &mut List, v T) void {
+    l.data[l.len] = v
+    l.len += 1
+}
+
+fun size(l &List<Res>) Int {
+    l.len
+}
+
+fun read_id<T HasId>(r &T) Int {
+    r.id_of()
+}
+
+fun keep<T>(x T) T {
+    x
+}
+
+fun slots<T>(@a Arena) []mut ?T {
+    @a.slice.<?T>(4, None())
+}
+
+fun main() void {
+    let r = Res(1)
+    let n = read_id(&r)
+    let kept = keep(Res(2))
+    let @local = Arena()
+    let empty = slots.<Res>(@local)
+}
+```
+
+```error
+```
+
+**A generic function that hands its type parameter to a copying one copies it too**
+
+`read` copies what `r` points at. `pass` copies nothing itself, but it calls
+`read` with its own `T`, so it copies a `T` wherever `read` does. `unbox`
+calls `read` with a `Box<T>`, which holds a `T`, so it copies one as well.
+Both are reported at the call the program makes, with the call inside the
+generic that copies.
+
+```metall module
+nocopy struct Res {
+    id Int
+}
+
+struct Box<T> {
+    inner T
+}
+
+fun read<U>(r &U) U {
+    r.*
+}
+
+fun pass<T>(r &T) T {
+    read(r)
+}
+
+fun unbox<T>(b &Box<T>) Box<T> {
+    read(b)
+}
+
+fun main() void {
+    let r = Res(1)
+    let passed = pass(&r)
+    let b = Box(Res(2))
+    let unboxed = unbox(&b)
+}
+```
+
+```error
+test.met:23:18: cannot copy value of nocopy type test.Res: pass copies its T at test.met:14:5
+        let r = Res(1)
+        let passed = pass(&r)
+                     ^^^^^^^^
+        let b = Box(Res(2))
+
+test.met:25:19: cannot copy value of nocopy type test.Res: unbox copies its T at test.met:18:5
+        let b = Box(Res(2))
+        let unboxed = unbox(&b)
+                      ^^^^^^^^^
+    }
+```
+
+**A generic that calls a shape fun on its type parameter copies what the bound type's fun copies**
+
+`Box.clone` copies the `T` its box holds. `twice` reaches it only through the
+`Clone` its `S` is bound by, so `twice(&b)` with a `Box<Res>` copies a `Res`
+wherever `Box.clone` does. `make` names the fun on `S` itself, and `outer`
+hands its `T` on to `twice`, so both copy one too. Each is reported where the
+program puts in the `Box<Res>`, with the line in `Box.clone` that copies.
+`both` names `clone` on two params, and with both bound to `Box<Res>` that is
+one fun that copies, so `both(&b, &b)` gets one message. A `Box<Int>` copies
+only an `Int`, so `twice(&n)` is fine.
+
+```metall module
+nocopy struct Res {
+    id Int
+}
+
+shape Clone {
+    fun Clone.clone(c &Clone) Clone
+}
+
+struct Box<T> {
+    inner T
+}
+
+fun Box.clone(b &Box) Box {
+    Box(b.inner)
+}
+
+fun twice<S Clone>(s &S) S {
+    s.clone()
+}
+
+fun make<S Clone>(s &S) S {
+    S.clone(s)
+}
+
+fun outer<T Clone>(t &T) T {
+    twice(t)
+}
+
+fun both<A Clone, B Clone>(a &A, b &B) Int {
+    let x = a.clone()
+    let y = b.clone()
+    1
+}
+
+fun main() void {
+    let b = Box(Res(1))
+    let c = twice(&b)
+    let d = make(&b)
+    let e = outer(&b)
+    let f = both(&b, &b)
+    let n = Box(2)
+    let m = twice(&n)
+}
+```
+
+```error
+test.met:37:13: cannot copy value of nocopy type test.Res: Box.clone copies its T at test.met:14:9
+        let b = Box(Res(1))
+        let c = twice(&b)
+                ^^^^^^^^^
+        let d = make(&b)
+
+test.met:38:13: cannot copy value of nocopy type test.Res: Box.clone copies its T at test.met:14:9
+        let c = twice(&b)
+        let d = make(&b)
+                ^^^^^^^^
+        let e = outer(&b)
+
+test.met:39:13: cannot copy value of nocopy type test.Res: Box.clone copies its T at test.met:14:9
+        let d = make(&b)
+        let e = outer(&b)
+                ^^^^^^^^^
+        let f = both(&b, &b)
+
+test.met:40:13: cannot copy value of nocopy type test.Res: Box.clone copies its T at test.met:14:9
+        let e = outer(&b)
+        let f = both(&b, &b)
+                ^^^^^^^^^^^^
+        let n = Box(2)
+```
+
+**A generic that copies a value of an associated type cannot be given a nocopy one**
+
+`first` reads the `S.Item` that `peek` points at out by value. For a `Cell`
+that is a `Res` the cell goes on owning, so `first(&c)` would leave two owners
+of one `Res`.
+
+```metall module
+nocopy struct Res {
+    id Int
+}
+
+shape Source<Item> {
+    fun Source.peek(s &Source) &Item
+}
+
+struct Cell {
+    r Res
+}
+
+fun Cell.peek(c &Cell) &Res {
+    &c.r
+}
+
+fun first<S Source>(s &S) S.Item {
+    let item = s.peek()
+    item.*
+}
+
+fun main() void {
+    let c = Cell(Res(1))
+    let r = first(&c)
+}
+```
+
+```error
+test.met:24:13: cannot copy value of nocopy type test.Res: first copies its S.Item at test.met:19:5
+        let c = Cell(Res(1))
+        let r = first(&c)
+                ^^^^^^^^^
+    }
+```
+
+**A loop over a generic iterator copies what its `next` copies**
+
+`Ids.next` reads each element out of the slice by value, so walking an
+`Ids<Res>` copies every `Res` it passes. That holds for a loop written over
+one directly and for `sum`, which loops over whatever iterator it is given.
+The loop is reported at what it walks, and `sum(ids)` where it is called, each
+with the line in `Ids.next` that copies.
+
+```metall module
+nocopy struct Res {
+    id Int
+}
+
+struct Ids<T> {
+    data []T
+    pos Int
+}
+
+pub fun Ids.next(it &mut Ids) ?Int {
+    if it.pos == it.data.len {
+        return None()
+    }
+    let e = it.data[it.pos]
+    it.pos += 1
+    it.pos
+}
+
+fun sum<I Iter<Int>>(it I) Int {
+    mut total = 0
+    for n in it {
+        total += n
+    }
+    total
+}
+
+fun main() void {
+    let rs = [Res(1), Res(2)]
+    let ids = Ids<Res>(rs[..], 0)
+    for n in ids {
+        DebugIntern.print_int(n)
+    }
+    let total = sum(ids)
+}
+```
+
+```error
+test.met:30:14: cannot copy value of nocopy type test.Res: Ids.next copies its T at test.met:14:13
+        let ids = Ids<Res>(rs[..], 0)
+        for n in ids {
+                 ^^^
+            DebugIntern.print_int(n)
+
+test.met:33:17: cannot copy value of nocopy type test.Res: Ids.next copies its T at test.met:14:13
+        }
+        let total = sum(ids)
+                    ^^^^^^^^
+    }
+```
+
+**Every way a generic body copies a value of its type parameter counts**
+
+An array fill, a loop binding by value, a loop over an iterator by value and
+a capture by value each copy, exactly as they would for a nocopy type written
+out, and so does passing `v` on to an arena fill. A local fun belongs to the
+generic it is written in, so `local` copies what its `read` copies. In a
+function that is not generic, a local fun is a generic of its own where it
+declares a `U` like `twin` does, or where it belongs to a generic struct like
+`Pair.first` does, so each is reported where `twins` puts in a `Res`. Each
+generic is reported where a nocopy type is put in.
+
+```metall module
+nocopy struct Res {
+    id Int
+}
+
+nocopy struct Countdown {
+    n Int
+}
+
+pub fun Countdown.next(c &mut Countdown) ?Int {
+    if c.n == 0 {
+        return None()
+    }
+    c.n -= 1
+    c.n
+}
+
+fun fill<T>(v T) [2]T {
+    [2 of v]
+}
+
+fun count<T>(xs []T) Int {
+    mut n = 0
+    for x in xs {
+        n += 1
+    }
+    n
+}
+
+fun walk<I Iter<Int>>(it I) Int {
+    mut sum = 0
+    for x in it {
+        sum += x
+    }
+    sum
+}
+
+fun capture<T>(v T) Int {
+    let f = fun[v]() Int { 1 }
+    f()
+}
+
+fun spread<T>(v T, @a Arena) []mut T {
+    @a.slice(2, v)
+}
+
+fun main() void {
+    let @a = Arena()
+    let rs = [Res(1), Res(2)]
+    let xs = rs[..]
+    let filled = fill(Res(3))
+    let n = count(xs)
+    let walked = walk(Countdown(3))
+    let captured = capture(Res(4))
+    let spread_out = spread(Res(5), @a)
+    let localized = local(&rs[0])
+}
+
+fun local<T>(r &T) T {
+    fun read(x &T) T {
+        x.*
+    }
+    read(r)
+}
+
+fun twins() Int {
+    fun twin<U>(x &U) U {
+        x.*
+    }
+    struct Pair<V> {
+        v V
+    }
+    fun Pair.first(p &Pair) V {
+        p.v
+    }
+    let r = Res(6)
+    let t = twin(&r)
+    let p = Pair(Res(7))
+    let f = p.first()
+    t.id
+}
+```
+
+```error
+test.met:50:18: cannot copy value of nocopy type test.Res: fill copies its T at test.met:18:5
+        let xs = rs[..]
+        let filled = fill(Res(3))
+                     ^^^^^^^^^^^^
+        let n = count(xs)
+
+test.met:51:13: cannot copy value of nocopy type test.Res: count copies its T at test.met:23:9
+        let filled = fill(Res(3))
+        let n = count(xs)
+                ^^^^^^^^^
+        let walked = walk(Countdown(3))
+
+test.met:52:18: cannot copy value of nocopy type test.Countdown: walk copies its I at test.met:31:14
+        let n = count(xs)
+        let walked = walk(Countdown(3))
+                     ^^^^^^^^^^^^^^^^^^
+        let captured = capture(Res(4))
+
+test.met:53:20: cannot copy value of nocopy type test.Res: capture copies its T at test.met:38:17
+        let walked = walk(Countdown(3))
+        let captured = capture(Res(4))
+                       ^^^^^^^^^^^^^^^
+        let spread_out = spread(Res(5), @a)
+
+test.met:54:22: cannot copy value of nocopy type test.Res: spread copies its T at test.met:43:17
+        let captured = capture(Res(4))
+        let spread_out = spread(Res(5), @a)
+                         ^^^^^^^^^^^^^^^^^^
+        let localized = local(&rs[0])
+
+test.met:55:21: cannot copy value of nocopy type test.Res: local copies its T at test.met:60:9
+        let spread_out = spread(Res(5), @a)
+        let localized = local(&rs[0])
+                        ^^^^^^^^^^^^^
+    }
+
+test.met:76:13: cannot copy value of nocopy type test.Res: twin copies its U at test.met:67:9
+        let r = Res(6)
+        let t = twin(&r)
+                ^^^^^^^^
+        let p = Pair(Res(7))
+
+test.met:78:13: cannot copy value of nocopy type test.Res: Pair.first copies its V at test.met:73:9
+        let p = Pair(Res(7))
+        let f = p.first()
+                ^^^^^^^^^
+        t.id
 ```
 
 ## Construction

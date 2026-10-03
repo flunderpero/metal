@@ -298,6 +298,24 @@ type Checker struct {
 
 	// fun is the function whose body is being checked (return type context).
 	fun *types.Type
+	// The declaration whose body is being checked, nil outside any.
+	//
+	// A function literal, and a local fun inside a generic body, do not change
+	// it: either is instantiated together with the function it is written in.
+	funDecl *hir.Fun
+
+	// Where each generic function's body first copies a value of one of its
+	// type params, or of an associated type reached through one.
+	//
+	// The body accepts such a copy because the param stands for a copyable
+	// type there. Whether an instance may make it depends on what the param is
+	// bound to, which genericUses records, so both are read once every body is
+	// checked.
+	typeParamCopies map[*hir.Fun][]TypeParamCopy
+	genericUses     []GenericUse
+	// Members named through a shape constraint, each one more generic that an
+	// instance of the body hands its params on to.
+	shapeUses []ShapeUse
 
 	// module is the name of the module whose declarations are being checked,
 	// the namespace open-enum-subset variant debug names are qualified with.
@@ -385,6 +403,8 @@ func (c *Checker) CheckExpr(e hir.Expr) *types.Type {
 	// declare enums like a module can, so both are finished here and
 	// downstream lowering sees a complete Info.
 	c.checkDemandedPreludeBodies()
+	c.completeTypeParamCopies()
+	c.reportNocopyTypeArgs()
 	c.updateEnumTags()
 	c.checkedRoots = append(c.checkedRoots, e)
 	c.assertEveryExpressionWasChecked()
@@ -468,6 +488,10 @@ func New(reg *types.Registry) *Checker {
 		mainModule:         false,
 		checkPreludeBodies: false,
 		fun:                nil,
+		funDecl:            nil,
+		typeParamCopies:    map[*hir.Fun][]TypeParamCopy{},
+		genericUses:        nil,
+		shapeUses:          nil,
 		module:             "",
 		typeParams:         map[hir.Node][]*types.Type{},
 		typeParamsResolved: map[hir.Node]bool{},
@@ -498,6 +522,8 @@ func (c *Checker) Diagnostics() base.Diagnostics { return c.diags }
 func (c *Checker) CheckModules(mods ...*hir.Module) {
 	c.checkModules(mods...)
 	c.checkDemandedPreludeBodies()
+	c.completeTypeParamCopies()
+	c.reportNocopyTypeArgs()
 	c.updateEnumTags()
 	c.reportGenericOverflow()
 	c.assertEveryExpressionWasChecked()
@@ -541,6 +567,8 @@ func (c *Checker) CheckProgram(prelude *hir.Module, mods []*hir.Module, program 
 	c.checkModules(program)
 	c.leaveScope()
 	c.checkDemandedPreludeBodies()
+	c.completeTypeParamCopies()
+	c.reportNocopyTypeArgs()
 	c.updateEnumTags()
 	c.reportGenericOverflow()
 	c.assertRejectionsWereReported()
@@ -2324,8 +2352,15 @@ func (c *Checker) checkFunBody(d *hir.Fun) {
 	for i, p := range d.Params {
 		c.bind(p, &Binding{Name: p.Name.Name, Type: sig.Params[i], Decl: p, Mut: false, Module: c.module, Shape: nil})
 	}
-	prevFun := c.fun
+	prevFun, prevDecl := c.fun, c.funDecl
 	c.fun = header
+	// A local fun inside a generic body keeps the declaration it is written
+	// in, see funDecl. Anywhere else a local fun is a declaration of its own,
+	// generic when it declares type params or belongs to a generic local
+	// struct.
+	if c.genericFun == 0 {
+		c.funDecl = d
+	}
 	generic := len(c.info.FunTypeParams[d]) > 0
 	if generic {
 		c.genericFun++
@@ -2340,7 +2375,7 @@ func (c *Checker) checkFunBody(d *hir.Fun) {
 		c.genericFun--
 		c.genericParams = c.genericParams[:len(c.genericParams)-1]
 	}
-	c.fun = prevFun
+	c.fun, c.funDecl = prevFun, prevDecl
 	c.selfBinding = prevSelf
 	c.leaveScope()
 
