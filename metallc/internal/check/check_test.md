@@ -6537,6 +6537,35 @@ test.met:5:29: cannot copy value of nocopy type test.Handle
                                 ^^^
 ```
 
+**A parameter default read out of a module-level constant copies it**
+
+A default is filled in at every call that leaves the argument out, so each
+call to `take` would get its own copy of `shared`, which goes on owning its
+`Handle`. A default that builds a new `Handle` hands each call a value of its
+own, so `fresh` is fine.
+
+```metall module
+nocopy struct Handle { id Int }
+
+let shared = Handle(1)
+
+fun take(h Handle = shared) Int { h.id }
+
+fun fresh(h Handle = Handle(2)) Int { h.id }
+
+fun main() void {
+    DebugIntern.print_int(take())
+    DebugIntern.print_int(fresh())
+}
+```
+
+```error
+test.met:5:21: cannot copy value of nocopy type test.Handle
+    
+    fun take(h Handle = shared) Int { h.id }
+                        ^^^^^^
+```
+
 **A copyable value wrapped into a nocopy union copies nothing**
 
 `!Handle` and `Slot` are nocopy because they can hold a `Handle`. What

@@ -1555,6 +1555,11 @@ func (c *Checker) checkParamDefault(p *hir.Param, paramType *types.Type) {
 	} else if ok && !c.isAssignable(paramType, got) {
 		c.reportTypeMismatch(p.Default, "type mismatch", paramType, got)
 	}
+	// Every call that omits the argument receives a value of its own, so a
+	// default read out of a module-level constant copies the constant.
+	if ok {
+		c.checkNocopy(p.Default)
+	}
 	// The default is filled in at every call site that omits the argument, so
 	// it has to mean the same thing at all of them. A value built out of a
 	// name that did not resolve is neither constant nor non-constant, and that
