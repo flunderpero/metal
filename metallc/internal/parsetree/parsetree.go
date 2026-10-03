@@ -301,7 +301,6 @@ type Struct struct {
 	Sync       SyncMode
 	Unsafe     bool
 	Builtin    bool
-	Extern     bool
 }
 
 func (Struct) isKind() {}
@@ -875,7 +874,6 @@ func (a *Tree) NewStruct(
 			Sync:       sync,
 			Unsafe:     unsafe,
 			Builtin:    false,
-			Extern:     false,
 		},
 		span,
 	)

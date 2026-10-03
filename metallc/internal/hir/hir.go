@@ -203,7 +203,6 @@ type Struct struct {
 	Nocopy     bool
 	Sync       SyncMode
 	Unsafe     bool
-	Extern     bool
 	Builtin    bool // prelude placeholder for a built-in type (I8, Str, ...)
 }
 

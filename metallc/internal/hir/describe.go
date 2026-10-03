@@ -123,7 +123,6 @@ func (n *Struct) describe(v visitor) {
 	v.attr("nocopy", n.Nocopy)
 	v.attr("sync", n.Sync)
 	v.attr("unsafe", n.Unsafe)
-	v.attr("extern", n.Extern)
 	v.attr("builtin", n.Builtin)
 }
 

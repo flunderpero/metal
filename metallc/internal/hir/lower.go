@@ -206,7 +206,7 @@ func (lw *lowerer) lowerTypeParam(id parsetree.NodeID) *TypeParam {
 func (lw *lowerer) lowerStruct(id parsetree.NodeID, k parsetree.Struct) *Struct {
 	s := &Struct{
 		origin: origin{lw.buildOrigin(id)}, Name: lowerName(k.Name), TypeParams: nil, Fields: nil,
-		Pub: k.Pub, Nocopy: k.Nocopy, Sync: SyncMode(k.Sync), Unsafe: k.Unsafe, Extern: k.Extern,
+		Pub: k.Pub, Nocopy: k.Nocopy, Sync: SyncMode(k.Sync), Unsafe: k.Unsafe,
 		Builtin: k.Builtin,
 	}
 	for _, tp := range k.TypeParams {

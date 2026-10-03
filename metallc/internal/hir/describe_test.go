@@ -81,7 +81,6 @@ func TestDescribe(t *testing.T) {
 					"Nocopy bool",
 					"Sync hir.SyncMode",
 					"Unsafe bool",
-					"Extern bool",
 					"Builtin bool",
 				},
 			},
