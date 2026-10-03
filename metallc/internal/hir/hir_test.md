@@ -511,6 +511,28 @@ let x = if c {
 }
 ```
 
+**An unsafe call or array inside a larger expression keeps its parentheses**
+
+`unsafe` applies to everything to its right. Without them,
+`(unsafe raw()).twice()` would be `unsafe raw().twice()`, an unsafe call of
+`twice`.
+
+```metall module
+fun main() void {
+    let a = (unsafe raw()).twice()
+    let b = (unsafe raw()).n + 1
+    mut buf = (unsafe [4 uninit U64])[..]
+}
+```
+
+```desugared
+fun main() void {
+    let a = (unsafe raw()).twice()
+    let b = (unsafe raw()).n + 1
+    mut buf = (unsafe [4 uninit U64])[..]
+}
+```
+
 ## Match
 
 **Or-patterns, bindings, and guards round-trip**
@@ -605,4 +627,46 @@ Module(fileName="test.met",name="test",main=true)
         value=Ident(name="e")
       exprs[1]=Return()
         value=Ident(name="__try_e")
+```
+
+**A try inside a larger expression keeps its parentheses**
+
+A `try` takes everything to its right as its subject. Without them,
+`(try parse()).small()` would be `try parse().small()`, and the `else` after
+`(try parse())` would belong to the inner `try`.
+
+```metall module
+fun first() !Int {
+    try (try parse()).small() else {
+        return Bad.bad
+    }
+}
+
+fun second() !Int {
+    try (try parse()) else {
+        return Bad.bad
+    }
+}
+
+fun third() !Int {
+    (try parse()) + 1
+}
+```
+
+```desugared
+fun first() !Int {
+    try (try parse()).small() else {
+        return Bad.bad
+    }
+}
+
+fun second() !Int {
+    try (try parse()) else {
+        return Bad.bad
+    }
+}
+
+fun third() !Int {
+    (try parse()) + 1
+}
 ```

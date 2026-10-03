@@ -365,7 +365,13 @@ func (p *metallPrinter) writeStmt(e Expr) { //nolint:funlen // one case per stat
 }
 
 func (p *metallPrinter) writeTry(e *Try) {
-	s := "try " + p.formatExpr(e.Subject, 0)
+	subject := p.formatExpr(e.Subject, 0)
+	// A try inside a try is parenthesized, so an `is` or an `else` after it
+	// stays with the try it was written for.
+	if _, nested := e.Subject.(*Try); nested {
+		subject = "(" + subject + ")"
+	}
+	s := "try " + subject
 	if e.Is != nil {
 		s += " is " + p.formatTypeExpr(e.Is)
 	}
@@ -515,6 +521,11 @@ func (p *metallPrinter) formatExpr(e Expr, minPrec int) string { //nolint:funlen
 			s = "unsafe "
 		}
 		s += p.formatExpr(e.Callee, unaryPrec+1) + "(" + p.formatArgs(e.Args) + ")"
+		// `unsafe` takes everything to its right, so an operator or a postfix
+		// after the call would be read into it.
+		if e.Unsafe && minPrec > 0 {
+			return "(" + s + ")"
+		}
 		return s
 	case *Construct:
 		return p.formatTypeExpr(e.Type) + "(" + p.formatArgs(e.Args) + ")"
@@ -546,9 +557,15 @@ func (p *metallPrinter) formatExpr(e Expr, minPrec int) string { //nolint:funlen
 			s = "unsafe "
 		}
 		if e.Fill != nil {
-			return fmt.Sprintf("%s[%s of %s]", s, p.formatTypeExpr(e.Len), p.formatExpr(e.Fill, 0))
+			s = fmt.Sprintf("%s[%s of %s]", s, p.formatTypeExpr(e.Len), p.formatExpr(e.Fill, 0))
+		} else {
+			s = fmt.Sprintf("%s[%s uninit %s]", s, p.formatTypeExpr(e.Len), p.formatTypeExpr(e.Elem))
 		}
-		return fmt.Sprintf("%s[%s uninit %s]", s, p.formatTypeExpr(e.Len), p.formatTypeExpr(e.Elem))
+		// As for a call, `unsafe` would read a postfix after the array into it.
+		if e.Unsafe && minPrec > 0 {
+			return "(" + s + ")"
+		}
+		return s
 	case *Closure:
 		return p.formatClosure(e)
 	case *If, *Match, *Try, *Loop, *ForIn, *Block, *Let, *AllocatorLet, *Assign,
@@ -557,7 +574,13 @@ func (p *metallPrinter) formatExpr(e Expr, minPrec int) string { //nolint:funlen
 		// argument) print on their own lines via a nested renderer.
 		nested := &metallPrinter{sb: strings.Builder{}, indent: p.indent}
 		nested.writeStmt(e)
-		return strings.TrimSpace(strings.TrimPrefix(nested.sb.String(), strings.Repeat("    ", p.indent)))
+		s := strings.TrimSpace(strings.TrimPrefix(nested.sb.String(), strings.Repeat("    ", p.indent)))
+		// A try takes everything to its right as its subject, so an operator
+		// or a postfix after it would be read into it.
+		if _, isTry := e.(*Try); isTry && minPrec > 0 {
+			return "(" + s + ")"
+		}
+		return s
 	default:
 		panic(base.Errorf("cannot print expr %T", e))
 	}
