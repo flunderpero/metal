@@ -21,30 +21,53 @@ import (
 )
 
 func TestLifetimeMD(t *testing.T) {
-	mdtest.RunFile(t, mdtest.File("lifetime_test.md"), mdtest.RunFunc(runLifetimeTest))
+	path := mdtest.File("lifetime_test.md")
+	mdtest.RunFile(t, path, newLifetimeRunner(t, path))
 }
 
-var lifetimeModuleFilePaths = map[string]string{ //nolint:gochecknoglobals
-	"lib": "lib/lib.met",
+// The suite's fixture modules, which every module case may import.
+type lifetimeRunner struct {
+	fixtures map[string]string
 }
 
-// lifetimeModuleContents is populated by setup test cases from the MD file.
-var lifetimeModuleContents = map[string]string{} //nolint:gochecknoglobals
+// Collect every fixture module the suite declares.
+//
+// A `module.<name>` fence is a module in the include path, dots standing for
+// path separators, so `module.lib` is the lib/lib.met a case reaches with
+// `use lib`. The fences are read from the whole file up front, not from the
+// case that carries them, so a case run alone still finds them.
+func newLifetimeRunner(t *testing.T, path string) *lifetimeRunner {
+	t.Helper()
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtures := map[string]string{}
+	for _, tc := range mdtest.Parse(string(content)) {
+		for lang, body := range tc.Want {
+			name, isModule := strings.CutPrefix(lang, "module.")
+			if !isModule {
+				continue
+			}
+			fixtures["lib/"+strings.ReplaceAll(name, ".", "/")+".met"] = body
+		}
+	}
+	return &lifetimeRunner{fixtures: fixtures}
+}
 
-func runLifetimeTest(t *testing.T, assert base.Assert, tc mdtest.TestCase) (results map[string]string) {
+func (r *lifetimeRunner) Run(t *testing.T, assert base.Assert, tc mdtest.TestCase) (results map[string]string) {
 	t.Helper()
 	// Fail the case alone so that one panicking case still leaves the rest of
 	// the suite graded.
 	defer func() {
-		if r := recover(); r != nil {
-			t.Errorf("pipeline panicked: %v\n%s", r, debug.Stack())
+		if recovered := recover(); recovered != nil {
+			t.Errorf("pipeline panicked: %v\n%s", recovered, debug.Stack())
 		}
 	}()
 	results = map[string]string{}
-
+	// Module fences are inputs, not expectations: pass them through.
 	for lang, content := range tc.Want {
-		if tag, ok := strings.CutPrefix(lang, "module."); ok {
-			lifetimeModuleContents[tag] = content
+		if strings.HasPrefix(lang, "module.") {
 			results[lang] = content
 		}
 	}
@@ -53,7 +76,7 @@ func runLifetimeTest(t *testing.T, assert base.Assert, tc mdtest.TestCase) (resu
 		return results
 	}
 	if slices.Contains(tc.Tags, "module") {
-		return runLifetimeModuleTest(assert, tc, results)
+		return r.runLifetimeModuleTest(assert, tc, results)
 	}
 	return runLifetimeStmtTest(assert, tc, results)
 }
@@ -97,14 +120,9 @@ func runLifetimeStmtTest(assert base.Assert, tc mdtest.TestCase, results map[str
 // runLifetimeModuleTest runs a whole-module case, resolving `use` imports
 // from the suite's module fences and the repository's lib directory. It
 // mirrors the driver's front half (compiler.Compile) up to MIR.
-func runLifetimeModuleTest(assert base.Assert, tc mdtest.TestCase, results map[string]string) map[string]string {
-	files := map[string]string{}
-	for tag, path := range lifetimeModuleFilePaths {
-		if content, ok := lifetimeModuleContents[tag]; ok {
-			files[path] = content
-		}
-	}
-
+func (r *lifetimeRunner) runLifetimeModuleTest(
+	assert base.Assert, tc mdtest.TestCase, results map[string]string,
+) map[string]string {
 	source := base.NewSource("test.met", "main", true, []rune(tc.Input))
 	parser := parsetree.NewParser(token.Lex(source), parsetree.NewTree(1))
 	moduleID, ok := parser.ParseModule()
@@ -112,7 +130,7 @@ func runLifetimeModuleTest(assert base.Assert, tc mdtest.TestCase, results map[s
 	assert.Equal(0, len(parser.Diagnostics), "parsing failed:\n%s", parser.Diagnostics)
 
 	readFile := func(path string) ([]byte, error) {
-		if content, isFence := files[path]; isFence {
+		if content, isFence := r.fixtures[path]; isFence {
 			return []byte(content), nil
 		}
 		return os.ReadFile("../../../" + path)

@@ -2,6 +2,7 @@ package macros
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -12,10 +13,6 @@ import (
 	mdtest "github.com/flunderpero/metall/metallc/internal/test"
 	"github.com/flunderpero/metall/metallc/internal/token"
 )
-
-// macroModuleContents accumulates the `module.<name>` fences of the suite: a
-// setup case declares the macro modules every later case imports.
-var macroModuleContents = map[string]string{} //nolint:gochecknoglobals
 
 // macroModulePath is where a `module.<tag>` fence is served from. A dotted
 // tag is a library module (`module.std.comp` serves `use std.comp`), a plain
@@ -31,14 +28,41 @@ func macroModulePath(tag string) string {
 // fence stands in for compiling and running the macro program, so the suite
 // covers expansion and not code generation.
 func TestMacroMD(t *testing.T) {
-	mdtest.RunFile(t, mdtest.File("macro_test.md"), mdtest.RunFunc(runMacroTest))
+	path := mdtest.File("macro_test.md")
+	mdtest.RunFile(t, path, newMacroRunner(t, path))
 }
 
-func runMacroTest(_ *testing.T, assert base.Assert, tc mdtest.TestCase) map[string]string {
+// The suite's macro modules, keyed by the path they are served from.
+type macroRunner struct {
+	files map[string]string
+}
+
+// Collect every `module.<name>` fence of the suite.
+//
+// The fences are read from the whole file up front, not from the setup case
+// that carries them, so a case run alone still finds them.
+func newMacroRunner(t *testing.T, path string) *macroRunner {
+	t.Helper()
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	for _, tc := range mdtest.Parse(string(content)) {
+		for lang, body := range tc.Want {
+			if tag, isModule := strings.CutPrefix(lang, "module."); isModule {
+				files[macroModulePath(tag)] = body
+			}
+		}
+	}
+	return &macroRunner{files: files}
+}
+
+func (r *macroRunner) Run(_ *testing.T, assert base.Assert, tc mdtest.TestCase) map[string]string {
 	results := map[string]string{}
+	// Module fences are inputs, not expectations: pass them through.
 	for lang, content := range tc.Want {
-		if tag, isModule := strings.CutPrefix(lang, "module."); isModule {
-			macroModuleContents[tag] = content
+		if strings.HasPrefix(lang, "module.") {
 			results[lang] = content
 		}
 	}
@@ -46,10 +70,6 @@ func runMacroTest(_ *testing.T, assert base.Assert, tc mdtest.TestCase) map[stri
 		return results
 	}
 
-	files := map[string]string{}
-	for tag, content := range macroModuleContents {
-		files[macroModulePath(tag)] = content
-	}
 	source := base.NewSource("test.met", "main", true, []rune(tc.Input))
 	tree := parsetree.NewTree(1)
 	parser := parsetree.NewParser(token.Lex(source), tree)
@@ -57,7 +77,7 @@ func runMacroTest(_ *testing.T, assert base.Assert, tc mdtest.TestCase) map[stri
 	assert.Equal(0, len(parser.Diagnostics), "parsing failed:\n%s", parser.Diagnostics)
 
 	readFile := func(path string) ([]byte, error) {
-		content, found := files[path]
+		content, found := r.files[path]
 		if !found {
 			return nil, fmt.Errorf("file not found: %s", path)
 		}
