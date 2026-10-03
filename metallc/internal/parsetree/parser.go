@@ -52,7 +52,7 @@ func (p *Parser) ParseDecls() ([]NodeID, bool) {
 			return decls, result
 		}
 		switch {
-		case p.lookAheadDecl(token.Fun, token.Pub, token.Unsync, token.Unsafe):
+		case p.lookAheadDecl(token.Fun, token.Pub, token.Sync, token.Unsync, token.Unsafe):
 			if fun, ok := p.ParseFun(); ok {
 				decls = append(decls, fun)
 			}
@@ -276,7 +276,12 @@ func (p *Parser) ParseExternFun() (NodeID, bool) {
 
 func (p *Parser) ParseFun() (NodeID, bool) {
 	pub := p.lookAheadConsume(token.Pub)
-	sync := p.parseSyncMode()
+	// A function is sync whenever its parameters and return type are, so
+	// `unsync` is the only one of the pair a declaration can state.
+	sync := SyncNone
+	if p.lookAheadConsume(token.Unsync) {
+		sync = SyncUnsync
+	}
 	unsafe := p.lookAheadConsume(token.Unsafe)
 	decl, startSpan, ok := p.parseFunDecl()
 	if !ok {

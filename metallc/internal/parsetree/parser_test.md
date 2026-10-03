@@ -2368,6 +2368,34 @@ Module(fileName="test.met",name="test",main=true)
     block=Block()
 ```
 
+**Pub unsync unsafe fun**
+
+```metall module
+pub unsync unsafe fun foo() void {}
+```
+
+```ast
+Module(fileName="test.met",name="test",main=true)
+  decls=Fun(name="foo",pub=true,unsync=true)
+    returnType=SimpleType(name="void")
+    block=Block()
+```
+
+**A fun declaration cannot be `sync`**
+
+A function is sync whenever its parameters and return type are, so `unsync`
+is the only one of the pair a declaration states.
+
+```metall module
+pub sync fun foo() void {}
+```
+
+```error
+test.met:1:5: unexpected token: expected <fun>, got <sync>
+    pub sync fun foo() void {}
+        ^^^^
+```
+
 **Pub extern fun**
 
 ```metall module

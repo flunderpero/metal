@@ -402,7 +402,7 @@ module.exports = grammar({
         PREC.POSTFIX + 1,
         seq(
           optional("pub"),
-          optional(choice("sync", "unsync")),
+          optional("unsync"),
           optional("unsafe"),
           "fun",
           field("name", $.function_name),
