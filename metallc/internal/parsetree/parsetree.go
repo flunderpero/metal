@@ -2142,6 +2142,10 @@ func (a *Tree) unlinkChild(parent *Node, childID NodeID) { //nolint:funlen,gocyc
 		}
 		return s
 	}
+	// A list that runs parallel to another (`ArgNames` beside `Args`,
+	// `NoescapeParams` beside `ParamTypes`) loses the entry at the same index,
+	// or from there on each entry would describe its neighbour. ArgNames is
+	// nil when no argument is named.
 	switch k := parent.Kind.(type) {
 	case Discard:
 		required(k.Value)
@@ -2155,6 +2159,9 @@ func (a *Tree) unlinkChild(parent *Node, childID NodeID) { //nolint:funlen,gocyc
 		required(k.Expr)
 	case Call:
 		required(k.Callee)
+		if i := slices.Index(k.Args, childID); i >= 0 && k.ArgNames != nil {
+			k.ArgNames = slices.Delete(k.ArgNames, i, i+1)
+		}
 		k.Args = removeFromSlice(k.Args)
 		parent.Kind = k
 	case Deref:
@@ -2222,6 +2229,9 @@ func (a *Tree) unlinkChild(parent *Node, childID NodeID) { //nolint:funlen,gocyc
 		parent.Kind = k
 	case FunType:
 		required(k.ReturnType)
+		if i := slices.Index(k.ParamTypes, childID); i >= 0 {
+			k.NoescapeParams = slices.Delete(k.NoescapeParams, i, i+1)
+		}
 		k.ParamTypes = removeFromSlice(k.ParamTypes)
 		parent.Kind = k
 	case FunParam:
@@ -2248,6 +2258,9 @@ func (a *Tree) unlinkChild(parent *Node, childID NodeID) { //nolint:funlen,gocyc
 		k.Variants = removeFromSlice(k.Variants)
 		parent.Kind = k
 	case EnumVariant:
+		if i := slices.Index(k.Args, childID); i >= 0 && k.ArgNames != nil {
+			k.ArgNames = slices.Delete(k.ArgNames, i, i+1)
+		}
 		k.Args = removeFromSlice(k.Args)
 		if k.Tag != nil && *k.Tag == childID {
 			k.Tag = nil
@@ -2270,6 +2283,9 @@ func (a *Tree) unlinkChild(parent *Node, childID NodeID) { //nolint:funlen,gocyc
 		parent.Kind = k
 	case TypeConstruction:
 		required(k.Target)
+		if i := slices.Index(k.Args, childID); i >= 0 && k.ArgNames != nil {
+			k.ArgNames = slices.Delete(k.ArgNames, i, i+1)
+		}
 		k.Args = removeFromSlice(k.Args)
 		parent.Kind = k
 	case ArrayConstruction:

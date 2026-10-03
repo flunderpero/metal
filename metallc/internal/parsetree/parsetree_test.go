@@ -197,6 +197,67 @@ func TestTreeDelete(t *testing.T) {
 		assert.Equal(hi, *got.Hi)
 	})
 
+	t.Run("delete a fun type param with its noescape flag", func(t *testing.T) {
+		t.Parallel()
+		assert := base.NewAssert(t)
+		a := NewTree(1)
+		plain := a.NewSimpleType(Name{"Int", makeSpan(), false}, nil, makeSpan())
+		pointee := a.NewSimpleType(Name{"Int", makeSpan(), false}, nil, makeSpan())
+		ref := a.NewRefType(pointee, false, makeSpan())
+		ret := a.NewSimpleType(Name{"void", makeSpan(), false}, nil, makeSpan())
+		funType := a.NewFunType([]NodeID{plain, ref}, ret, SyncNone, []bool{false, true}, false, makeSpan())
+		a.DeleteNode(plain)
+		got := base.Cast[FunType](a.Node(funType).Kind)
+		assert.Equal([]NodeID{ref}, got.ParamTypes)
+		assert.Equal([]bool{true}, got.NoescapeParams)
+	})
+
+	t.Run("delete a call argument with its name", func(t *testing.T) {
+		t.Parallel()
+		assert := base.NewAssert(t)
+		a := NewTree(1)
+		callee := a.NewIdent("f", nil, makeSpan())
+		positional := a.NewInt(nil, makeSpan())
+		named := a.NewInt(nil, makeSpan())
+		name := Name{"n", makeSpan(), false}
+		call := a.NewCall(callee, []NodeID{positional, named}, []*Name{nil, &name}, false, makeSpan())
+		a.DeleteNode(positional)
+		got := base.Cast[Call](a.Node(call).Kind)
+		assert.Equal([]NodeID{named}, got.Args)
+		assert.Equal([]*Name{&name}, got.ArgNames)
+	})
+
+	t.Run("delete a construction argument with its name", func(t *testing.T) {
+		t.Parallel()
+		assert := base.NewAssert(t)
+		a := NewTree(1)
+		target := a.NewIdent("Point", nil, makeSpan())
+		positional := a.NewInt(nil, makeSpan())
+		named := a.NewInt(nil, makeSpan())
+		name := Name{"y", makeSpan(), false}
+		construction := a.NewTypeConstruction(target, []NodeID{positional, named}, []*Name{nil, &name}, makeSpan())
+		a.DeleteNode(positional)
+		got := base.Cast[TypeConstruction](a.Node(construction).Kind)
+		assert.Equal([]NodeID{named}, got.Args)
+		assert.Equal([]*Name{&name}, got.ArgNames)
+	})
+
+	t.Run("delete an enum variant's associated value with its name", func(t *testing.T) {
+		t.Parallel()
+		assert := base.NewAssert(t)
+		a := NewTree(1)
+		positional := a.NewInt(nil, makeSpan())
+		named := a.NewInt(nil, makeSpan())
+		name := Name{"code", makeSpan(), false}
+		variant := a.NewEnumVariant(
+			Name{"bad", makeSpan(), false}, []NodeID{positional, named}, []*Name{nil, &name}, nil, makeSpan(),
+		)
+		a.DeleteNode(positional)
+		got := base.Cast[EnumVariant](a.Node(variant).Kind)
+		assert.Equal([]NodeID{named}, got.Args)
+		assert.Equal([]*Name{&name}, got.ArgNames)
+	})
+
 	t.Run("DeleteNode removes descendants too", func(t *testing.T) {
 		t.Parallel()
 		assert := base.NewAssert(t)
