@@ -92,17 +92,19 @@
 // replays the effects like any call: what the body writes through one
 // capture into what another points at lands where both are known. A call
 // through a fun value knows nothing about the body behind it and gets the
-// worst the type allows: it reads every capture one dereference in and writes
-// into none.
+// worst the type allows: it reads every capture one dereference in, for the
+// result alone, and writes into none.
 //
 // One rule is left over, and it is the one thing a fun type does not say: a
-// closure body must not store a REFERENCE argument into one of its captures.
-// A value argument is copied there and harms nothing. Since no reference can
-// go there, a call deposits nothing into the captures, whoever the callee is.
-// checkContextRules reports a body that breaks it, at the parameter it
-// stored.
+// closure body must not pass a REFERENCE between its captures and its
+// arguments. It may neither store an argument into a capture nor store what a
+// capture points at into an argument. A value is copied and harms nothing.
+// So a call deposits nothing into the captures and nothing captured into the
+// arguments, whoever the callee is. checkContextRules reports a body that
+// breaks it, at the parameter involved.
 //
-//	fun[&mut cell](s &Int) void { cell.* = s }   -- rejected at `s`
+//	fun[&mut cell](s &Int) void { cell.* = s }          -- rejected at `s`
+//	fun[&local](out &mut &Int) void { out.* = local }   -- rejected at `out`
 //	let upper = fun[@outer](s Str) Str { s.repeat(1, @outer) }
 //	upper("ab".repeat(2, @inner))                -- `s` cannot be kept: `@inner` may be shorter
 //
@@ -1264,10 +1266,10 @@ type narration struct {
 //	keep(&mut y, &z)      -- reach(slot of y) grows by {slot of z}: STORE
 //	                      -- and not by {slot of y}: a `&mut &Int` is no `&Int`
 //
-// The two context rules are what keep a called fun value out of this: it
-// cannot keep an argument and cannot hand back its own context, so only what
-// its captures point at is in play, and only the arguments' own types say
-// where a write can land.
+// The context rules are what keep a called fun value out of this: it cannot
+// keep an argument, cannot hand back its own context and cannot store what it
+// captured into an argument. So what its captures point at is in play for the
+// result alone, and only the arguments' own types say where a write can land.
 //
 // A `noescape` parameter is written through but not read. The result also
 // reaches unknown memory: an extern function returns memory the language
@@ -1351,21 +1353,6 @@ func (g *graph) unknownCall( //nolint:funlen // one linear rule, split by commen
 			}
 		}
 	}
-	// The called value itself. A fun value points at the storage holding its
-	// captures, and a call can hand back what they point at but never that
-	// storage, so the value is read one dereference in. None of it is a
-	// destination, because a closure may not keep what it is given.
-	//
-	//	fun apply(f fun() &Int) &Int { f() }    -- f's captures: the result is {0,1}
-	//
-	// A fun value another call handed back is read the same way. A closure
-	// that captured an argument has to live somewhere that call was handed,
-	// an arena or a `&mut`, and the call's own writes put the argument there.
-	//
-	//	fun run(p &Int, mk fun(&Int, Arena) fun() &Int, @a Arena) &Int {
-	//	    mk(p, @a)()      -- the closure is in @a, and @a reaches what p points at
-	//	}
-	readAny(callee.deref().reachable())
 	// An unknown body can re-tag any union it can write to, which is every
 	// argument whose type leads to one, and everything a fun value carries.
 	retags := Regions{}
@@ -1394,6 +1381,22 @@ func (g *graph) unknownCall( //nolint:funlen // one linear rule, split by commen
 	for _, w := range writable.sorted() {
 		g.store(Regions{w: nil}, fitting(holds[w]), escMutation, site.Span(), steps.stored)
 	}
+	// The called value itself. A fun value points at the storage holding its
+	// captures, and a call can hand back what they point at but never that
+	// storage, so the value is read one dereference in. It is read after the
+	// stores, for the result alone: a closure may not keep what it is given,
+	// and may not store what it captured into what it is given.
+	//
+	//	fun apply(f fun() &Int) &Int { f() }    -- f's captures: the result is {0,1}
+	//
+	// A fun value another call handed back is read the same way. A closure
+	// that captured an argument has to live somewhere that call was handed,
+	// an arena or a `&mut`, and the call's own writes put the argument there.
+	//
+	//	fun run(p &Int, mk fun(&Int, Arena) fun() &Int, @a Arena) &Int {
+	//	    mk(p, @a)()      -- the closure is in @a, and @a reaches what p points at
+	//	}
+	readAny(callee.deref().reachable())
 	if !carries(site.Type()) {
 		return Regions{}
 	}
@@ -1613,17 +1616,19 @@ func (g *graph) checkNoescapeParams() {
 	}
 }
 
-// Report a closure body that stores a reference argument into a capture.
+// Report a closure body that passes a reference between its captures and its
+// arguments, in either direction.
 //
 // A closure is the one value in Metall carrying storage its type does not
-// name, so the caller of `fun(&Int) void` cannot see where the captures live
-// or how long they last. Keeping references out of them is what lets a call
-// know nothing about the closure behind the value.
+// name, so the caller of `fun(&Int) void` cannot see where the captures live,
+// how long they last or what they point at. Keeping the two apart is what
+// lets a call know nothing about the closure behind the value.
 //
-//	fun[&mut cell](s &Int) void { cell.* = s }   -- a reference lands there: rejected here
-//	fun[&mut slot](v Int) void { slot.* = v }    -- a copy lands there: fine
-//	fun[@a](s Str) Str { s.repeat(1, @a) }       -- reads and allocates: fine
-//	fun[outer]() &Int { outer }                  -- hands back what it captured: fine
+//	fun[&mut cell](s &Int) void { cell.* = s }          -- an argument lands in a capture: rejected here
+//	fun[&local](out &mut &Int) void { out.* = local }   -- a capture lands in an argument: rejected here
+//	fun[&mut slot](v Int) void { slot.* = v }           -- a copy lands there: fine
+//	fun[@a](s Str) Str { s.repeat(1, @a) }              -- reads and allocates: fine
+//	fun[outer]() &Int { outer }                         -- hands back what it captured: fine
 //
 // Handing something back is not restricted, because a fun value carries its
 // captures wherever it goes and the ordinary rules already follow them.
@@ -1633,15 +1638,16 @@ func (g *graph) checkContextRules() {
 		return
 	}
 	for _, target := range sortedSlots(g.effects.Writes) {
-		if target.index != 0 {
-			continue
-		}
 		for _, src := range sortedSlots(g.effects.Writes[target]) {
-			if src.index == 0 {
-				continue
+			switch {
+			case target.index == 0 && src.index != 0:
+				g.reportAt(f.Params[src.index].Origin.Span, fmt.Sprintf(
+					"parameter %q must not escape through a capture", f.Params[src.index].Name), nil)
+			case target.index != 0 && src.index == 0:
+				g.reportAt(f.Params[target.index].Origin.Span, fmt.Sprintf(
+					"capture %q must not escape through parameter %q",
+					envFields(f.Params[0].Type)[src.capture].Name, f.Params[target.index].Name), nil)
 			}
-			g.reportAt(f.Params[src.index].Origin.Span, fmt.Sprintf(
-				"parameter %q must not escape through a capture", f.Params[src.index].Name), nil)
 		}
 	}
 }

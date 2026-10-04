@@ -7349,11 +7349,12 @@ fun main() void {
 ```error
 ```
 
-**a capture written through a `&mut` argument of a called fun value escapes**
+**a closure body must not store what it captured into one of its arguments**
 
-The closure never returns its capture, it writes it through a `&mut` parameter.
-`local` is nowhere in the argument list of `sink_it`, so the capture is the only
-route by which it reaches `sink`, and it reaches it all the same.
+The closure writes `local` through its `&mut` parameter. Nothing in
+`fun(&mut &Int) void` says what a closure captured, so `sink_it` could never
+tell that `sink` comes to point at `local`. The rule is stated here, at the
+closure, and a closure hands out what it captured only as its result.
 
 ```metall module
 let g0 = 0
@@ -7371,27 +7372,77 @@ fun main() void { DebugIntern.print_int(leak()) }
 ```
 
 ```error
-test.met:7:21: reference escaping its allocation scope (via mutation of outer variable)
+test.met:7:29: capture "local" must not escape through parameter "out"
             mut local = 5
             let g = fun[&local](out &mut &Int) void { out.* = local }
-                        ^^^^^^
+                                ^^^^^^^^^^^^^
             sink_it(g, &mut sink)
-    trace:
-      test.met:7:21: borrowed here
-                let g = fun[&local](out &mut &Int) void { out.* = local }
-                            ^^^^^^
-      test.met:7:17: captured by a closure here
-                let g = fun[&local](out &mut &Int) void { out.* = local }
-                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-      test.met:7:9: stored into `g` here
-                let g = fun[&local](out &mut &Int) void { out.* = local }
-                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-      test.met:8:17: passed to `main.sink_it` here
-                sink_it(g, &mut sink)
-                        ^
-      test.met:8:9: escapes here
-                sink_it(g, &mut sink)
-                ^^^^^^^^^^^^^^^^^^^^^
+```
+
+**storing a captured value into an argument is fine**
+
+Only a reference is restricted. `n` is copied into `out`, so nothing the closure
+captured can be reached through it.
+
+```metall
+{
+    fun fill(f fun(&mut Int) void, out &mut Int) void { f(out) }
+    fun main_() void {
+        let n = 5
+        mut total = 0
+        fill(fun[n](out &mut Int) void { out.* = n }, &mut total)
+    }
+}
+```
+
+```error
+```
+
+**what a closure captured does not have to outlive what it is handed**
+
+`word` lives in `@short` and `sw` outlives it. The closure may read `word` and
+write through `sw`, and it may not leave `word` behind in `sw`, so the two
+lifetimes have nothing to do with each other.
+
+```metall
+{
+    fun fill(f fun(noescape &mut StrWriter) void, sw &mut StrWriter) void { f(sw) }
+    fun write_word(sw &mut StrWriter) void {
+        let @short = Arena()
+        let word = @short.slice(4, U8(65))
+        fill(fun[word](sw &mut StrWriter) void {
+            unsafe sw.write_utf8_unchecked(word)
+        }, sw)
+    }
+}
+```
+
+```error
+```
+
+**the same holds for a result built from what the closure wrote**
+
+`build` hands back a `Str` in `@a`. It points at nothing the closure captured,
+so `word` may die before it.
+
+```metall
+{
+    fun build(f fun(noescape &mut StrWriter) void, @a Arena) Str {
+        let sw = StrWriter.new(32, @a)
+        f(sw)
+        sw.as_str()
+    }
+    fun build_word(@a Arena) Str {
+        let @short = Arena()
+        let word = @short.slice(4, U8(65))
+        build(fun[word](sw &mut StrWriter) void {
+            unsafe sw.write_utf8_unchecked(word)
+        }, @a)
+    }
+}
+```
+
+```error
 ```
 
 **a slice handed back by a called fun value still covers the array it was cut from**
