@@ -504,13 +504,16 @@ func CompileAndRun(
 ) (exitCode int, output string, err error) {
 	runOpts := opts
 	if runOpts.Output == "" {
-		runOpts.Output = "/tmp/metallc"
-	}
-	defer func() {
-		if opts.Output == "" {
-			os.Remove(runOpts.Output) //nolint:errcheck,gosec
+		// Each run builds into a directory of its own, so runs side by side
+		// never overwrite or delete each other's executable.
+		dir, err := os.MkdirTemp("", "metallc-run-*")
+		if err != nil {
+			return 0, "", base.WrapErrorf(err, "failed to create temp dir for the executable")
 		}
-	}()
+		defer os.RemoveAll(dir) //nolint:errcheck
+		name := filepath.Base(source.FileName)
+		runOpts.Output = filepath.Join(dir, strings.TrimSuffix(name, filepath.Ext(name)))
+	}
 	if len(programArgs) > 0 && opts.Target.IsWasm() {
 		return 0, "", base.Errorf("a wasm program takes no arguments, got %q", strings.Join(programArgs, " "))
 	}
