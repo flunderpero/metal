@@ -6811,50 +6811,50 @@ test.met:5:21: reference escaping its allocation scope (via block result)
 
 **a capture survives reading the closure's holder through a reference**
 
-A closure keeps its capture however the value holding it is reached, including
-through a reference to that holder.
+`mk` may put `c` into an `H` in `@a` and hand back a reference to it. A closure
+keeps its capture however the value holding it is reached, including through a
+reference to that holder.
 
 ```metall
 {
     struct H { f fun() &Int }
-    fun leak(mk fun(fun() &Int) &H) &Int {
+    fun leak(mk fun(fun() &Int, Arena) &H) &Int {
+        let @a = Arena()
         mut x = 1
         let c = fun[&x]() &Int { x }
-        let h = mk(c)
+        let h = mk(c, @a)
         h.f()
     }
 }
 ```
 
 ```error
-test.met:5:21: reference escaping its allocation scope (via block result)
+test.met:6:21: reference escaping its allocation scope (via block result)
             mut x = 1
             let c = fun[&x]() &Int { x }
                         ^^
-            let h = mk(c)
+            let h = mk(c, @a)
     trace:
-      test.met:5:21: borrowed here
+      test.met:6:21: borrowed here
                 let c = fun[&x]() &Int { x }
                             ^^
-      test.met:5:17: captured by a closure here
+      test.met:6:17: captured by a closure here
                 let c = fun[&x]() &Int { x }
                         ^^^^^^^^^^^^^^^^^^^^
-      test.met:5:9: stored into `c` here
+      test.met:6:9: stored into `c` here
                 let c = fun[&x]() &Int { x }
                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-      test.met:6:20: passed to a called fun value here
-                let h = mk(c)
+      test.met:7:20: passed to a called fun value here
+                let h = mk(c, @a)
                            ^
-      test.met:6:17: returned by a called fun value here
-                let h = mk(c)
-                        ^^^^^
-      test.met:6:9: stored into `h` here
-                let h = mk(c)
-                ^^^^^^^^^^^^^
-      test.met:7:9: returned by a called fun value here
-                h.f()
-                ^^^^^
-      test.met:7:9: escapes here
+      test.met:7:17: written through a called fun value here
+                let h = mk(c, @a)
+                        ^^^^^^^^^
+      test.met:4:9: stored into `@a` here
+                let @a = Arena()
+                ^^^^^^^^^^^^^^^^
+      ... 4 more steps
+      test.met:8:9: escapes here
                 h.f()
                 ^^^^^
 ```
@@ -6969,6 +6969,163 @@ test.met:7:21: reference escaping its allocation scope (via block result)
                 ^^^^^^^^^^
 ```
 
+**a fun value handed nowhere to keep its argument cannot hand it back inside a holder**
+
+`mk` gets `c` and nothing else: no arena and no `&mut`. A fun value may not keep
+what it is given, so the `H` it hands back does not hold `c`, and `h.f()` does
+not return `&x`.
+
+```metall
+{
+    struct H { f fun() &Int }
+    fun no_leak(mk fun(fun() &Int) &H) &Int {
+        mut x = 1
+        let c = fun[&x]() &Int { x }
+        let h = mk(c)
+        h.f()
+    }
+}
+```
+
+```error
+```
+
+**a closure keeps its captures inside a struct parameter**
+
+`call` gets the struct by value and calls the closure in it. The struct also
+holds `p`, which changes nothing: the closure still returns `&x`.
+
+```metall
+{
+    struct Both {
+        f fun() &Int
+        p &Int
+    }
+    fun call(b Both) &Int { b.f() }
+    fun leak(p &Int) &Int {
+        mut x = 1
+        let c = fun[&x]() &Int { x }
+        call(Both(c, p))
+    }
+}
+```
+
+```error
+test.met:9:21: reference escaping its allocation scope (via block result)
+            mut x = 1
+            let c = fun[&x]() &Int { x }
+                        ^^
+            call(Both(c, p))
+    trace:
+      test.met:9:21: borrowed here
+                let c = fun[&x]() &Int { x }
+                            ^^
+      test.met:9:17: captured by a closure here
+                let c = fun[&x]() &Int { x }
+                        ^^^^^^^^^^^^^^^^^^^^
+      test.met:9:9: stored into `c` here
+                let c = fun[&x]() &Int { x }
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:10:14: passed to `test.__stmt.call` here
+                call(Both(c, p))
+                     ^^^^^^^^^^
+      test.met:10:9: returned from `test.__stmt.call` here
+                call(Both(c, p))
+                ^^^^^^^^^^^^^^^^
+      test.met:10:9: escapes here
+                call(Both(c, p))
+                ^^^^^^^^^^^^^^^^
+```
+
+**a closure keeps its captures inside a struct passed by reference**
+
+```metall
+{
+    struct H { f fun() &Int }
+    fun call(h &H) &Int { h.f() }
+    fun leak() &Int {
+        mut x = 1
+        let c = fun[&x]() &Int { x }
+        let h = H(c)
+        call(&h)
+    }
+}
+```
+
+```error
+test.met:6:21: reference escaping its allocation scope (via block result)
+            mut x = 1
+            let c = fun[&x]() &Int { x }
+                        ^^
+            let h = H(c)
+    trace:
+      test.met:6:21: borrowed here
+                let c = fun[&x]() &Int { x }
+                            ^^
+      test.met:6:17: captured by a closure here
+                let c = fun[&x]() &Int { x }
+                        ^^^^^^^^^^^^^^^^^^^^
+      test.met:6:9: stored into `c` here
+                let c = fun[&x]() &Int { x }
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:7:9: stored into `h` here
+                let h = H(c)
+                ^^^^^^^^^^^^
+      test.met:8:14: passed to `test.__stmt.call` here
+                call(&h)
+                     ^^
+      test.met:8:9: returned from `test.__stmt.call` here
+                call(&h)
+                ^^^^^^^^
+      test.met:8:9: escapes here
+                call(&h)
+                ^^^^^^^^
+```
+
+**a closure keeps its captures inside a slice**
+
+```metall
+{
+    fun call(fs []fun() &Int) &Int { fs[0]() }
+    fun leak() &Int {
+        mut x = 1
+        let c = fun[&x]() &Int { x }
+        let fs = [c, c]
+        call(fs[..])
+    }
+}
+```
+
+```error
+test.met:5:21: reference escaping its allocation scope (via block result)
+            mut x = 1
+            let c = fun[&x]() &Int { x }
+                        ^^
+            let fs = [c, c]
+    trace:
+      test.met:5:21: borrowed here
+                let c = fun[&x]() &Int { x }
+                            ^^
+      test.met:5:17: captured by a closure here
+                let c = fun[&x]() &Int { x }
+                        ^^^^^^^^^^^^^^^^^^^^
+      test.met:5:9: stored into `c` here
+                let c = fun[&x]() &Int { x }
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:6:9: stored into `fs` here
+                let fs = [c, c]
+                ^^^^^^^^^^^^^^^
+      test.met:7:14: passed to `test.__stmt.call` here
+                call(fs[..])
+                     ^^^^^^
+      test.met:7:9: returned from `test.__stmt.call` here
+                call(fs[..])
+                ^^^^^^^^^^^^
+      test.met:7:9: escapes here
+                call(fs[..])
+                ^^^^^^^^^^^^
+```
+
 **an unreturned capture escapes through a higher-order call, an over-rejection we accept**
 
 The same rule reached through `apply`. The closure hands back `p`, but it also
@@ -6995,11 +7152,38 @@ test.met:5:19: reference escaping its allocation scope (via block result)
                 let _ = scratch.*
 ```
 
-**a closure handed back by a call may return anything that call was given**
+**handed an arena, a closure that a call hands back may hold what the call was given**
 
-`mk` hands back a closure and nothing here says which one. It may be one that
-captured `p`, so calling it may hand back what `p` points at, and `leak` passes
-`&x`. Only a closure this code can see the captures of is read one step in.
+`mk` may box a closure that captured `p` in `@a`, so `c()` may hand back what
+`p` points at, and `leak` passes `&x`.
+
+```metall
+{
+    fun f(p &Int, mk fun(&Int, Arena) fun() &Int, @a Arena) &Int {
+        let c = mk(p, @a)
+        c()
+    }
+    fun leak(mk fun(&Int, Arena) fun() &Int) &Int {
+        let @a = Arena()
+        mut x = 1
+        f(&x, mk, @a)
+    }
+}
+```
+
+```error
+test.met:9:11: reference escaping its allocation scope (via block result)
+            mut x = 1
+            f(&x, mk, @a)
+              ^^
+        }
+```
+
+**handed nowhere to keep it, the closure cannot hold it**
+
+`mk` gets `p` and nothing else. A closure that captured `p` would have to live
+in an arena, and a fun value may not put its argument into one of its own, so
+`c()` does not hand back what `p` points at.
 
 ```metall
 {
@@ -7007,7 +7191,7 @@ captured `p`, so calling it may hand back what `p` points at, and `leak` passes
         let c = mk(p)
         c()
     }
-    fun leak(mk fun(&Int) fun() &Int) &Int {
+    fun no_leak(mk fun(&Int) fun() &Int) &Int {
         mut x = 1
         f(&x, mk)
     }
@@ -7015,11 +7199,6 @@ captured `p`, so calling it may hand back what `p` points at, and `leak` passes
 ```
 
 ```error
-test.met:8:11: reference escaping its allocation scope (via block result)
-            mut x = 1
-            f(&x, mk)
-              ^^
-        }
 ```
 
 **a `[]mut` argument written by a called fun value escapes**
@@ -7939,6 +8118,56 @@ test.met:4:9: reference escaping its allocation scope (via block result)
       test.met:4:9: escapes here
                 mk(@a)
                 ^^^^^^
+```
+
+**a closure held in a struct is called like one passed bare**
+
+`start` calls `job.run`, a closure that sits in a struct. `greet` builds that
+struct around a closure that captured its own parameter, exactly as it could
+pass the closure itself.
+
+```metall
+{
+    struct Job { run fun(noescape &mut StrWriter) void }
+    fun start(job Job) void {
+        let @a = Arena()
+        let sw = StrWriter.new(32, @a)
+        job.run(sw)
+    }
+    fun greet(name []U8) void {
+        start(Job(fun[name](sw &mut StrWriter) void {
+            unsafe sw.write_utf8_unchecked(name)
+        }))
+    }
+}
+```
+
+```error
+```
+
+**the same holds for a struct that holds more than the closure and is passed by reference**
+
+```metall
+{
+    struct Job {
+        label []U8
+        run fun(noescape &mut StrWriter) void
+    }
+    fun start(job &Job) void {
+        let @a = Arena()
+        let sw = StrWriter.new(32, @a)
+        job.run(sw)
+    }
+    fun greet(name []U8) void {
+        let job = Job(name, fun[name](sw &mut StrWriter) void {
+            unsafe sw.write_utf8_unchecked(name)
+        })
+        start(&job)
+    }
+}
+```
+
+```error
 ```
 
 **functions that do not call each other do not affect each other**

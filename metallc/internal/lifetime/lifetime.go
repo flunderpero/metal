@@ -1351,40 +1351,21 @@ func (g *graph) unknownCall( //nolint:funlen // one linear rule, split by commen
 			}
 		}
 	}
-	// The called value itself. A fun value points at its captures, so a call
-	// can hand back what they point at but never the captures holding them,
-	// which is why a context is read one dereference in. None of it is a
+	// The called value itself. A fun value points at the storage holding its
+	// captures, and a call can hand back what they point at but never that
+	// storage, so the value is read one dereference in. None of it is a
 	// destination, because a closure may not keep what it is given.
 	//
-	// Two things are known to be a context: the env a literal built, and the
-	// storage behind a fun-typed argument. Anything else is read whole, since
-	// a region that got here through a call of this body's own stands for
-	// whatever that call could have handed back, and reading it one
-	// dereference in would drop storage the result really can point at.
-	//
 	//	fun apply(f fun() &Int) &Int { f() }    -- f's captures: the result is {0,1}
-	//	fun run(p &Int, mk fun(&Int) fun() &Int) &Int {
-	//	    mk(p)()      -- the callee is what `mk` returned, and p rides in it
+	//
+	// A fun value another call handed back is read the same way. A closure
+	// that captured an argument has to live somewhere that call was handed,
+	// an arena or a `&mut`, and the call's own writes put the argument there.
+	//
+	//	fun run(p &Int, mk fun(&Int, Arena) fun() &Int, @a Arena) &Int {
+	//	    mk(p, @a)()      -- the closure is in @a, and @a reaches what p points at
 	//	}
-	for _, r := range callee.sorted() {
-		one := Regions{r: callee[r]}
-		context := false
-		switch {
-		case r.kind == kindEnv:
-			context = true
-		case r.kind == kindCaller && r.depth == 0:
-			held := g.fun.Params[r.param].Type
-			if r.capture >= 0 {
-				held = envFields(held)[r.capture].Type
-			}
-			context = isFunType(held)
-		}
-		if context {
-			readAny(one.deref().reachable())
-			continue
-		}
-		readAny(one.reachable())
-	}
+	readAny(callee.deref().reachable())
 	// An unknown body can re-tag any union it can write to, which is every
 	// argument whose type leads to one, and everything a fun value carries.
 	retags := Regions{}
