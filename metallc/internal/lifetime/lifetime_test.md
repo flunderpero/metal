@@ -7854,6 +7854,65 @@ test.met:4:11: reference escaping its allocation scope (via block result)
         }
 ```
 
+**functions that do not call each other do not affect each other**
+
+`write_name` passes `with_writer` a closure that captured `name`, and
+`with_writer` keeps nothing of it. `write_other` builds a closure of its own and
+calls it right there. It has nothing to do with the other two, so `write_name`
+compiles with it in the program exactly as it does without.
+
+```metall
+{
+    fun with_writer(fill fun(noescape &mut StrWriter) void) void {
+        let @a = Arena()
+        let sw = StrWriter.new(32, @a)
+        fill(sw)
+    }
+    fun write_name(name []U8) void {
+        with_writer(fun[name](sw &mut StrWriter) void {
+            unsafe sw.write_utf8_unchecked(name)
+        })
+    }
+    fun write_other(other []U8) void {
+        let fill = fun[other](sw noescape &mut StrWriter) void {
+            unsafe sw.write_utf8_unchecked(other)
+        }
+        let @a = Arena()
+        let sw = StrWriter.new(32, @a)
+        fill(sw)
+    }
+}
+```
+
+```error
+```
+
+**the same holds for a function that takes its fun value second**
+
+`write_into` is never called by the other two, and its `fill` is its second
+parameter where `with_writer` has only one.
+
+```metall
+{
+    fun with_writer(fill fun(noescape &mut StrWriter) void) void {
+        let @a = Arena()
+        let sw = StrWriter.new(32, @a)
+        fill(sw)
+    }
+    fun write_name(name []U8) void {
+        with_writer(fun[name](sw &mut StrWriter) void {
+            unsafe sw.write_utf8_unchecked(name)
+        })
+    }
+    fun write_into(sw &mut StrWriter, fill fun(noescape &mut StrWriter) void) void {
+        fill(sw)
+    }
+}
+```
+
+```error
+```
+
 ## How deep a chain of references a call names
 
 A call names the caller's storage as a parameter and a number of dereference

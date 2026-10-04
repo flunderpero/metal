@@ -173,16 +173,10 @@ const maxDepth = 8
 func Analyze(prog *mir.Program) base.Diagnostics {
 	a := &analysis{
 		graphs:   map[*mir.Fun]*graph{},
-		global:   nil,
-		unknown:  nil,
 		regions:  0,
 		reported: map[reportKey]bool{},
 		diags:    nil,
 	}
-	a.global = a.newRegion(kindGlobal, nil)
-	a.global.reach = Regions{a.global: nil}
-	a.unknown = a.newRegion(kindUnknown, nil)
-	a.unknown.reach = Regions{a.unknown: nil}
 	var funs []*mir.Fun
 	if prog.ConstInit != nil {
 		funs = append(funs, prog.ConstInit)
@@ -206,12 +200,12 @@ func Analyze(prog *mir.Program) base.Diagnostics {
 	return a.diags
 }
 
-// The program-wide state: one graph per function, the regions shared by all
-// of them, and the diagnostics.
+// The program-wide state: one graph per function and the diagnostics.
+//
+// No region is shared between graphs. What one function knows about another
+// is that function's effects and nothing else.
 type analysis struct {
 	graphs  map[*mir.Fun]*graph
-	global  *Region
-	unknown *Region
 	regions int
 	// Dropping a repeat of one message at one span is what turns one escape
 	// in a generic body into one diagnostic across its instances.
@@ -488,6 +482,16 @@ type graph struct {
 	// *mir.Local (its slot), a MIR node (the arena, env, confined result or
 	// temporary that node creates), or a switch candidate (its arm).
 	regions map[any]*Region
+	// The two regions no block owns: the module-level lets, and memory nobody
+	// can see.
+	//
+	// What lands in them is caller storage, which only this function's
+	// parameters name, so every graph has its own pair.
+	//
+	//	fun run(sw &mut StrWriter, f fun(noescape &mut StrWriter) void) void { f(sw) }
+	//	-- what f captured, {1,1}, may end up in memory nobody can see
+	global  *Region
+	unknown *Region
 	// Every region of kindCaller, indexed [parameter][depth].
 	callers [][]*Region
 	// Per capture of a closure body's context, the chain behind it.
@@ -515,11 +519,14 @@ type graph struct {
 func (a *analysis) newGraph(f *mir.Fun) *graph {
 	g := &graph{
 		analysis: a, fun: f, regions: map[any]*Region{},
+		global: a.newRegion(kindGlobal, nil), unknown: a.newRegion(kindUnknown, nil),
 		callers: make([][]*Region, len(f.Params)), captures: nil,
 		parent: map[*mir.Block]*mir.Block{}, cur: nil, loop: nil, claiming: false,
 		returns: Regions{}, changed: false, report: false,
 		open: nil, effects: newFunEffects(),
 	}
+	g.global.reach = Regions{g.global: nil}
+	g.unknown.reach = Regions{g.unknown: nil}
 	for i, p := range f.Params {
 		if !carries(p.Type) {
 			continue
