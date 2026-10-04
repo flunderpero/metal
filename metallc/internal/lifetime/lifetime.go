@@ -1782,15 +1782,22 @@ func reachesUnionSeen(t *types.Type, seen map[*types.Type]bool) bool {
 // pointer to something `as` points at by value, a field or an element, and
 // no more mutable than `as`.
 //
+// Memory reached through an allocator fits every pointer: anything may have
+// been allocated in it.
+//
 //	fits(&mut &Int, &Int)     false   a `&mut &Int` is not an `&Int`, and points at no Int
 //	fits(&Int, fun() Int)     true    the fun may have captured it
 //	fits(&mut Node, &Int)     true    `&n.v` is an `&Int` into the node
 //	fits(&mut [4]Int, []Int)  true    `arr[..]` is a slice of the array
+//	fits(Arena, &Int)         true    `@a.new(1)` is an `&Int` into the arena
 func fits(as, into *types.Type) bool {
 	// An extern keeps its owner's type parameters abstract, so a value
 	// reached through one is whatever the instance made it and could be
 	// anything.
 	if _, abstract := as.Kind.(types.TypeParamType); abstract {
+		return true
+	}
+	if _, allocator := as.Kind.(types.AllocatorType); allocator {
 		return true
 	}
 	asElem, asMut, asPointer := pointee(as)

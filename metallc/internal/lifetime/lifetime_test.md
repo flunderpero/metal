@@ -6919,6 +6919,56 @@ test.met:8:21: reference escaping its allocation scope (via mutation of outer va
                         ^^^^^^^^^^^^
 ```
 
+**a closure read back out of a holder that a fun value built in an arena keeps its captures**
+
+`mk` may put `c` into an `H` in `@a` and hand that back. `h.f` is then `c`,
+which returns `&x`, and passing it on to `apply` changes nothing about that.
+
+```metall
+{
+    struct H { f fun() &Int }
+    fun apply(f fun() &Int) &Int { f() }
+    fun leak(mk fun(fun() &Int, Arena) &H) &Int {
+        let @a = Arena()
+        mut x = 1
+        let c = fun[&x]() &Int { x }
+        let h = mk(c, @a)
+        apply(h.f)
+    }
+}
+```
+
+```error
+test.met:7:21: reference escaping its allocation scope (via block result)
+            mut x = 1
+            let c = fun[&x]() &Int { x }
+                        ^^
+            let h = mk(c, @a)
+    trace:
+      test.met:7:21: borrowed here
+                let c = fun[&x]() &Int { x }
+                            ^^
+      test.met:7:17: captured by a closure here
+                let c = fun[&x]() &Int { x }
+                        ^^^^^^^^^^^^^^^^^^^^
+      test.met:7:9: stored into `c` here
+                let c = fun[&x]() &Int { x }
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:8:20: passed to a called fun value here
+                let h = mk(c, @a)
+                           ^
+      test.met:8:17: written through a called fun value here
+                let h = mk(c, @a)
+                        ^^^^^^^^^
+      test.met:5:9: stored into `@a` here
+                let @a = Arena()
+                ^^^^^^^^^^^^^^^^
+      ... 5 more steps
+      test.met:9:9: escapes here
+                apply(h.f)
+                ^^^^^^^^^^
+```
+
 **an unreturned capture escapes through a higher-order call, an over-rejection we accept**
 
 The same rule reached through `apply`. The closure hands back `p`, but it also
@@ -7852,6 +7902,43 @@ test.met:4:11: reference escaping its allocation scope (via block result)
             f(&x, &x)
               ^^
         }
+```
+
+**a fun value handed an arena may return a pointer into it**
+
+`mk` may allocate the `Int` in `@a`, and `@a` dies with `short_lived`.
+
+```metall
+{
+    fun short_lived(mk fun(Arena) &Int) &Int {
+        let @a = Arena()
+        mk(@a)
+    }
+}
+```
+
+```error
+test.met:4:9: reference escaping its allocation scope (via block result)
+            let @a = Arena()
+            mk(@a)
+            ^^^^^^
+        }
+    trace:
+      test.met:3:18: arena created here
+                let @a = Arena()
+                         ^^^^^^^
+      test.met:3:9: stored into `@a` here
+                let @a = Arena()
+                ^^^^^^^^^^^^^^^^
+      test.met:4:12: passed to a called fun value here
+                mk(@a)
+                   ^^
+      test.met:4:9: returned by a called fun value here
+                mk(@a)
+                ^^^^^^
+      test.met:4:9: escapes here
+                mk(@a)
+                ^^^^^^
 ```
 
 **functions that do not call each other do not affect each other**
