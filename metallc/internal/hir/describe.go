@@ -496,11 +496,15 @@ func (n *Closure) describe(v visitor) {
 	for i, c := range n.Captures {
 		v.child(fmt.Sprintf("captures[%d]", i), c)
 	}
+	v.attr("fString", n.FString)
 }
 
 func (n *Capture) describe(v visitor) {
 	v.attr("name", n.Name)
 	v.attr("mode", n.Mode)
+	if n.Interpolation != nil {
+		v.child("interpolation", n.Interpolation)
+	}
 }
 
 func (n *NamedType) describe(v visitor) {

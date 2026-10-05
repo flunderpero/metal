@@ -125,7 +125,7 @@ func TestDescribe(t *testing.T) {
 			{reflect.TypeFor[FunValue](), []string{"node mir.node", "Fun *mir.Fun"}},
 			{
 				reflect.TypeFor[ClosureMake](),
-				[]string{"node mir.node", "Fun *mir.Fun", "Env *mir.StructMake", "Arena mir.Expr"},
+				[]string{"node mir.node", "Fun *mir.Fun", "Env *mir.StructMake", "Arena mir.Expr", "FString bool"},
 			},
 			{reflect.TypeFor[CallIndirect](), []string{"node mir.node", "Callee mir.Expr", "Args []mir.Expr"}},
 			{

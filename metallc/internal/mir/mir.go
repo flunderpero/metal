@@ -651,6 +651,9 @@ type ClosureMake struct {
 	Fun   *Fun
 	Env   *StructMake
 	Arena Expr
+	// Whether this is the closure an f-string was lowered to. It exists only
+	// so that a diagnostic can speak of the f-string the user wrote.
+	FString bool
 }
 
 // CallIndirect invokes a fun-typed value: load the fat pointer, call the fn

@@ -199,7 +199,7 @@ pub fun RuneIndex.eq(r RuneIndex, other RuneIndex) Bool {
 }
 
 pub fun RuneIndex.fmt(r RuneIndex, sw &mut StrWriter) void {
-    f"RuneIndex({r.rune}, {r.index})".write_to(sw)
+    sw.write(f"RuneIndex({r.rune}, {r.index})")
 }
 
 pub struct StrRuneIndexIter {
@@ -986,7 +986,7 @@ pub fun Slice.fmt<U HasFmt>(s []U, sw &mut StrWriter) void {
         sw.write(x)
         if sw.len - l > cap {
             if i < s.len - 1 {
-                f"... {s.len - i - 1} more".write_to(sw)
+                sw.write(f"... {s.len - i - 1} more")
             }
             break
         }

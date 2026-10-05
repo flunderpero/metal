@@ -221,7 +221,7 @@ pub struct DirEntry {
 }
 
 pub fun DirEntry.fmt(d DirEntry, sw &mut StrWriter) void {
-    f#"DirEntry{name=#{d.name}, type=#{d.type}}"#.write_to(sw)
+    sw.write(f#"DirEntry{name=#{d.name}, type=#{d.type}}"#)
 }
 
 pub fun DirEntry.eq(d DirEntry, other DirEntry) Bool {

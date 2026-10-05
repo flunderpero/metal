@@ -238,8 +238,14 @@ func TestDescribe(t *testing.T) {
 			{reflect.TypeFor[Unary](), []string{"origin hir.origin", "Op hir.UnaryOp", "Operand hir.Expr"}},
 			{reflect.TypeFor[RefExpr](), []string{"origin hir.origin", "Mut bool", "Place hir.Expr"}},
 			{reflect.TypeFor[Deref](), []string{"origin hir.origin", "Subject hir.Expr"}},
-			{reflect.TypeFor[Closure](), []string{"origin hir.origin", "Fun *hir.Fun", "Captures []*hir.Capture"}},
-			{reflect.TypeFor[Capture](), []string{"origin hir.origin", "Name hir.Name", "Mode hir.CaptureMode"}},
+			{
+				reflect.TypeFor[Closure](),
+				[]string{"origin hir.origin", "Fun *hir.Fun", "Captures []*hir.Capture", "FString bool"},
+			},
+			{
+				reflect.TypeFor[Capture](),
+				[]string{"origin hir.origin", "Name hir.Name", "Mode hir.CaptureMode", "Interpolation hir.Expr"},
+			},
 			{
 				reflect.TypeFor[NamedType](),
 				[]string{"origin hir.origin", "Name string", "TypeArgs []hir.TypeExpr", "NamesShape bool"},

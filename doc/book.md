@@ -831,9 +831,9 @@ An f-string, written `f"..."`, fills its `{...}` placeholders with the values of
 expressions inside them. Each value must be printable: it needs a `fmt` method (the
 `HasFmt` shape). Every built-in type has one, and you can add one to your own types.
 
-On its own, an f-string is not yet a string. You choose where its text goes.
-`.build(@a)` allocates a new `Str` in arena `@a`. `.write_to(sw)` appends to a
-`StrWriter` you already have and allocates nothing.
+An f-string is a value, and it is printable itself. Hand it to anything that
+prints, like `io.println`, and its text is written right there, without building a
+`Str` first. When you need a `Str` to keep, `.build(@a)` makes one in arena `@a`.
 
 ```metall
 use std.io
@@ -842,8 +842,9 @@ fun main() void {
     let @a = Arena()
     let name = "Ada"
     let age = 36
-    io.println(f"{name} is {age}".build(@a))
-    io.println(f"next year: {age + 1}".build(@a))
+    io.println(f"{name} is {age}")
+    let next = f"next year: {age + 1}".build(@a)
+    io.println(next)
 }
 ```
 
@@ -859,9 +860,8 @@ Inside, braces are ordinary characters, and you interpolate with `#{...}`.
 use std.io
 
 fun main() void {
-    let @a = Arena()
     let n = 3
-    io.println(f#"the set {1, 2, 3} has #{n} members"#.build(@a))
+    io.println(f#"the set {1, 2, 3} has #{n} members"#)
 }
 ```
 
@@ -870,7 +870,8 @@ the set {1, 2, 3} has 3 members
 ```
 
 Just like plain strings, an f-string can be a byte string (`fb"..."`) or multi-line
-(`fm"..."`).
+(`fm"..."`). A byte f-string holds bytes instead of text, so it cannot be printed.
+Its `.build(@a)` gives you the bytes.
 
 ```metall
 use std.io
@@ -883,7 +884,7 @@ fun main() void {
     io.println(fm"
         name: Ada
         n:    {n}
-        ".build(@a))
+        ")
 }
 ```
 
@@ -901,11 +902,10 @@ integers take a `base` with an optional `upper` and `width`, floats take a
 use std.io
 
 fun main() void {
-    let @a = Arena()
-    io.println(f"hex: {255:base=16, upper=true}".build(@a))
-    io.println(f"padded: {7:width=3}".build(@a))
-    io.println(f"pi: {3.14159:precision=2}".build(@a))
-    io.println(f"flag: {true:true_str="yes", false_str="no"}".build(@a))
+    io.println(f"hex: {255:base=16, upper=true}")
+    io.println(f"padded: {7:width=3}")
+    io.println(f"pi: {3.14159:precision=2}")
+    io.println(f"flag: {true:true_str="yes", false_str="no"}")
 }
 ```
 
@@ -937,10 +937,9 @@ pub fun Temp.fmt_ext(t Temp, sw &mut StrWriter, unit Str = "C") void {
 }
 
 fun main() void {
-    let @a = Arena()
     let t = Temp(20)
-    io.println(f"plain {t}".build(@a))
-    io.println(f"with unit {t:unit="F"}".build(@a))
+    io.println(f"plain {t}")
+    io.println(f"with unit {t:unit="F"}")
 }
 ```
 
@@ -949,7 +948,8 @@ plain 20
 with unit 20F
 ```
 
-`.write_to` assembles a string from several pieces without allocating for each one:
+Writing an f-string into a `StrWriter` assembles a string from several pieces without
+allocating for each one:
 
 ```metall
 use std.io
@@ -957,14 +957,63 @@ use std.io
 fun main() void {
     let @a = Arena()
     let sw = StrWriter.new(64, @a)
-    f"x = {1}".write_to(sw)
-    f", y = {2}".write_to(sw)
+    sw.write(f"x = {1}")
+    sw.write(f", y = {2}")
     io.println(sw.as_str())
 }
 ```
 
 ```output
 x = 1, y = 2
+```
+
+An f-string takes the value of each placeholder at the moment it is written, not when
+it is printed. To put in a reference instead of a copy, write `{&x}`. That is the way
+to print a `nocopy` value.
+
+```metall
+use std.io
+
+nocopy struct Token { id Int }
+
+pub fun Token.fmt(t &Token, sw &mut StrWriter) void {
+    sw.write(f"token {t.id}")
+}
+
+fun main() void {
+    let token = Token(7)
+    mut count = 1
+    let message = f"{&token}, count {count}"
+    count += 1
+    io.println(message)
+    io.println(count)
+}
+```
+
+```output
+token 7, count 1
+2
+```
+
+An f-string holds what it was given on the frame of the function that wrote it, so it
+cannot be returned from that function. Build a `Str` from it to hand it out:
+
+```metall
+fun describe(n Int) FStr {
+    f"n = {n}"
+}
+
+fun main() void {
+    _ = describe(1)
+}
+```
+
+```error
+test.met:2:5: an f-string cannot outlive the function it is written in (via block result): build a Str from it with .build(@a)
+    fun describe(n Int) FStr {
+        f"n = {n}"
+        ^^^^^^^^^^
+    }
 ```
 
 ## Integer Arithmetic And Optimization Levels

@@ -608,7 +608,11 @@ func (p *metallPrinter) formatClosure(e *Closure) string {
 				cs = "&mut "
 			case CaptureByValue:
 			}
-			caps = append(caps, cs+c.Name.Name)
+			cs += c.Name.Name
+			if c.Interpolation != nil {
+				cs += " = " + p.formatExpr(c.Interpolation, 0)
+			}
+			caps = append(caps, cs)
 		}
 		s += "[" + strings.Join(caps, ", ") + "]"
 	}

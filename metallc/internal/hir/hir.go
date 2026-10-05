@@ -19,7 +19,10 @@
 //   - try survives as its own node (Try), like ForIn: which variant is the
 //     success case needs the subject's type, so the dispatch and the implicit
 //     propagating return become explicit only in MIR.
-//   - f-strings never reach HIR: the parser rewrites them to StrWriter calls.
+//   - No f-strings. `f"hi {name}"` lowers to an `FStr` built around a Closure
+//     that writes the text: every interpolation is evaluated where the
+//     f-string stands, and one capture holds its value. `fb"..."` lowers to
+//     an `FBStr` the same way.
 //
 // Type-dependent sugar (auto-ref receivers, union auto-wrap, method
 // resolution, generic instantiation, ForIn, Try) is still present in HIR. It
@@ -687,6 +690,9 @@ type Closure struct {
 	origin
 	Fun      *Fun
 	Captures []*Capture
+	// Whether this is the closure an f-string was lowered to, so that a
+	// diagnostic about it can speak of the f-string the user wrote.
+	FString bool
 }
 
 func (*Closure) isExpr() {}
@@ -716,6 +722,15 @@ type Capture struct {
 	origin
 	Name Name
 	Mode CaptureMode
+	// The f-string expression whose value this capture holds, nil in a fun
+	// literal.
+	//
+	// An f-string's closure captures no enclosing binding. Each of its
+	// captures holds what one interpolation, or one of its format settings,
+	// yields where the f-string stands.
+	//
+	//	f"hi {user.name}"   -- captures `$0`, Interpolation `user.name`
+	Interpolation Expr
 }
 
 // --- Type expressions ---

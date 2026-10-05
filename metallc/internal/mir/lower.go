@@ -766,7 +766,7 @@ func (lw *mirLowerer) lowerClosure(e *hir.Closure) Expr {
 	lw.emit(f)
 	lw.lowerClosureBody(f, e.Fun, envType, cc)
 	env := &StructMake{newNode(envType, origin), values}
-	return &ClosureMake{node: newNode(lw.lookupType(e), origin), Fun: f, Env: env, Arena: nil}
+	return &ClosureMake{node: newNode(lw.lookupType(e), origin), Fun: f, Env: env, Arena: nil, FString: e.FString}
 }
 
 // Carry a declaration's implicit-return marker into MIR.
@@ -783,14 +783,20 @@ func buildEnvParamNoescape(sig types.FunType) []bool {
 	return append([]bool{false}, sig.NoescapeParams...)
 }
 
-// captureValue builds one env field's value at the construction site: the
-// captured place's value for a by-value capture (the raw arena pointer for
-// an allocator), its address for a ref capture. A storage-less binding (a
-// module-level let, which inlines at every use, or a named fun) contributes
-// its value directly, and a `&` capture of one borrows a private copy, which
-// is equivalent because such bindings are immutable.
+// Build one env field's value at the construction site: the captured place's
+// value for a by-value capture (the raw arena pointer for an allocator), its
+// address for a ref capture.
+//
+// A storage-less binding (a module-level let, which inlines at every use, or a
+// named fun) contributes its value directly, and a `&` capture of one borrows
+// a private copy, which is equivalent because such bindings are immutable. A
+// capture of an f-string contributes the value of its interpolation, evaluated
+// here.
 func (lw *mirLowerer) captureValue(capture check.CheckedCapture, capType *types.Type) Expr {
 	capNode := base.Cast[*hir.Capture](capture.Inner.Decl)
+	if capNode.Interpolation != nil {
+		return lw.lowerExpr(capNode.Interpolation)
+	}
 	origin := capNode.Origin()
 	place, hasPlace := lw.lowerBindingPlace(capture.Outer.Decl, origin)
 	if hasPlace {

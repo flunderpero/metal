@@ -343,12 +343,12 @@ func (lw *lowerer) lowerFunLit(id parsetree.NodeID, k parsetree.FunLit) *Closure
 	// encloser.
 	f.Name.Name = fmt.Sprintf("__fun_lit_%d", lw.funLits)
 	lw.funLits++
-	c := &Closure{origin: origin{at}, Fun: f, Captures: nil}
+	c := &Closure{origin: origin{at}, Fun: f, Captures: nil, FString: false}
 	for _, capID := range k.Captures {
 		ck := kind[parsetree.Capture](lw, capID)
 		c.Captures = append(
 			c.Captures,
-			&Capture{origin{lw.buildOrigin(capID)}, lowerName(ck.Name), CaptureMode(ck.Mode)},
+			&Capture{origin{lw.buildOrigin(capID)}, lowerName(ck.Name), CaptureMode(ck.Mode), nil},
 		)
 	}
 	return c
@@ -465,6 +465,8 @@ func (lw *lowerer) lowerExpr(id parsetree.NodeID) Expr {
 		return &BoolLit{origin{lw.buildOrigin(id)}, k.Value}
 	case parsetree.String:
 		return &StrLit{origin{lw.buildOrigin(id)}, k.Value, k.Bytes}
+	case parsetree.FString:
+		return lw.lowerFString(id, k)
 	case parsetree.RuneLiteral:
 		return &RuneLit{origin{lw.buildOrigin(id)}, k.Value}
 	case parsetree.Binary:
@@ -490,6 +492,99 @@ func (lw *lowerer) lowerExpr(id parsetree.NodeID) Expr {
 	default:
 		panic(base.Errorf("cannot lower expr %T", k))
 	}
+}
+
+// The name an f-string's closure binds its StrWriter to. Its captures are
+// `$0`, `$1`, and so on. A `$` cannot stand in a name written in Metall, so
+// nothing in the source can collide with them.
+const fstrWriter = "$sw"
+
+// Lower a format string to an FStr holding the closure that writes it.
+//
+//	f"hi {name}, {age:width=w}"
+//	=>  FStr(fun[$0 = name, $1 = age, $2 = w]($sw noescape &mut StrWriter) void {
+//	        $sw.write("hi ")
+//	        $sw.write($0)
+//	        $sw.write(", ")
+//	        $1.fmt_ext($sw, width=$2)
+//	    })
+//
+// Every interpolation is evaluated where the f-string stands, and one capture
+// holds its value. The body therefore holds nothing the user wrote: a `try` in
+// an interpolation leaves the enclosing function, and a temporary lives as
+// long as the block the f-string stands in.
+//
+// A format setting is captured the same way, unless it is a literal: that one
+// stays in the call, where it takes the type of the parameter it is passed
+// for.
+//
+// A bytes f-string (`fb"..."`) lowers the same way to an FBStr, which builds
+// bytes instead of a Str.
+func (lw *lowerer) lowerFString(id parsetree.NodeID, k parsetree.FString) Expr { //nolint:funlen // one linear rule
+	at := origin{lw.buildOrigin(id)}
+	var captures []*Capture
+	capture := func(valueID parsetree.NodeID) *Ident {
+		o := origin{lw.buildOrigin(valueID)}
+		name := fmt.Sprintf("$%d", len(captures))
+		captures = append(captures, &Capture{o, Name{name, o.at.Span, false}, CaptureByValue, lw.lowerExpr(valueID)})
+		return &Ident{o, name, nil, false}
+	}
+	body := &Block{at, nil}
+	for _, partID := range k.Parts {
+		o := origin{lw.buildOrigin(partID)}
+		sw := &Ident{o, fstrWriter, nil, false}
+		part, isExpr := lw.tree.Node(partID).Kind.(parsetree.FStringExpr)
+		if isExpr && len(part.Args) > 0 {
+			value := capture(part.Expr)
+			args := make([]Arg, 0, len(part.Args)+1)
+			args = append(args, Arg{"", sw})
+			for i, argID := range part.Args {
+				arg := Arg{"", nil}
+				if part.ArgNames != nil && part.ArgNames[i] != nil {
+					arg.Name = part.ArgNames[i].Name
+				}
+				switch lw.tree.Node(argID).Kind.(type) {
+				case parsetree.Int, parsetree.Float, parsetree.Bool, parsetree.String, parsetree.RuneLiteral:
+					arg.Value = lw.lowerExpr(argID)
+				default:
+					arg.Value = capture(argID)
+				}
+				args = append(args, arg)
+			}
+			fmtExt := &FieldAccess{o, value, Name{"fmt_ext", o.at.Span, false}, nil, true}
+			body.Exprs = append(body.Exprs, &Call{o, fmtExt, args, false})
+			continue
+		}
+		var written Expr
+		if isExpr {
+			written = capture(part.Expr)
+		} else {
+			written = lw.lowerExpr(partID)
+		}
+		write := &FieldAccess{o, sw, Name{"write", o.at.Span, false}, nil, true}
+		body.Exprs = append(body.Exprs, &Call{o, write, []Arg{{"", written}}, false})
+	}
+	// Named after the interpolations lowered, like a fun literal after its
+	// body, so a literal written in one numbers before this closure.
+	f := &Fun{
+		origin: at, Owner: Name{}, Name: Name{fmt.Sprintf("__fun_lit_%d", lw.funLits), at.at.Span, false},
+		ExternName: "", TypeParams: nil,
+		Params: []*Param{{
+			at,
+			Name{fstrWriter, at.at.Span, false},
+			&RefType{at, true, &NamedType{at, "StrWriter", nil, false}}, nil, true,
+		}},
+		Return: &NamedType{at, "void", nil, false}, Body: body,
+		Pub: false, Extern: false, Builtin: false, Unsafe: false, Sync: SyncNone,
+		NoescapeReturn: false, TailReturn: TailReturn{Origin: at.at, Propagates: false},
+	}
+	lw.funLits++
+	closure := &Closure{at, f, captures, true}
+	holder := "FStr"
+	if k.Bytes {
+		holder = "FBStr"
+	}
+	return &Construct{at, &NamedType{at, holder, nil, false}, []Arg{{"", closure}}}
 }
 
 // lowerForLoop lowers the three surface loop forms:

@@ -1695,7 +1695,7 @@ func (c *Checker) findUnsyncCapture(captures []CheckedCapture) (CheckedCapture, 
 		if _, byRef := capture.Inner.Type.Kind.(types.RefType); byRef {
 			return capture, true
 		}
-		if !c.isSync(capture.Outer.Type) {
+		if !c.isSync(capture.Inner.Type) {
 			return capture, true
 		}
 	}

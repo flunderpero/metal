@@ -14546,10 +14546,10 @@ fun show(p Point, @a Arena) Str {
 ```
 
 ```error
-test.met:4:5: type test.Point does not satisfy shape HasFmt: missing method fmt
+test.met:4:14: type test.Point does not satisfy shape HasFmt: missing method fmt
     fun show(p Point, @a Arena) Str {
         f"point {p}".build(@a)
-        ^^
+                 ^
     }
 ```
 
@@ -14564,10 +14564,10 @@ fun show(p Point, @a Arena) Str {
 ```
 
 ```error
-test.met:4:5: unknown field or member: fmt_ext on Point
+test.met:4:10: unknown field or member: fmt_ext on Point
     fun show(p Point, @a Arena) Str {
         f"p={p:base=16}".build(@a)
-        ^^
+             ^
     }
 ```
 

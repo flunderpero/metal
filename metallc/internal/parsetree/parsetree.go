@@ -402,6 +402,34 @@ type RuneLiteral struct {
 
 func (RuneLiteral) isKind() {}
 
+// A format string as written: its parts in order.
+//
+// A part is a String (literal text, escapes resolved) or an FStringExpr. Bytes
+// marks the `b` form, whose text is bytes and need not be UTF-8.
+//
+//	f"hi {name}, you are {age:width=3}"
+//	fb"\xff{n}"
+type FString struct {
+	Parts []NodeID
+	Bytes bool
+}
+
+func (FString) isKind() {}
+
+// One interpolation of a format string.
+//
+// The settings after a `:` are parsed like call arguments.
+//
+//	{age}  {age:width=3}
+type FStringExpr struct {
+	Expr NodeID
+	Args []NodeID
+	// Nil or parallel to Args, like Call's.
+	ArgNames []*Name
+}
+
+func (FStringExpr) isKind() {}
+
 // Discard is the `_ = expr` statement: the value is evaluated for its
 // effects and stored nowhere.
 type Discard struct {
@@ -958,6 +986,14 @@ func (a *Tree) NewRuneLiteral(value uint32, span base.Span) NodeID {
 	return a.node(RuneLiteral{Value: value}, span)
 }
 
+func (a *Tree) NewFString(parts []NodeID, bytes bool, span base.Span) NodeID {
+	return a.node(FString{Parts: parts, Bytes: bytes}, span)
+}
+
+func (a *Tree) NewFStringExpr(expr NodeID, args []NodeID, argNames []*Name, span base.Span) NodeID {
+	return a.node(FStringExpr{Expr: expr, Args: args, ArgNames: argNames}, span)
+}
+
 func (a *Tree) NewSimpleType(name Name, typeArgs []NodeID, span base.Span) NodeID {
 	return a.node(SimpleType{Name: name, TypeArgs: typeArgs}, span)
 }
@@ -1299,6 +1335,15 @@ func (a *Tree) Walk(id NodeID, f func(NodeID)) { //nolint:funlen
 	case Bool:
 	case String:
 	case RuneLiteral:
+	case FString:
+		for i := range len(kind.Parts) {
+			f(kind.Parts[i])
+		}
+	case FStringExpr:
+		f(kind.Expr)
+		for i := range len(kind.Args) {
+			f(kind.Args[i])
+		}
 	case Var:
 		if kind.Type != nil {
 			f(*kind.Type)
@@ -1916,6 +1961,24 @@ func (a *Tree) Debug(id NodeID, children bool, indent int, skipIDs ...bool) stri
 		}
 	case RuneLiteral:
 		addAttr("value", fmt.Sprintf("'%c'(%d)", rune(kind.Value), kind.Value))
+	case FString:
+		if kind.Bytes {
+			addAttr("bytes", "true")
+		}
+		if !children {
+			addAttr("parts", nodeIDList(kind.Parts))
+		} else {
+			addChild("parts", kind.Parts...)
+		}
+	case FStringExpr:
+		addArgNames(kind.ArgNames)
+		if !children {
+			addAttr("expr", nodeIDKind(kind.Expr))
+			addAttr("args", nodeIDList(kind.Args))
+		} else {
+			addChild("expr", kind.Expr)
+			addChild("args", kind.Args...)
+		}
 	case Var:
 		if kind.Owner != nil {
 			addAttr("owner", fmt.Sprintf("%q", kind.Owner.Name))
@@ -2369,6 +2432,16 @@ func (a *Tree) unlinkChild(parent *Node, childID NodeID) { //nolint:funlen,gocyc
 		if k.Else != nil {
 			required(k.Else.Body)
 		}
+	case FString:
+		k.Parts = removeFromSlice(k.Parts)
+		parent.Kind = k
+	case FStringExpr:
+		required(k.Expr)
+		if i := slices.Index(k.Args, childID); i >= 0 && k.ArgNames != nil {
+			k.ArgNames = slices.Delete(k.ArgNames, i, i+1)
+		}
+		k.Args = removeFromSlice(k.Args)
+		parent.Kind = k
 	case Import, Break, Continue, EmptySlice, Capture, Int, Float, Bool, String, RuneLiteral, InferredType:
 		// no NodeID children
 	default:

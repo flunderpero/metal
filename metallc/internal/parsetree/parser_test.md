@@ -1370,8 +1370,9 @@ test.met:1:1: multi-line string: only spaces may appear to the left of the closi
 
 ## Format Strings
 
-An f-string desugars at parse time into a block that builds the result with a
-StrWriter, so the rest of the compiler sees only ordinary calls.
+An f-string parses into an `FString`: its literal text and its interpolations,
+in the order they are written. Whatever follows it, like `.build(@a)`, is an
+ordinary method call on it.
 
 **Simple interpolation**
 
@@ -1380,24 +1381,13 @@ f"hi {x}".build(@a)
 ```
 
 ```ast
-Block()
-  exprs[0]=Var(name="$fstr")
-    expr=Call()
-      callee=FieldAccess(field=new)
-        target=Ident(name="StrWriter")
-      args[0]=Int(value=35)
-      args[1]=Ident(name="@a")
-  exprs[1]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=String(value="hi ")
-  exprs[2]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=Ident(name="x")
-  exprs[3]=Call()
-    callee=FieldAccess(field=as_str)
-      target=Ident(name="$fstr")
+Call()
+  callee=FieldAccess(field=build)
+    target=FString()
+      parts[0]=String(value="hi ")
+      parts[1]=FStringExpr()
+        expr=Ident(name="x")
+  args=Ident(name="@a")
 ```
 
 **Several interpolations and literals**
@@ -1407,32 +1397,16 @@ f"{a} and {b}!".build(@a)
 ```
 
 ```ast
-Block()
-  exprs[0]=Var(name="$fstr")
-    expr=Call()
-      callee=FieldAccess(field=new)
-        target=Ident(name="StrWriter")
-      args[0]=Int(value=54)
-      args[1]=Ident(name="@a")
-  exprs[1]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=Ident(name="a")
-  exprs[2]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=String(value=" and ")
-  exprs[3]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=Ident(name="b")
-  exprs[4]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=String(value="!")
-  exprs[5]=Call()
-    callee=FieldAccess(field=as_str)
-      target=Ident(name="$fstr")
+Call()
+  callee=FieldAccess(field=build)
+    target=FString()
+      parts[0]=FStringExpr()
+        expr=Ident(name="a")
+      parts[1]=String(value=" and ")
+      parts[2]=FStringExpr()
+        expr=Ident(name="b")
+      parts[3]=String(value="!")
+  args=Ident(name="@a")
 ```
 
 **No interpolation**
@@ -1442,20 +1416,11 @@ f"plain".build(@a)
 ```
 
 ```ast
-Block()
-  exprs[0]=Var(name="$fstr")
-    expr=Call()
-      callee=FieldAccess(field=new)
-        target=Ident(name="StrWriter")
-      args[0]=Int(value=21)
-      args[1]=Ident(name="@a")
-  exprs[1]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=String(value="plain")
-  exprs[2]=Call()
-    callee=FieldAccess(field=as_str)
-      target=Ident(name="$fstr")
+Call()
+  callee=FieldAccess(field=build)
+    target=FString()
+      parts=String(value="plain")
+  args=Ident(name="@a")
 ```
 
 **Empty format string**
@@ -1465,16 +1430,10 @@ f"".build(@a)
 ```
 
 ```ast
-Block()
-  exprs[0]=Var(name="$fstr")
-    expr=Call()
-      callee=FieldAccess(field=new)
-        target=Ident(name="StrWriter")
-      args[0]=Int(value=16)
-      args[1]=Ident(name="@a")
-  exprs[1]=Call()
-    callee=FieldAccess(field=as_str)
-      target=Ident(name="$fstr")
+Call()
+  callee=FieldAccess(field=build)
+    target=FString()
+  args=Ident(name="@a")
 ```
 
 **An interpolation may hold any expression**
@@ -1484,24 +1443,16 @@ f"{a + b * 2}".build(@a)
 ```
 
 ```ast
-Block()
-  exprs[0]=Var(name="$fstr")
-    expr=Call()
-      callee=FieldAccess(field=new)
-        target=Ident(name="StrWriter")
-      args[0]=Int(value=32)
-      args[1]=Ident(name="@a")
-  exprs[1]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=Binary(op=+)
-      lhs=Ident(name="a")
-      rhs=Binary(op=*)
-        lhs=Ident(name="b")
-        rhs=Int(value=2)
-  exprs[2]=Call()
-    callee=FieldAccess(field=as_str)
-      target=Ident(name="$fstr")
+Call()
+  callee=FieldAccess(field=build)
+    target=FString()
+      parts=FStringExpr()
+        expr=Binary(op=+)
+          lhs=Ident(name="a")
+          rhs=Binary(op=*)
+            lhs=Ident(name="b")
+            rhs=Int(value=2)
+  args=Ident(name="@a")
 ```
 
 **An interpolation may hold a method call**
@@ -1511,23 +1462,15 @@ f"{p.dist(q)}".build(@a)
 ```
 
 ```ast
-Block()
-  exprs[0]=Var(name="$fstr")
-    expr=Call()
-      callee=FieldAccess(field=new)
-        target=Ident(name="StrWriter")
-      args[0]=Int(value=32)
-      args[1]=Ident(name="@a")
-  exprs[1]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=Call()
-      callee=FieldAccess(field=dist)
-        target=Ident(name="p")
-      args=Ident(name="q")
-  exprs[2]=Call()
-    callee=FieldAccess(field=as_str)
-      target=Ident(name="$fstr")
+Call()
+  callee=FieldAccess(field=build)
+    target=FString()
+      parts=FStringExpr()
+        expr=Call()
+          callee=FieldAccess(field=dist)
+            target=Ident(name="p")
+          args=Ident(name="q")
+  args=Ident(name="@a")
 ```
 
 **An interpolation may hold a string literal, even one containing braces**
@@ -1537,23 +1480,15 @@ f"{join(parts, "}")}".build(@a)
 ```
 
 ```ast
-Block()
-  exprs[0]=Var(name="$fstr")
-    expr=Call()
-      callee=FieldAccess(field=new)
-        target=Ident(name="StrWriter")
-      args[0]=Int(value=32)
-      args[1]=Ident(name="@a")
-  exprs[1]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=Call()
-      callee=Ident(name="join")
-      args[0]=Ident(name="parts")
-      args[1]=String(value="}")
-  exprs[2]=Call()
-    callee=FieldAccess(field=as_str)
-      target=Ident(name="$fstr")
+Call()
+  callee=FieldAccess(field=build)
+    target=FString()
+      parts=FStringExpr()
+        expr=Call()
+          callee=Ident(name="join")
+          args[0]=Ident(name="parts")
+          args[1]=String(value="}")
+  args=Ident(name="@a")
 ```
 
 **An interpolation may hold an if-expression with braced branches**
@@ -1563,29 +1498,18 @@ f#"status: #{if ok { "up" } else { "down" }}"#.build(@a)
 ```
 
 ```ast
-Block()
-  exprs[0]=Var(name="$fstr")
-    expr=Call()
-      callee=FieldAccess(field=new)
-        target=Ident(name="StrWriter")
-      args[0]=Int(value=40)
-      args[1]=Ident(name="@a")
-  exprs[1]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=String(value="status: ")
-  exprs[2]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=If()
-      cond=Ident(name="ok")
-      then=Block()
-        exprs=String(value="up")
-      else=Block()
-        exprs=String(value="down")
-  exprs[3]=Call()
-    callee=FieldAccess(field=as_str)
-      target=Ident(name="$fstr")
+Call()
+  callee=FieldAccess(field=build)
+    target=FString()
+      parts[0]=String(value="status: ")
+      parts[1]=FStringExpr()
+        expr=If()
+          cond=Ident(name="ok")
+          then=Block()
+            exprs=String(value="up")
+          else=Block()
+            exprs=String(value="down")
+  args=Ident(name="@a")
 ```
 
 **Sigils carry literal braces**
@@ -1595,28 +1519,14 @@ f#"a #{x} {b}"#.build(@a)
 ```
 
 ```ast
-Block()
-  exprs[0]=Var(name="$fstr")
-    expr=Call()
-      callee=FieldAccess(field=new)
-        target=Ident(name="StrWriter")
-      args[0]=Int(value=38)
-      args[1]=Ident(name="@a")
-  exprs[1]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=String(value="a ")
-  exprs[2]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=Ident(name="x")
-  exprs[3]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=String(value=" {b}")
-  exprs[4]=Call()
-    callee=FieldAccess(field=as_str)
-      target=Ident(name="$fstr")
+Call()
+  callee=FieldAccess(field=build)
+    target=FString()
+      parts[0]=String(value="a ")
+      parts[1]=FStringExpr()
+        expr=Ident(name="x")
+      parts[2]=String(value=" {b}")
+  args=Ident(name="@a")
 ```
 
 **Sigils with several hashes**
@@ -1626,53 +1536,26 @@ f##"hi {literal braces}  ##{x}"##.build(@a)
 ```
 
 ```ast
-Block()
-  exprs[0]=Var(name="$fstr")
-    expr=Call()
-      callee=FieldAccess(field=new)
-        target=Ident(name="StrWriter")
-      args[0]=Int(value=53)
-      args[1]=Ident(name="@a")
-  exprs[1]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=String(value="hi {literal braces}  ")
-  exprs[2]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=Ident(name="x")
-  exprs[3]=Call()
-    callee=FieldAccess(field=as_str)
-      target=Ident(name="$fstr")
+Call()
+  callee=FieldAccess(field=build)
+    target=FString()
+      parts[0]=String(value="hi {literal braces}  ")
+      parts[1]=FStringExpr()
+        expr=Ident(name="x")
+  args=Ident(name="@a")
 ```
 
 **Bytes format string**
 
 ```metall
-fb"x{n}".build(@a)
+fb"x{n}"
 ```
 
 ```ast
-Block()
-  exprs[0]=Var(name="$fstr")
-    expr=Call()
-      callee=FieldAccess(field=new)
-        target=Ident(name="StrWriter")
-      args[0]=Int(value=33)
-      args[1]=Ident(name="@a")
-  exprs[1]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=String(value="x")
-  exprs[2]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=Ident(name="n")
-  exprs[3]=Call()
-    callee=FieldAccess(field=as_bytes)
-      target=Call()
-        callee=FieldAccess(field=as_str)
-          target=Ident(name="$fstr")
+FString(bytes=true)
+  parts[0]=String(value="x")
+  parts[1]=FStringExpr()
+    expr=Ident(name="n")
 ```
 
 **Multi-line format string**
@@ -1685,93 +1568,27 @@ fm"
 ```
 
 ```ast
-Block()
-  exprs[0]=Var(name="$fstr")
-    expr=Call()
-      callee=FieldAccess(field=new)
-        target=Ident(name="StrWriter")
-      args[0]=Int(value=42)
-      args[1]=Ident(name="@a")
-  exprs[1]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=String(value="Hello ")
-  exprs[2]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=Ident(name="name")
-  exprs[3]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=String(value="\nbye")
-  exprs[4]=Call()
-    callee=FieldAccess(field=as_str)
-      target=Ident(name="$fstr")
+Call()
+  callee=FieldAccess(field=build)
+    target=FString()
+      parts[0]=String(value="Hello ")
+      parts[1]=FStringExpr()
+        expr=Ident(name="name")
+      parts[2]=String(value="\nbye")
+  args=Ident(name="@a")
 ```
 
-**Write directly into a StrWriter with .write_to**
+**A format string is a value on its own**
 
 ```metall
-f"v={x}".write_to(sw)
+f"v={x}"
 ```
 
 ```ast
-Block()
-  exprs[0]=Var(name="$fstr")
-    expr=Ident(name="sw")
-  exprs[1]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=String(value="v=")
-  exprs[2]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=Ident(name="x")
-```
-
-**The .write_to target is bound once, never re-evaluated per segment**
-
-```metall
-f"{a}{b}".write_to(make())
-```
-
-```ast
-Block()
-  exprs[0]=Var(name="$fstr")
-    expr=Call()
-      callee=Ident(name="make")
-  exprs[1]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=Ident(name="a")
-  exprs[2]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=Ident(name="b")
-```
-
-**A bytes format string cannot use .write_to**
-
-```metall
-fb"{x}".write_to(sw)
-```
-
-```error
-test.met:1:9: a bytes format string (b) cannot be used with .write_to; use .build(@a)
-    fb"{x}".write_to(sw)
-            ^^^^^^^^
-```
-
-**Format string requires a .build or .write_to suffix**
-
-```metall
-f"{x}"
-```
-
-```error
-test.met:1:1: a format string must be followed by .build(@a) or .write_to(sw)
-    f"{x}"
-    ^^
+FString()
+  parts[0]=String(value="v=")
+  parts[1]=FStringExpr()
+    expr=Ident(name="x")
 ```
 
 **An interpolation must hold an expression**
@@ -1829,28 +1646,14 @@ f"a\tb={x}\nz".build(@a)
 ```
 
 ```ast
-Block()
-  exprs[0]=Var(name="$fstr")
-    expr=Call()
-      callee=FieldAccess(field=new)
-        target=Ident(name="StrWriter")
-      args[0]=Int(value=40)
-      args[1]=Ident(name="@a")
-  exprs[1]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=String(value="a\tb=")
-  exprs[2]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=Ident(name="x")
-  exprs[3]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=String(value="\nz")
-  exprs[4]=Call()
-    callee=FieldAccess(field=as_str)
-      target=Ident(name="$fstr")
+Call()
+  callee=FieldAccess(field=build)
+    target=FString()
+      parts[0]=String(value="a\tb=")
+      parts[1]=FStringExpr()
+        expr=Ident(name="x")
+      parts[2]=String(value="\nz")
+  args=Ident(name="@a")
 ```
 
 **Line continuation works in literal text**
@@ -1861,24 +1664,13 @@ f"a \
 ```
 
 ```ast
-Block()
-  exprs[0]=Var(name="$fstr")
-    expr=Call()
-      callee=FieldAccess(field=new)
-        target=Ident(name="StrWriter")
-      args[0]=Int(value=40)
-      args[1]=Ident(name="@a")
-  exprs[1]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=String(value="a b ")
-  exprs[2]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=Ident(name="x")
-  exprs[3]=Call()
-    callee=FieldAccess(field=as_str)
-      target=Ident(name="$fstr")
+Call()
+  callee=FieldAccess(field=build)
+    target=FString()
+      parts[0]=String(value="a b ")
+      parts[1]=FStringExpr()
+        expr=Ident(name="x")
+  args=Ident(name="@a")
 ```
 
 **Adjacent interpolations need no literal between them**
@@ -1888,24 +1680,14 @@ f"{a}{b}".build(@a)
 ```
 
 ```ast
-Block()
-  exprs[0]=Var(name="$fstr")
-    expr=Call()
-      callee=FieldAccess(field=new)
-        target=Ident(name="StrWriter")
-      args[0]=Int(value=48)
-      args[1]=Ident(name="@a")
-  exprs[1]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=Ident(name="a")
-  exprs[2]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=Ident(name="b")
-  exprs[3]=Call()
-    callee=FieldAccess(field=as_str)
-      target=Ident(name="$fstr")
+Call()
+  callee=FieldAccess(field=build)
+    target=FString()
+      parts[0]=FStringExpr()
+        expr=Ident(name="a")
+      parts[1]=FStringExpr()
+        expr=Ident(name="b")
+  args=Ident(name="@a")
 ```
 
 **An interpolation may span lines**
@@ -1917,22 +1699,14 @@ f"{
 ```
 
 ```ast
-Block()
-  exprs[0]=Var(name="$fstr")
-    expr=Call()
-      callee=FieldAccess(field=new)
-        target=Ident(name="StrWriter")
-      args[0]=Int(value=32)
-      args[1]=Ident(name="@a")
-  exprs[1]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=Binary(op=+)
-      lhs=Ident(name="a")
-      rhs=Ident(name="b")
-  exprs[2]=Call()
-    callee=FieldAccess(field=as_str)
-      target=Ident(name="$fstr")
+Call()
+  callee=FieldAccess(field=build)
+    target=FString()
+      parts=FStringExpr()
+        expr=Binary(op=+)
+          lhs=Ident(name="a")
+          rhs=Ident(name="b")
+  args=Ident(name="@a")
 ```
 
 **A lone sigil character stays literal**
@@ -1942,53 +1716,26 @@ f#"a # b #{x}"#.build(@a)
 ```
 
 ```ast
-Block()
-  exprs[0]=Var(name="$fstr")
-    expr=Call()
-      callee=FieldAccess(field=new)
-        target=Ident(name="StrWriter")
-      args[0]=Int(value=38)
-      args[1]=Ident(name="@a")
-  exprs[1]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=String(value="a # b ")
-  exprs[2]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=Ident(name="x")
-  exprs[3]=Call()
-    callee=FieldAccess(field=as_str)
-      target=Ident(name="$fstr")
+Call()
+  callee=FieldAccess(field=build)
+    target=FString()
+      parts[0]=String(value="a # b ")
+      parts[1]=FStringExpr()
+        expr=Ident(name="x")
+  args=Ident(name="@a")
 ```
 
 **A bytes format string keeps a raw byte in its literal**
 
 ```metall
-fb"\xff{x}".build(@a)
+fb"\xff{x}"
 ```
 
 ```ast
-Block()
-  exprs[0]=Var(name="$fstr")
-    expr=Call()
-      callee=FieldAccess(field=new)
-        target=Ident(name="StrWriter")
-      args[0]=Int(value=36)
-      args[1]=Ident(name="@a")
-  exprs[1]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=String(value="\xff")
-  exprs[2]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=Ident(name="x")
-  exprs[3]=Call()
-    callee=FieldAccess(field=as_bytes)
-      target=Call()
-        callee=FieldAccess(field=as_str)
-          target=Ident(name="$fstr")
+FString(bytes=true)
+  parts[0]=String(value="\xff")
+  parts[1]=FStringExpr()
+    expr=Ident(name="x")
 ```
 
 **A single-line format string cannot span lines**
@@ -2005,39 +1752,26 @@ test.met:1:1: newline in single-line string; use a multi-line string
     b {x}".build(@a)
 ```
 
-**A format specifier dispatches to .fmt_ext with the parsed arguments**
+**A format specifier's arguments are parsed like call arguments**
 
 A `:` after an interpolation's expression introduces a format specifier. Its
-arguments are parsed like call arguments and handed to `.fmt_ext` with the StrWriter
-first, so a value with a specifier formats through `fmt_ext` instead of the default
-`fmt`.
+arguments are kept on the interpolation, each with its name if it has one.
 
 ```metall
 f"age {age:width=20, base=16, upper=true}".build(@a)
 ```
 
 ```ast
-Block()
-  exprs[0]=Var(name="$fstr")
-    expr=Call()
-      callee=FieldAccess(field=new)
-        target=Ident(name="StrWriter")
-      args[0]=Int(value=36)
-      args[1]=Ident(name="@a")
-  exprs[1]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=String(value="age ")
-  exprs[2]=Call(args[1].name="width",args[2].name="base",args[3].name="upper")
-    callee=FieldAccess(field=fmt_ext)
-      target=Ident(name="age")
-    args[0]=Ident(name="$fstr")
-    args[1]=Int(value=20)
-    args[2]=Int(value=16)
-    args[3]=Bool(value=true)
-  exprs[3]=Call()
-    callee=FieldAccess(field=as_str)
-      target=Ident(name="$fstr")
+Call()
+  callee=FieldAccess(field=build)
+    target=FString()
+      parts[0]=String(value="age ")
+      parts[1]=FStringExpr(args[0].name="width",args[1].name="base",args[2].name="upper")
+        expr=Ident(name="age")
+        args[0]=Int(value=20)
+        args[1]=Int(value=16)
+        args[2]=Bool(value=true)
+  args=Ident(name="@a")
 ```
 
 **A format specifier may be positional**
@@ -2047,21 +1781,13 @@ f"{n:16}".build(@a)
 ```
 
 ```ast
-Block()
-  exprs[0]=Var(name="$fstr")
-    expr=Call()
-      callee=FieldAccess(field=new)
-        target=Ident(name="StrWriter")
-      args[0]=Int(value=32)
-      args[1]=Ident(name="@a")
-  exprs[1]=Call()
-    callee=FieldAccess(field=fmt_ext)
-      target=Ident(name="n")
-    args[0]=Ident(name="$fstr")
-    args[1]=Int(value=16)
-  exprs[2]=Call()
-    callee=FieldAccess(field=as_str)
-      target=Ident(name="$fstr")
+Call()
+  callee=FieldAccess(field=build)
+    target=FString()
+      parts=FStringExpr()
+        expr=Ident(name="n")
+        args=Int(value=16)
+  args=Ident(name="@a")
 ```
 
 **A when inside an interpolation does not take the specifier colon**
@@ -2075,26 +1801,18 @@ f"{when { case ok: 1 else: 0 }:width=4}".build(@a)
 ```
 
 ```ast
-Block()
-  exprs[0]=Var(name="$fstr")
-    expr=Call()
-      callee=FieldAccess(field=new)
-        target=Ident(name="StrWriter")
-      args[0]=Int(value=32)
-      args[1]=Ident(name="@a")
-  exprs[1]=Call(args[1].name="width")
-    callee=FieldAccess(field=fmt_ext)
-      target=When(cases=1)
-        case[0].cond=Ident(name="ok")
-        case[0].body=Block()
-          exprs=Int(value=1)
-        else=Block()
-          exprs=Int(value=0)
-    args[0]=Ident(name="$fstr")
-    args[1]=Int(value=4)
-  exprs[2]=Call()
-    callee=FieldAccess(field=as_str)
-      target=Ident(name="$fstr")
+Call()
+  callee=FieldAccess(field=build)
+    target=FString()
+      parts=FStringExpr(args[0].name="width")
+        expr=When(cases=1)
+          case[0].cond=Ident(name="ok")
+          case[0].body=Block()
+            exprs=Int(value=1)
+          else=Block()
+            exprs=Int(value=0)
+        args=Int(value=4)
+  args=Ident(name="@a")
 ```
 
 **A colon in literal text is not a specifier**
@@ -2104,24 +1822,13 @@ f"t 12:30 {x}".build(@a)
 ```
 
 ```ast
-Block()
-  exprs[0]=Var(name="$fstr")
-    expr=Call()
-      callee=FieldAccess(field=new)
-        target=Ident(name="StrWriter")
-      args[0]=Int(value=40)
-      args[1]=Ident(name="@a")
-  exprs[1]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=String(value="t 12:30 ")
-  exprs[2]=Call()
-    callee=FieldAccess(field=write)
-      target=Ident(name="$fstr")
-    args=Ident(name="x")
-  exprs[3]=Call()
-    callee=FieldAccess(field=as_str)
-      target=Ident(name="$fstr")
+Call()
+  callee=FieldAccess(field=build)
+    target=FString()
+      parts[0]=String(value="t 12:30 ")
+      parts[1]=FStringExpr()
+        expr=Ident(name="x")
+  args=Ident(name="@a")
 ```
 
 **A `:` must be followed by at least one specifier argument**

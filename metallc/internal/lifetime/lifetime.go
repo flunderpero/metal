@@ -274,6 +274,9 @@ type Region struct {
 	// The capture that bounds a closure env's lifetime (kindEnv), nil when
 	// the env lives as long as the frame.
 	boundBy *Region
+	// Whether the env (kindEnv) belongs to the closure an f-string was lowered
+	// to. A report then speaks of the f-string, which is what was written.
+	fstring bool
 }
 
 // The slot a call site names this storage by: what argument `param` points at
@@ -302,7 +305,7 @@ func (a *analysis) newRegion(kind regionKind, scope *mir.Block) *Region {
 	a.regions++
 	return &Region{
 		id: a.regions, kind: kind, scope: scope, param: -1, depth: 0, capture: -1,
-		fieldOf: nil, reach: Regions{}, anchor: nil, boundBy: nil,
+		fieldOf: nil, reach: Regions{}, anchor: nil, boundBy: nil, fstring: false,
 	}
 }
 
@@ -1118,10 +1121,14 @@ func (g *graph) reachClosureMake(e *mir.ClosureMake) Regions {
 		// storage at all.
 		return Regions{}
 	}
+	captured := "captured by a closure here"
+	if e.FString {
+		captured = "interpolated into an f-string here"
+	}
 	each := make([]Regions, len(e.Env.Fields))
 	caps := Regions{}
 	for i, f := range e.Env.Fields {
-		each[i] = g.reach(f).step(e.Span(), "captured by a closure here")
+		each[i] = g.reach(f).step(e.Span(), captured)
 		caps.add(each[i])
 	}
 	eff := g.graphs[e.Fun].effects
@@ -1151,7 +1158,7 @@ func (g *graph) reachClosureMake(e *mir.ClosureMake) Regions {
 		held = g.loop
 	}
 	env := g.regionAt(e, kindEnv, held)
-	env.scope, env.boundBy = held, nil
+	env.scope, env.boundBy, env.fstring = held, nil, e.FString
 	for _, c := range caps.sorted() {
 		if c.scope != nil && g.encloses(c.scope, g.cur) &&
 			g.encloses(env.scope, c.scope) && c.scope != env.scope {
@@ -1159,7 +1166,7 @@ func (g *graph) reachClosureMake(e *mir.ClosureMake) Regions {
 		}
 	}
 	g.store(Regions{env: nil}, caps, escMutation, e.Span(), "")
-	return Regions{env: &Hop{prev: nil, span: e.Span(), what: "captured by a closure here"}}
+	return Regions{env: &Hop{prev: nil, span: e.Span(), what: captured}}
 }
 
 // Call a fun value.
@@ -1981,12 +1988,20 @@ func (g *graph) escapeSeen(r *Region, hop *Hop, channel string, site base.Span, 
 	switch {
 	case r.kind == kindEnv:
 		// Whatever the captures die with is what the closure cannot outlive.
-		lives := "the frame its captures live on"
-		if r.scope != g.fun.Body {
-			lives = "the iteration its captures live in"
+		inLoop := r.scope != g.fun.Body
+		switch {
+		case r.fstring && inLoop:
+			message = "an f-string cannot outlive the loop iteration it is written in (%s): " +
+				"build a Str from it with .build(@a)"
+		case r.fstring:
+			message = "an f-string cannot outlive the function it is written in (%s): " +
+				"build a Str from it with .build(@a)"
+		case inLoop:
+			message = "a closure cannot outlive the iteration its captures live in (%s): box it with Arena.closure()"
+		default:
+			message = "a closure cannot outlive the frame its captures live on (%s): box it with Arena.closure()"
 		}
-		message = fmt.Sprintf(
-			"a closure cannot outlive %s (%s): box it with Arena.closure()", lives, channel)
+		message = fmt.Sprintf(message, channel)
 	case r.kind == kindContext:
 		message = "a closure must not hand back a reference into its own captures"
 	case r.anchor != nil:

@@ -9475,6 +9475,136 @@ test.met:4:9: a closure cannot outlive the frame its captures live on (via arena
 ```error
 ```
 
+## Format strings
+
+An f-string is a value that keeps what it interpolates until it is printed or
+built. It lives in the function that wrote it, like a closure.
+
+**an f-string cannot be returned from the function that wrote it**
+
+```metall module
+struct N { v Int }
+pub fun N.fmt(n N, sw &mut StrWriter) void {}
+
+fun describe(n N) FStr {
+    f"{n}"
+}
+
+fun main() void {}
+```
+
+```error
+test.met:5:5: an f-string cannot outlive the function it is written in (via block result): build a Str from it with .build(@a)
+    fun describe(n N) FStr {
+        f"{n}"
+        ^^^^^^
+    }
+```
+
+**an f-string written in a loop cannot be kept past the iteration**
+
+```metall module
+struct N { v Int }
+pub fun N.fmt(n N, sw &mut StrWriter) void {}
+
+fun last(n N) void {
+    mut kept = f""
+    for i in 0..3 {
+        kept = f"{n}"
+    }
+}
+
+fun main() void {}
+```
+
+```error
+test.met:7:9: an f-string cannot outlive the loop iteration it is written in (via mutation of outer variable): build a Str from it with .build(@a)
+        for i in 0..3 {
+            kept = f"{n}"
+            ^^^^^^^^^^^^^
+        }
+```
+
+**an f-string that interpolates nothing may go anywhere**
+
+```metall module
+fun plain() FStr {
+    f""
+}
+
+fun main() void {}
+```
+
+```error
+```
+
+**an f-string that interpolates a reference cannot outlive what it points at**
+
+```metall module
+struct N { v Int }
+pub fun N.fmt(n &N, sw &mut StrWriter) void {}
+
+fun inner() void {
+    mut kept = f""
+    {
+        let n = N(5)
+        kept = f"{&n}"
+    }
+}
+
+fun main() void {}
+```
+
+```error
+test.met:8:19: reference escaping its allocation scope (via mutation of outer variable)
+            let n = N(5)
+            kept = f"{&n}"
+                      ^^
+        }
+```
+
+**a temporary an f-string points at lives as long as the block around the f-string**
+
+`make()` hands back an `N` that has no name. `&make()` puts it into a temporary
+of the block `kept` is declared in, so `kept` may be used for the rest of it.
+
+```metall module
+struct N { v Int }
+pub fun N.fmt(n &N, sw &mut StrWriter) void {}
+fun make() N { N(5) }
+
+fun show(sw &mut StrWriter) void {
+    let kept = f"{&make()}"
+    sw.write(kept)
+}
+
+fun main() void {}
+```
+
+```error
+```
+
+**what an f-string interpolates does not have to outlive where its text goes**
+
+`n` dies with `label`, and the `Str` that `.build(@a)` hands back lives in the
+caller's arena. The text is written when it is built, and nothing of `n` stays
+in it.
+
+```metall module
+struct N { v Int }
+pub fun N.fmt(n &N, sw &mut StrWriter) void {}
+
+fun label(@a Arena) Str {
+    let n = N(5)
+    f"{&n}".build(@a)
+}
+
+fun main() void {}
+```
+
+```error
+```
+
 ## Storage created inside a loop
 
 A loop body is checked as if it runs any number of times. Storage created in the

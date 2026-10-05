@@ -323,6 +323,36 @@ pub fun StrWriter.as_str(sw &StrWriter) Str {
     Str(sw.out[0..sw.len])
 }
 
+--- Format strings (`f"look {here}"`) are lowered to this. ---
+pub struct FStr {
+    f fun(noescape &mut StrWriter) void
+}
+
+pub fun FStr.fmt(s FStr, sw &mut StrWriter) void {
+    s.f(sw)
+}
+
+pub fun FStr.build(s FStr, @a Arena) Str {
+    let sw = StrWriter.new(32, @a)
+    s.f(sw)
+    sw.as_str()
+}
+
+--- Format byte slices (`fb"look {here}"`) are lowered to this.
+
+    `FBStr` doesn't provide a `fmt` function because byte f-strings are
+    not necessarily valid utf-8 so they would be rendered as `[]U8` which
+    would be surprising and confusing at the same time. ---
+pub struct FBStr {
+    f fun(noescape &mut StrWriter) void
+}
+
+pub fun FBStr.build(s FBStr, @a Arena) []U8 {
+    let sw = StrWriter.new(32, @a)
+    s.f(sw)
+    sw.out[0..sw.len]
+}
+
 --- Built-in constraint satisfied by any enum. `T.Item` is the backing int. ---
 pub shape Enum<Item> {}
 

@@ -594,12 +594,12 @@ out of range
 
 ## Format Strings
 
-**every f-string form: `f`, `f#`, `f##`, `fm`, `fb`, `fbm` and `write_to`**
+**every f-string form: `f`, `f#`, `f##`, `fm`, `fb` and `fbm`**
 
 Each prefix decides what counts as an interpolation. `f` takes `{...}`, `f#`
 takes `#{...}` and leaves bare braces alone, `f##` takes `##{...}`, `fm` dedents
 its lines, and `fb`/`fbm` build bytes instead of a `Str`. `build(@a)` produces a
-value in an arena and `write_to(sw)` appends to a `StrWriter` instead.
+value in an arena and `sw.write(..)` appends to a `StrWriter` instead.
 
 ```metall
 fun main() void {
@@ -627,10 +627,10 @@ fun main() void {
         {two}
         ".build(@a))
 
-    -- write_to: two f-strings append into one StrWriter, no intermediate Str.
+    -- write: two f-strings append into one StrWriter, no intermediate Str.
     let sw = StrWriter.new(16, @a)
-    f"wr: a={x}".write_to(sw)
-    f" b={true}".write_to(sw)
+    sw.write(f"wr: a={x}")
+    sw.write(f" b={true}")
     DebugIntern.print_str(sw.as_str())
 
     -- fb: bytes round-trip to text; é is multi-byte UTF-8.
@@ -660,6 +660,92 @@ wr: a=42 b=true
 fb: café 42
 fb.len: 3
 fbm.len: 4
+```
+
+**an f-string is a value: it is printed, kept, passed on and built**
+
+An f-string holds what it interpolates and writes its text when something asks
+for it. Every interpolation is evaluated once, where the f-string is written:
+`count` is 1 in `kept` however often it is printed and whatever `count` is by
+then. `{&token}` interpolates a reference, which is how a `nocopy` value gets
+in, and `&make(8)` keeps its temporary alive for the block.
+
+```metall
+use std.io
+
+nocopy struct Token { id Int }
+
+pub fun Token.fmt(t &Token, sw &mut StrWriter) void {
+    sw.write(f"token {t.id}")
+}
+
+fun make(id Int) Token { Token(id) }
+
+enum HalfErr Err = odd
+
+fun half(n Int) !Int {
+    if n % 2 != 0 {
+        return HalfErr.odd
+    }
+    n / 2
+}
+
+fun show<T HasFmt>(label Str, v T) void {
+    io.println(f"{label}: {v}")
+}
+
+fun label(name Str, @a Arena) Str {
+    f"<{name}>".build(@a)
+}
+
+fun run() !void {
+    let @long = Arena()
+    mut count = 1
+    let kept = f"count = {count}"
+    count += 1
+    io.println(kept)
+    io.println(kept)
+
+    let token = Token(7)
+    io.println(f"{&token} and {&make(8)}")
+    io.println(f"half of 8 is {try half(8)}")
+    show("passed on", f"inner {count}")
+
+    let width = 6
+    io.println(f"[{count:width=width}] [{255:base=16, upper=true}]")
+
+    -- The text outlives what was interpolated into it.
+    mut built = ""
+    let sw = StrWriter.new(16, @long)
+    {
+        let @short = Arena()
+        let word = "ab".repeat(2, @short)
+        built = label(word, @long)
+        sw.write(f"{word}!")
+    }
+    io.println(built)
+    io.println(sw.as_str())
+    io.println(f"half of 7 is {try half(7)}")
+}
+
+fun main() void {
+    match run() {
+        case Err e: io.println(e.debug_name)
+        else:
+    }
+}
+```
+
+```output
+count = 1
+count = 1
+token 7 and token 8
+half of 8 is 4
+passed on: inner 2
+[     2] [FF]
+<abab>
+abab!
+test.HalfErr.odd
 ```
 
 **format specifier dispatches to fmt_ext**

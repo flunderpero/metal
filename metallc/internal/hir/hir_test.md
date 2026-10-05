@@ -307,6 +307,99 @@ let pick = unsync fun(r noescape &Int, n Int = 2) noescape &Int {
 }
 ```
 
+## Format strings
+
+**An f-string is an `FStr` around a closure that writes it**
+
+Every interpolation becomes one capture that holds its value, so `user.name`
+and `age` are evaluated where the f-string stands and the closure only writes.
+`width=w` is captured the same way. The literal `3` in `base=3` stays in the
+call. `$sw` and `$0` are names no source can spell.
+
+```metall
+f"hi {user.name}, {age:width=w, base=3}!"
+```
+
+```hir
+Construct()
+  type=NamedType(name="FStr")
+  args[0]=Arg()
+    value=Closure(fString=true)
+      fun=Fun(name="__fun_lit_0")
+        params[0]=Param(name="$sw",noescape=true)
+          type=RefType(mut=true)
+            elem=NamedType(name="StrWriter")
+        return=NamedType(name="void")
+        body=Block()
+          exprs[0]=Call()
+            callee=FieldAccess(name="write")
+              subject=Ident(name="$sw")
+            args[0]=Arg()
+              value=StrLit(value="hi ")
+          exprs[1]=Call()
+            callee=FieldAccess(name="write")
+              subject=Ident(name="$sw")
+            args[0]=Arg()
+              value=Ident(name="$0")
+          exprs[2]=Call()
+            callee=FieldAccess(name="write")
+              subject=Ident(name="$sw")
+            args[0]=Arg()
+              value=StrLit(value=", ")
+          exprs[3]=Call()
+            callee=FieldAccess(name="fmt_ext")
+              subject=Ident(name="$1")
+            args[0]=Arg()
+              value=Ident(name="$sw")
+            args[1]=Arg(name="width")
+              value=Ident(name="$2")
+            args[2]=Arg(name="base")
+              value=IntLit(value=3)
+          exprs[4]=Call()
+            callee=FieldAccess(name="write")
+              subject=Ident(name="$sw")
+            args[0]=Arg()
+              value=StrLit(value="!")
+      captures[0]=Capture(name="$0")
+        interpolation=FieldAccess(name="name")
+          subject=Ident(name="user")
+      captures[1]=Capture(name="$1")
+        interpolation=Ident(name="age")
+      captures[2]=Capture(name="$2")
+        interpolation=Ident(name="w")
+```
+
+**A bytes f-string is an `FBStr` around the same closure**
+
+```metall
+fb"\xff{n}"
+```
+
+```hir
+Construct()
+  type=NamedType(name="FBStr")
+  args[0]=Arg()
+    value=Closure(fString=true)
+      fun=Fun(name="__fun_lit_0")
+        params[0]=Param(name="$sw",noescape=true)
+          type=RefType(mut=true)
+            elem=NamedType(name="StrWriter")
+        return=NamedType(name="void")
+        body=Block()
+          exprs[0]=Call()
+            callee=FieldAccess(name="write")
+              subject=Ident(name="$sw")
+            args[0]=Arg()
+              value=StrLit(value="\xff")
+          exprs[1]=Call()
+            callee=FieldAccess(name="write")
+              subject=Ident(name="$sw")
+            args[0]=Arg()
+              value=Ident(name="$0")
+      captures[0]=Capture(name="$0")
+        interpolation=Ident(name="n")
+```
+
 ## Local declarations
 
 **A named fun or struct inside a body is a declaration, not a value**

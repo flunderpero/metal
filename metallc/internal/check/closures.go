@@ -13,10 +13,13 @@ type CheckedClosure struct {
 	Captures []CheckedCapture
 }
 
-// CheckedCapture is one resolved capture: the binding the closure body sees
-// (Inner, declared by the *hir.Capture, so its Decl carries name, mode, and
-// span) and the enclosing binding it captures (Outer, whose storage the
-// construction site reads or borrows).
+// One resolved capture: the binding the closure body sees (Inner, declared by
+// the *hir.Capture, so its Decl carries name, mode, and span) and the enclosing
+// binding it captures (Outer, whose storage the construction site reads or
+// borrows).
+//
+// Outer is nil for a capture of an f-string, which holds the value of an
+// interpolation and captures no binding.
 type CheckedCapture struct {
 	Inner *Binding
 	Outer *Binding
@@ -245,11 +248,23 @@ func (c *Checker) checkClosure(e *hir.Closure, hint *types.Type) (*types.Type, b
 	return sig, true
 }
 
-// resolveCapture resolves one declared capture in the enclosing scope: the
-// binding whose storage the construction site reads or borrows, and the type
-// the closure body sees it at (the binding's own type by value, a reference to
-// it for a `&`/`&mut` capture).
+// Resolve one declared capture in the enclosing scope: the binding whose
+// storage the construction site reads or borrows, and the type the closure
+// body sees it at (the binding's own type by value, a reference to it for a
+// `&`/`&mut` capture).
+//
+// A capture of an f-string has no such binding. It holds the value of an
+// interpolation, and its type is that value's.
 func (c *Checker) resolveCapture(capture *hir.Capture) (*Binding, *types.Type, bool) {
+	if capture.Interpolation != nil {
+		// The interpolation is evaluated where the f-string stands, and its
+		// value is kept the way a `let` keeps one.
+		t, ok := c.check(capture.Interpolation, nil)
+		if !ok || !c.checkNocopy(capture.Interpolation) {
+			return nil, nil, false
+		}
+		return nil, t, true
+	}
 	outer, crossed, found := c.scope.lookupCrossing(capture.Name.Name)
 	if !found {
 		c.errorf(capture, "capture: symbol not defined: %s", capture.Name)

@@ -119,9 +119,9 @@ pub struct KeyEvent {
 }
 
 pub fun KeyEvent.fmt(e KeyEvent, sw &mut StrWriter) void {
-    f"KeyEvent(\
+    sw.write(f"KeyEvent(\
         scancode={e.scancode}, key={e.key}, key_rune={Rune.from_u32_lossy(e.key)}, \
-        mod={e.mod}, down={e.down}, repeat={e.repeat})".write_to(sw)
+        mod={e.mod}, down={e.down}, repeat={e.repeat})")
 }
 
 pub enum MouseButton U8 = left = 1 | middle = 2 | right = 3 | x1 = 4 | x2 = 5
@@ -135,7 +135,7 @@ pub struct MouseMotionEvent {
 }
 
 pub fun MouseMotionEvent.fmt(e MouseMotionEvent, sw &mut StrWriter) void {
-    f"MouseMotionEvent(state={e.state}, x={e.x}, y={e.y}, xrel={e.xrel}, yrel={e.yrel})".write_to(sw)
+    sw.write(f"MouseMotionEvent(state={e.state}, x={e.x}, y={e.y}, xrel={e.xrel}, yrel={e.yrel})")
 }
 
 pub struct MouseButtonEvent {
@@ -147,7 +147,7 @@ pub struct MouseButtonEvent {
 }
 
 pub fun MouseButtonEvent.fmt(e MouseButtonEvent, sw &mut StrWriter) void {
-    f"SDLMouseButtonEvent(button={e.button.debug_name}, down={e.down}, clicks={e.clicks}, x={e.x}, y={e.y})".write_to(sw)
+    sw.write(f"SDLMouseButtonEvent(button={e.button.debug_name}, down={e.down}, clicks={e.clicks}, x={e.x}, y={e.y})")
 }
 
 pub union Event = KeyEvent | MouseMotionEvent | MouseButtonEvent

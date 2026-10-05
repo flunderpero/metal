@@ -6,7 +6,7 @@ pub struct Point {
 }
 
 pub fun Point.fmt(p Point, sw &mut StrWriter) void {
-    f"Point({p.x:precision=3}, {p.y:precision=3})".write_to(sw)
+    sw.write(f"Point({p.x:precision=3}, {p.y:precision=3})")
 }
 
 pub fun Point.scale(p Point, scale F32) Point {
@@ -35,7 +35,7 @@ pub fun IPoint.to_point(p IPoint, scale F32 = 1.0) Point {
 }
 
 pub fun IPoint.fmt(p IPoint, sw &mut StrWriter) void {
-    f"IPoint({p.x}, {p.y})".write_to(sw)
+    sw.write(f"IPoint({p.x}, {p.y})")
 }
 
 pub fun IPoint.straight_distance(p IPoint, other IPoint) ?Int {
@@ -56,7 +56,7 @@ pub struct Vec2 {
 }
 
 pub fun Vec2.fmt(p Vec2, sw &mut StrWriter) void {
-    f"Vec2({p.x:precision=3}, {p.y:precision=3})".write_to(sw)
+    sw.write(f"Vec2({p.x:precision=3}, {p.y:precision=3})")
 }
 
 pub fun Vec2.add(f Vec2, o Vec2) Vec2 {

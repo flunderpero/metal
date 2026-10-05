@@ -453,6 +453,7 @@ func (n *ClosureMake) describe(v visitor) {
 	if n.Arena != nil {
 		v.child("arena", n.Arena)
 	}
+	v.attr("fString", n.FString)
 }
 
 func (n *CallIndirect) describe(v visitor) {

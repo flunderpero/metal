@@ -8,7 +8,7 @@ struct Node {
 
 pub fun Node.eq(a Node, b Node) Bool { a.cost == b.cost and a.id == b.id }
 
-pub fun Node.fmt(n Node, sw &mut StrWriter) void { f"Node({n.cost}, {n.id})".write_to(sw) }
+pub fun Node.fmt(n Node, sw &mut StrWriter) void { sw.write(f"Node({n.cost}, {n.id})") }
 
 pub fun Node.cmp(a Node, b Node) Ordering { Int.cmp(a.cost, b.cost) }
 
