@@ -1119,6 +1119,8 @@ func (lw *mirLowerer) lowerExprInner(e hir.Expr) Expr { //nolint:funlen // one c
 		return &Loop{newNode(lw.reg.Void, e.Origin()), body}
 	case *hir.Match:
 		return lw.lowerMatch(e)
+	case *hir.ValueWhen:
+		return lw.lowerValueWhen(e)
 	case *hir.Try:
 		return lw.lowerTry(e)
 	case *hir.Break:
@@ -1333,6 +1335,172 @@ func (lw *mirLowerer) lowerMatch(m *hir.Match) Expr { //nolint:funlen // one lin
 	return wrapStores(stores, out)
 }
 
+// The most values a `when` lists as Switch tags. Past it the `when` compares
+// instead: a range like `0..1_000_000` is two comparisons, not a million
+// tags.
+const maxSwitchValues = 256
+
+// Lower a `when` with a subject into a Switch, or into comparisons where it
+// cannot be one (lowerValueChain).
+//
+// It is a Switch when the subject is an integer or a Bool, every pattern is a
+// run of integers the checker worked out, and there are few enough of them
+// to list one tag each. The subject lowers once and is the value the Switch
+// dispatches on. Each value keeps the arms that may take it, in source order
+// and up to the first one without a guard, and values that keep the same
+// arms share a case:
+//
+//	when n {
+//	    case 2 if g: a          -- cases[0]: tag 2, candidates a then b
+//	    case 1..=3: b           -- cases[1]: tags 1 and 3, candidate b
+//	    case 3: c               -- never runs: `1..=3` took 3 before it
+//	    else: d
+//	}
+func (lw *mirLowerer) lowerValueWhen(w *hir.ValueWhen) Expr { //nolint:funlen // one linear rewrite
+	switch lw.lookupType(w.Subject).Kind.(type) {
+	case types.IntType, types.BoolType:
+	default:
+		return lw.lowerValueChain(w)
+	}
+	listed := int64(0)
+	for _, arm := range w.Arms {
+		for _, p := range arm.Patterns {
+			ints, known := lw.info.PatternInts[p]
+			if !known || !ints.Lo.IsInt64() || !ints.Hi.IsInt64() {
+				return lw.lowerValueChain(w)
+			}
+			more := new(big.Int).Sub(ints.Hi, ints.Lo)
+			if !more.IsInt64() || more.Int64() >= maxSwitchValues {
+				return lw.lowerValueChain(w)
+			}
+			listed += more.Int64() + 1
+			if listed > maxSwitchValues {
+				return lw.lowerValueChain(w)
+			}
+		}
+	}
+	var stores []Expr
+	place := lw.lowerPlace(w.Subject, &stores)
+	subject := &Load{newNode(lw.lookupType(w.Subject), w.Subject.Origin()), place}
+	out := &Switch{node: newNode(lw.lookupType(w), w.Origin()), Subject: subject, Cases: nil, Else: nil}
+	// arms holds, per value, the indexes of the arms that may take it.
+	var tagOrder []int
+	arms := map[int][]int{}
+	for i, arm := range w.Arms {
+		for _, p := range arm.Patterns {
+			ints := lw.info.PatternInts[p]
+			// Counted by distance: a tag counted up to the largest Int would
+			// have nothing left to stop at.
+			for n := int64(0); n <= ints.Hi.Int64()-ints.Lo.Int64(); n++ {
+				tag := int(ints.Lo.Int64() + n)
+				taken, seen := arms[tag]
+				// An arm without a guard takes its values whatever happens, so
+				// no arm written after it runs for them.
+				if seen && w.Arms[taken[len(taken)-1]].Guard == nil {
+					continue
+				}
+				if !seen {
+					tagOrder = append(tagOrder, tag)
+				}
+				arms[tag] = append(taken, i)
+			}
+		}
+	}
+	grouped := map[int]bool{}
+	for gi, tag := range tagOrder {
+		if grouped[tag] {
+			continue
+		}
+		sc := &SwitchCase{Tags: []int{tag}, Candidates: nil}
+		for _, other := range tagOrder[gi+1:] {
+			if !grouped[other] && slices.Equal(arms[tag], arms[other]) {
+				sc.Tags = append(sc.Tags, other)
+				grouped[other] = true
+			}
+		}
+		for _, i := range arms[tag] {
+			arm := w.Arms[i]
+			var guard Expr
+			if arm.Guard != nil {
+				guard = lw.lowerExpr(arm.Guard)
+			}
+			sc.Candidates = append(sc.Candidates, &SwitchCandidate{
+				Binding: nil, BindRef: false, BindSubject: false, Discr: nil,
+				Guard: guard, Body: lw.lowerBlockValue(arm.Body),
+			})
+		}
+		out.Cases = append(out.Cases, sc)
+	}
+	if w.Else != nil {
+		out.Else = &SwitchElse{Binding: nil, BindRef: false, BindSubject: false, Body: lw.lowerBlockValue(w.Else)}
+	}
+	return wrapStores(stores, out)
+}
+
+// Lower a `when` with a subject into comparisons, one arm after the other.
+//
+//	when s {                   let t = s
+//	case "GET" or "HEAD": a    if t == "GET" or t == "HEAD" { a }
+//	case "PUT" if g: b     =>  else if t == "PUT" and g { b }
+//	else: c                    else { c }
+//	}
+//
+// The subject is evaluated once, into a temporary every comparison reads. A
+// pattern compares as it is written: a plain one with `==`, a range with `>=`
+// and then `<` or `<=`. A `when` with no else is exhaustive, so its last arm
+// takes whatever the arms before it left and is not tested.
+func (lw *mirLowerer) lowerValueChain(w *hir.ValueWhen) Expr {
+	var stores []Expr
+	place := lw.materialize(w.Subject, &stores)
+	subject := func() Expr { return &Load{newNode(place.Type(), w.Subject.Origin()), place} }
+	t := newNode(lw.lookupType(w), w.Origin())
+	b := newNode(lw.reg.Bool, w.Origin())
+	conds := make([]Expr, len(w.Arms))
+	bodies := make([]*Block, len(w.Arms))
+	for i, arm := range w.Arms {
+		for _, p := range arm.Patterns {
+			var test Expr
+			if p.Hi == nil {
+				test = &Binary{b, BinOpEq, subject(), lw.lowerExpr(p.Lo)}
+			} else {
+				below := BinOpLt
+				if p.Inclusive {
+					below = BinOpLte
+				}
+				test = buildBoth(b,
+					&Binary{b, BinOpGte, subject(), lw.lowerExpr(p.Lo)},
+					&Binary{b, below, subject(), lw.lowerExpr(p.Hi)},
+				)
+			}
+			if conds[i] == nil {
+				conds[i] = test
+				continue
+			}
+			conds[i] = buildEither(b, conds[i], test)
+		}
+		if arm.Guard != nil {
+			conds[i] = buildBoth(b, conds[i], lw.lowerExpr(arm.Guard))
+		}
+		bodies[i] = lw.lowerBlockValue(arm.Body)
+	}
+	// The chain nests from the last tested arm outward, each arm's else
+	// holding everything after it.
+	tested := len(w.Arms)
+	var rest *Block
+	if w.Else != nil {
+		rest = lw.lowerBlockValue(w.Else)
+	} else {
+		tested--
+		rest = bodies[tested]
+	}
+	chain := Expr(rest)
+	for i := tested - 1; i >= 0; i-- {
+		chain = &If{node: t, Cond: conds[i], Then: bodies[i], Else: rest}
+		rest = &Block{node: t, Exprs: []Expr{chain}, Scope: false}
+	}
+	return wrapStores(stores, chain)
+}
+
 // armStep is one arm's claim on one dispatch tag: the arm's index, the tag,
 // and the discriminant test the arm adds on top of it (nil for an arm that
 // takes the whole variant).
@@ -1500,25 +1668,45 @@ func (lw *mirLowerer) lowerReturn(value Expr, propagates bool, at base.Origin) E
 	return &Block{node: never, Exprs: exprs, Scope: false}
 }
 
-// lowerShortCircuit lowers `and`/`or`: short-circuiting is control flow, so MIR
-// has no operator for it. Every synthesized node carries the origin of the
-// whole binary expression.
+// Lower `and`/`or`.
 //
-//	a and b  =>  if a { b } else { false }
-//	a or b   =>  if a { true } else { b }
+// Short-circuiting is control flow, so MIR has no operator for it. Every
+// synthesized node carries the origin of the whole binary expression.
 func (lw *mirLowerer) lowerShortCircuit(e *hir.Binary) *If {
 	b := newNode(lw.reg.Bool, e.Origin())
-	cond := lw.lowerExpr(e.LHS)
-	rhs := &Block{node: b, Exprs: []Expr{lw.lowerExpr(e.RHS)}, Scope: false}
+	lhs, rhs := lw.lowerExpr(e.LHS), lw.lowerExpr(e.RHS)
 	if e.Op == hir.BinaryOpAnd {
-		return &If{
-			node: b,
-			Cond: cond,
-			Then: rhs,
-			Else: &Block{node: b, Exprs: []Expr{&BoolConst{b, false}}, Scope: false},
-		}
+		return buildBoth(b, lhs, rhs)
 	}
-	return &If{node: b, Cond: cond, Then: &Block{node: b, Exprs: []Expr{&BoolConst{b, true}}, Scope: false}, Else: rhs}
+	return buildEither(b, lhs, rhs)
+}
+
+// Build `x and y`, which evaluates y only when x holds.
+//
+//	x and y  =>  if x { y } else { false }
+//
+// b is the Bool-typed node every part of the result carries.
+func buildBoth(b node, x Expr, y Expr) *If {
+	return &If{
+		node: b,
+		Cond: x,
+		Then: &Block{node: b, Exprs: []Expr{y}, Scope: false},
+		Else: &Block{node: b, Exprs: []Expr{&BoolConst{b, false}}, Scope: false},
+	}
+}
+
+// Build `x or y`, which evaluates y only when x does not hold.
+//
+//	x or y  =>  if x { true } else { y }
+//
+// b is the Bool-typed node every part of the result carries.
+func buildEither(b node, x Expr, y Expr) *If {
+	return &If{
+		node: b,
+		Cond: x,
+		Then: &Block{node: b, Exprs: []Expr{&BoolConst{b, true}}, Scope: false},
+		Else: &Block{node: b, Exprs: []Expr{y}, Scope: false},
+	}
 }
 
 // lowerCompoundAssign lowers `place op= value`. The place is evaluated once,

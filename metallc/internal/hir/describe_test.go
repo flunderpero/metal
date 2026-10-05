@@ -191,6 +191,18 @@ func TestDescribe(t *testing.T) {
 			},
 			{reflect.TypeFor[MatchElse](), []string{"Binding hir.Name", "Ref bool", "Mut bool", "Body *hir.Block"}},
 			{
+				reflect.TypeFor[ValueWhen](),
+				[]string{"origin hir.origin", "Subject hir.Expr", "Arms []*hir.ValueWhenArm", "Else *hir.Block"},
+			},
+			{
+				reflect.TypeFor[ValueWhenArm](),
+				[]string{"Patterns []*hir.ValuePattern", "Guard hir.Expr", "Body *hir.Block"},
+			},
+			{
+				reflect.TypeFor[ValuePattern](),
+				[]string{"origin hir.origin", "Lo hir.Expr", "Hi hir.Expr", "Inclusive bool"},
+			},
+			{
 				reflect.TypeFor[Call](),
 				[]string{"origin hir.origin", "Callee hir.Expr", "Args []hir.Arg", "Unsafe bool"},
 			},
@@ -276,6 +288,6 @@ func TestDescribe(t *testing.T) {
 		for _, s := range shapes {
 			assert.Fields(s.fields, s.typ, s.typ.Name())
 		}
-		assert.Equal(65, len(shapes), "every node type is pinned")
+		assert.Equal(68, len(shapes), "every node type is pinned")
 	})
 }

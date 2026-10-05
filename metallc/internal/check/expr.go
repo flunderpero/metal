@@ -191,6 +191,8 @@ func (c *Checker) checkExpr(e hir.Expr, hint *types.Type) (*types.Type, bool) { 
 		return c.reg.Void, true
 	case *hir.Match:
 		return c.checkMatch(e, hint)
+	case *hir.ValueWhen:
+		return c.checkValueWhen(e, hint)
 	case *hir.Try:
 		return c.checkTry(e, hint)
 	case *hir.ForIn:

@@ -247,6 +247,112 @@ fun main() void {
 [10, 20, 30, 40]
 ```
 
+### When With A Subject
+
+`when` also takes a subject, which is anything `==` compares: numbers, `Bool`,
+`Str`, slices and arrays. An arm then lists the constants it takes, separated
+by `or`, an integer also takes a range, and the first arm that takes the value
+wins. No list of constants covers every `Str` or `Int`, so an `else` is
+required.
+
+```metall
+use std.io
+
+fun access(verb Str) Str {
+    when verb {
+        case "GET" or "HEAD": "read"
+        case "PUT": "write"
+        else: "unknown"
+    }
+}
+
+fun main() void {
+    io.println(access("HEAD"))
+    io.println(access("PATCH"))
+}
+```
+
+```output
+read
+unknown
+```
+
+A range in a pattern is written like any other, `lo..hi` or `lo..=hi`. A
+character is an integer, so it ranges too.
+
+```metall
+use std.io
+
+fun kind(c U8) Str {
+    when c {
+        case 'a'..='z' or 'A'..='Z' or '_': "letter"
+        case '0'..='9': "digit"
+        else: "other"
+    }
+}
+
+fun main() void {
+    io.println(kind('q'))
+    io.println(kind('7'))
+    io.println(kind('-'))
+}
+```
+
+```output
+letter
+digit
+other
+```
+
+An array is written out as its pattern.
+
+```metall
+use std.io
+
+fun heading(step [2]Int) Str {
+    when step {
+        case [0, 1]: "up"
+        case [1, 0]: "right"
+        else: "elsewhere"
+    }
+}
+
+fun main() void {
+    io.println(heading([1, 0]))
+    io.println(heading([2, 2]))
+}
+```
+
+```output
+right
+elsewhere
+```
+
+`true` and `false` are all a `Bool` has, so a `when` that takes both is
+complete and takes no `else`.
+
+```metall
+use std.io
+
+fun answer(yes Bool) Str {
+    when yes {
+        case true: "yes"
+        case false: "no"
+    }
+}
+
+fun main() void {
+    io.println(answer(1 < 2))
+}
+```
+
+```output
+yes
+```
+
+An arm is always a constant. To compare with a variable, use the form without
+a subject and write the comparison out: `when { case n == other: ... }`.
+
 ## Mutability
 
 Everything in Metall is immutable by default.

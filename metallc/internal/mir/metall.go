@@ -2,6 +2,7 @@ package mir
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/flunderpero/metall/metallc/internal/base"
@@ -172,8 +173,10 @@ func (p *mirPrinter) writeMatchBlock(e *Switch) {
 	p.writeLine("}")
 }
 
-// buildTagName renders one dispatch value: the union variant's type, or the enum
-// variant the discriminant names. An open root's own type lists no variants,
+// Render one dispatch value.
+//
+// It is the union variant's type, the enum variant the discriminant names, or
+// for a `when` the value itself. An open root's own type lists no variants,
 // so the raw discriminant prints in marked pseudo syntax.
 func buildTagName(subject *types.Type, tag int) string {
 	switch k := subject.Kind.(type) {
@@ -186,6 +189,10 @@ func buildTagName(subject *types.Type, tag int) string {
 			}
 		}
 		return fmt.Sprintf("%s(tag %d)", k.Name, tag)
+	case types.IntType:
+		return strconv.Itoa(tag)
+	case types.BoolType:
+		return strconv.FormatBool(tag != 0)
 	default:
 		panic(fmt.Sprintf("cannot print match subject type %T", subject.Kind))
 	}

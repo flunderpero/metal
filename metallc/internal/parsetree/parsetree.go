@@ -610,6 +610,45 @@ type WhenCase struct {
 	Body NodeID // Block
 }
 
+// A `when` with a subject, which runs the first arm that lists the subject's
+// value.
+//
+//	when c {
+//	    case 'a'..='z' or '_': 1
+//	    case '0' if strict: 2
+//	    else: 0
+//	}
+type ValueWhen struct {
+	Subject NodeID
+	Arms    []ValueWhenArm
+	Else    *NodeID // Block, nil if absent
+}
+
+func (ValueWhen) isKind() {}
+
+type ValueWhenArm struct {
+	// Patterns holds one ValuePattern, or several separated by `or`.
+	Patterns []NodeID
+	Guard    *NodeID // optional guard condition (nil if absent)
+	Body     NodeID  // Block
+}
+
+// One value an arm of a ValueWhen takes, or a range of them.
+//
+// With Hi the arm takes every value from Lo up to Hi, Hi itself only when
+// Inclusive:
+//
+//	case "GET":       -- Lo "GET"
+//	case 'a'..'z':    -- Lo 'a', Hi 'z'
+//	case 'a'..='z':   -- Lo 'a', Hi 'z', Inclusive
+type ValuePattern struct {
+	Lo        NodeID
+	Hi        *NodeID
+	Inclusive bool
+}
+
+func (ValuePattern) isKind() {}
+
 // Try takes a fallible expression's success value and hands anything else
 // back: to the caller (no else), or to the else arm, which must break control
 // flow. `try e is P` names the success pattern instead of the subject's first
@@ -736,6 +775,14 @@ func (a *Tree) NewIf(cond NodeID, then NodeID, else_ *NodeID, span base.Span) No
 
 func (a *Tree) NewWhen(cases []WhenCase, else_ *NodeID, span base.Span) NodeID {
 	return a.node(When{Cases: cases, Else: else_}, span)
+}
+
+func (a *Tree) NewValueWhen(subject NodeID, arms []ValueWhenArm, else_ *NodeID, span base.Span) NodeID {
+	return a.node(ValueWhen{Subject: subject, Arms: arms, Else: else_}, span)
+}
+
+func (a *Tree) NewValuePattern(lo NodeID, hi *NodeID, inclusive bool, span base.Span) NodeID {
+	return a.node(ValuePattern{Lo: lo, Hi: hi, Inclusive: inclusive}, span)
 }
 
 func (a *Tree) NewFor(binding *Name, ref, mut bool, index *Name, cond *NodeID, body NodeID, span base.Span) NodeID {
@@ -1184,6 +1231,25 @@ func (a *Tree) Walk(id NodeID, f func(NodeID)) { //nolint:funlen
 		if kind.Else != nil {
 			f(*kind.Else)
 		}
+	case ValueWhen:
+		f(kind.Subject)
+		for _, arm := range kind.Arms {
+			for _, p := range arm.Patterns {
+				f(p)
+			}
+			if arm.Guard != nil {
+				f(*arm.Guard)
+			}
+			f(arm.Body)
+		}
+		if kind.Else != nil {
+			f(*kind.Else)
+		}
+	case ValuePattern:
+		f(kind.Lo)
+		if kind.Hi != nil {
+			f(*kind.Hi)
+		}
 	case If:
 		f(kind.Cond)
 		f(kind.Then)
@@ -1541,6 +1607,41 @@ func (a *Tree) Debug(id NodeID, children bool, indent int, skipIDs ...bool) stri
 			}
 			if kind.Else != nil {
 				addChild("else", *kind.Else)
+			}
+		}
+	case ValueWhen:
+		addAttr("arms", fmt.Sprintf("%d", len(kind.Arms)))
+		if !children {
+			addAttr("subject", nodeIDKind(kind.Subject))
+		} else {
+			addChild("subject", kind.Subject)
+			for i, arm := range kind.Arms {
+				addChild(fmt.Sprintf("arm[%d].pattern", i), arm.Patterns[0])
+				for j, p := range arm.Patterns[1:] {
+					addChild(fmt.Sprintf("arm[%d].pattern.or[%d]", i, j), p)
+				}
+				if arm.Guard != nil {
+					addChild(fmt.Sprintf("arm[%d].guard", i), *arm.Guard)
+				}
+				addChild(fmt.Sprintf("arm[%d].body", i), arm.Body)
+			}
+			if kind.Else != nil {
+				addChild("else", *kind.Else)
+			}
+		}
+	case ValuePattern:
+		if kind.Hi != nil {
+			addAttr("inclusive", fmt.Sprintf("%t", kind.Inclusive))
+		}
+		if !children {
+			addAttr("lo", nodeIDKind(kind.Lo))
+			if kind.Hi != nil {
+				addAttr("hi", nodeIDKind(*kind.Hi))
+			}
+		} else {
+			addChild("lo", kind.Lo)
+			if kind.Hi != nil {
+				addChild("hi", *kind.Hi)
 			}
 		}
 	case If:
@@ -2265,6 +2366,29 @@ func (a *Tree) unlinkChild(parent *Node, childID NodeID) { //nolint:funlen,gocyc
 		}
 		if k.Else != nil && *k.Else == childID {
 			k.Else = nil
+			parent.Kind = k
+		}
+	case ValueWhen:
+		required(k.Subject)
+		for i, arm := range k.Arms {
+			for _, p := range arm.Patterns {
+				required(p)
+			}
+			required(arm.Body)
+			if arm.Guard != nil && *arm.Guard == childID {
+				arm.Guard = nil
+				k.Arms[i] = arm
+				parent.Kind = k
+			}
+		}
+		if k.Else != nil && *k.Else == childID {
+			k.Else = nil
+			parent.Kind = k
+		}
+	case ValuePattern:
+		required(k.Lo)
+		if k.Hi != nil && *k.Hi == childID {
+			k.Hi = nil
 			parent.Kind = k
 		}
 	case Block:

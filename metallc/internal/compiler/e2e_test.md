@@ -6995,6 +6995,241 @@ true
 false
 ```
 
+**when with a subject**
+
+A `when` with a subject takes anything `==` compares. Each arm lists
+constants, and an integer also takes ranges. The first arm that takes the
+value wins, so `5` reaches its own arm although `0..1000` holds it too, and
+`case 3 if n > 100` hands `3` on to the arm after it. The subject is evaluated
+once however many arms there are, so `words[next(&mut calls)]` calls `next` a
+single time.
+
+A pattern is any constant: a literal, a module-level `let`, an array written
+out, a slice of one.
+
+```metall
+let limit = 10
+
+fun pair(p [2]Int) Int {
+    when p {
+    case [2, 3]: 1
+    case [1, 2]: 2
+    else: 0
+    }
+}
+
+fun run(s []Int) Int {
+    when s {
+    case [1][..]: 1
+    case [1, 2][..]: 2
+    else: 0
+    }
+}
+
+fun named(n Int) Int {
+    when n {
+    case limit: 1
+    case limit - 1: 2
+    else: 0
+    }
+}
+
+fun classify(c U8) Int {
+    when c {
+    case 'a'..='z' or 'A'..='Z' or '_': 1
+    case '0'..='9': 2
+    case ' ': 3
+    else: 0
+    }
+}
+
+fun small(n Int) Str {
+    when n {
+    case 0: "zero"
+    case 1 or 2: "few"
+    case -1: "minus one"
+    case 3 if n > 100: "never"
+    case 3: "three"
+    else: "many"
+    }
+}
+
+fun large(n Int) Str {
+    when n {
+    case 5: "five"
+    case 0..1000: "below a thousand"
+    case 1000..=1_000_000 if n % 2 == 0: "even and large"
+    case 1000..=1_000_000: "odd and large"
+    else: "out of range"
+    }
+}
+
+fun verb(s Str) Int {
+    when s {
+    case "GET" or "HEAD": 1
+    case "PUT": 2
+    else: 0
+    }
+}
+
+fun bytes(b []U8) Int {
+    when b {
+    case b"ab": 1
+    case b"": 2
+    else: 0
+    }
+}
+
+fun flag(b Bool) Str {
+    when b {
+    case true: "yes"
+    case false: "no"
+    }
+}
+
+fun ratio(f Float) Str {
+    when f {
+    case 0.5: "half"
+    case 1.0: "one"
+    else: "other"
+    }
+}
+
+fun rune(r Rune) Int {
+    when r {
+    case 'a'..'d': 1
+    case 'é': 2
+    else: 0
+    }
+}
+
+fun top(n Int) Int {
+    when n {
+    case 9223372036854775807: 1
+    else: 0
+    }
+}
+
+fun pick(b Bool) Int {
+    when b {
+    case 1 == 1: 3
+    case true: 1
+    case false: 2
+    }
+}
+
+fun next(calls &mut Int) Int {
+    calls.* = calls.* + 1
+    calls.* - 1
+}
+
+fun main() void {
+    DebugIntern.print_int(classify('q'))
+    DebugIntern.print_int(classify('Q'))
+    DebugIntern.print_int(classify('_'))
+    DebugIntern.print_int(classify('7'))
+    DebugIntern.print_int(classify(' '))
+    DebugIntern.print_int(classify('-'))
+    DebugIntern.print_str(small(0))
+    DebugIntern.print_str(small(2))
+    DebugIntern.print_str(small(-1))
+    DebugIntern.print_str(small(3))
+    DebugIntern.print_str(small(9))
+    DebugIntern.print_str(large(5))
+    DebugIntern.print_str(large(6))
+    DebugIntern.print_str(large(1000))
+    DebugIntern.print_str(large(1001))
+    DebugIntern.print_str(large(-1))
+    DebugIntern.print_int(verb("GET"))
+    DebugIntern.print_int(verb("HEAD"))
+    DebugIntern.print_int(verb("PUT"))
+    DebugIntern.print_int(verb("POST"))
+    DebugIntern.print_int(bytes(b"ab"))
+    DebugIntern.print_int(bytes(b""))
+    DebugIntern.print_int(bytes(b"abc"))
+    DebugIntern.print_str(flag(true))
+    DebugIntern.print_str(flag(false))
+    DebugIntern.print_str(ratio(0.5))
+    DebugIntern.print_str(ratio(1.0))
+    DebugIntern.print_str(ratio(2.0))
+    DebugIntern.print_int(rune('c'))
+    DebugIntern.print_int(rune('d'))
+    DebugIntern.print_int(rune('é'))
+    DebugIntern.print_int(top(9223372036854775807))
+    DebugIntern.print_int(top(1))
+    DebugIntern.print_int(pick(true))
+    DebugIntern.print_int(pick(false))
+    DebugIntern.print_int(pair([1, 2]))
+    DebugIntern.print_int(pair([2, 3]))
+    DebugIntern.print_int(pair([9, 9]))
+    DebugIntern.print_int(run([1][..]))
+    DebugIntern.print_int(run([1, 2][..]))
+    DebugIntern.print_int(run([7, 7, 7][..]))
+    DebugIntern.print_int(named(10))
+    DebugIntern.print_int(named(9))
+    DebugIntern.print_int(named(8))
+
+    let words = ["a", "b", "c"][..]
+    mut calls = 0
+    DebugIntern.print_int(when words[next(&mut calls)] {
+    case "x": 1
+    case "y": 2
+    case "a": 3
+    else: 0
+    })
+    DebugIntern.print_int(calls)
+}
+```
+
+```output
+1
+1
+1
+2
+3
+0
+zero
+few
+minus one
+three
+many
+five
+below a thousand
+even and large
+odd and large
+out of range
+1
+1
+2
+0
+1
+2
+0
+yes
+no
+half
+one
+other
+1
+0
+2
+1
+0
+3
+2
+2
+1
+0
+1
+2
+0
+1
+2
+0
+3
+1
+```
+
 ## References To Temporaries
 
 **mut ref to temp struct, method call**

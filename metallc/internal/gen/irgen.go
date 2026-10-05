@@ -1513,10 +1513,12 @@ func (f *funGen) genIf(e *mir.If) string {
 	return reg
 }
 
-// genSwitch dispatches on the subject's discriminant: for a union, load the
-// tag (GEP 0) and `switch i64`; for an enum, the scalar subject value itself
-// switches with the variants' discriminants as case values (loaded through
-// the pointer for a reference subject). A case with several tags is several
+// Emit a Switch as an LLVM `switch` on what the subject dispatches on.
+//
+// For a union, load the tag (GEP 0) and `switch i64`. For an enum, an integer
+// or a Bool, the scalar subject value itself switches, with the variants'
+// discriminants or the listed values as case values (loaded through the
+// pointer for a reference subject). A case with several tags is several
 // switch targets to one label. Then run the case's candidates: a binding
 // initializes before the guard, a false guard branches to the next
 // candidate's label, past the last one to else, and with no else the default
@@ -1530,9 +1532,11 @@ func (f *funGen) genSwitch(e *mir.Switch) string { //nolint:funlen // linear emi
 		ut = ref.Elem
 		byRef = true
 	}
-	_, isEnum := ut.Kind.(types.EnumType)
+	// A union dispatches on the tag it stores. Everything else is a scalar
+	// that dispatches on its own value: an enum, an integer or a Bool.
+	_, isUnion := ut.Kind.(types.UnionType)
 	var tag, tagIR, payloadPtr string
-	if isEnum {
+	if !isUnion {
 		tagIR = f.g.buildTypeIR(ut)
 		tag = subj
 		if byRef {
@@ -1586,7 +1590,7 @@ func (f *funGen) genSwitch(e *mir.Switch) string { //nolint:funlen // linear emi
 			if cand.Discr != nil {
 				f.genSwitchDiscr(cand.Discr, payloadPtr, labels[i][j]+".discr", next)
 			}
-			if isEnum {
+			if !isUnion {
 				f.genEnumSwitchBinding(cand.Binding, tag, tagIR, subj, cand.BindRef)
 			} else {
 				addr := payloadPtr
@@ -1614,7 +1618,7 @@ func (f *funGen) genSwitch(e *mir.Switch) string { //nolint:funlen // linear emi
 	if e.Else == nil {
 		f.writeTerminatorf("unreachable")
 	} else {
-		if isEnum {
+		if !isUnion {
 			f.genEnumSwitchBinding(e.Else.Binding, tag, tagIR, subj, e.Else.BindRef)
 		} else {
 			addr := payloadPtr

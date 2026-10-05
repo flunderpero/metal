@@ -398,6 +398,8 @@ func (lw *lowerer) lowerExpr(id parsetree.NodeID) Expr {
 		return lw.lowerForLoop(id, k)
 	case parsetree.When:
 		return lw.lowerWhen(id, k)
+	case parsetree.ValueWhen:
+		return lw.lowerValueWhen(id, k)
 	case parsetree.Match:
 		return lw.lowerMatch(id, k)
 	case parsetree.Try:
@@ -660,6 +662,31 @@ func (lw *lowerer) lowerWhen(id parsetree.NodeID, k parsetree.When) *If {
 		c := k.Cases[i]
 		out = s.If(lw.lowerExpr(c.Cond), lw.lowerBlock(c.Body), els)
 		els = s.Block(out)
+	}
+	return out
+}
+
+func (lw *lowerer) lowerValueWhen(id parsetree.NodeID, k parsetree.ValueWhen) *ValueWhen {
+	out := &ValueWhen{origin: origin{lw.buildOrigin(id)}, Subject: lw.lowerExpr(k.Subject), Arms: nil, Else: nil}
+	for _, arm := range k.Arms {
+		a := &ValueWhenArm{Patterns: nil, Guard: nil, Body: lw.lowerBlock(arm.Body)}
+		for _, p := range arm.Patterns {
+			pattern := kind[parsetree.ValuePattern](lw, p)
+			vp := &ValuePattern{
+				origin: origin{lw.buildOrigin(p)}, Lo: lw.lowerExpr(pattern.Lo), Hi: nil, Inclusive: pattern.Inclusive,
+			}
+			if pattern.Hi != nil {
+				vp.Hi = lw.lowerExpr(*pattern.Hi)
+			}
+			a.Patterns = append(a.Patterns, vp)
+		}
+		if arm.Guard != nil {
+			a.Guard = lw.lowerExpr(*arm.Guard)
+		}
+		out.Arms = append(out.Arms, a)
+	}
+	if k.Else != nil {
+		out.Else = lw.lowerBlock(*k.Else)
 	}
 	return out
 }

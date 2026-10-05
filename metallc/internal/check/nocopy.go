@@ -177,8 +177,9 @@ func (c *Checker) isDeclaredNocopy(t *types.Type) bool {
 // nocopy type: `OpenErr.denied` returned from a function returning `!Handle`
 // is a copyable enum value. A construction, a call result and an array built
 // here are fresh, so is a `try` of a fresh value, and an expression that
-// never produces a value hands nothing on. A block, an `if` and a `match`
-// hand on what their branches produce, so each branch is a part of its own:
+// never produces a value hands nothing on. A block, an `if`, a `match` and a
+// `when` hand on what their branches produce, so each branch is a part of
+// its own:
 //
 //	let h = if ok { Handle(1) } else { return Handle(2) }   -- fresh
 //	let h = if ok { r.* } else { Handle(2) }                -- copies r.*
@@ -225,6 +226,14 @@ func (c *Checker) findNocopyCopies(e hir.Expr, returned bool, found []hir.Expr) 
 			return found
 		}
 		return c.findNocopyCopies(e.Else.Body, returned, found)
+	case *hir.ValueWhen:
+		for _, arm := range e.Arms {
+			found = c.findNocopyCopies(arm.Body, returned, found)
+		}
+		if e.Else == nil {
+			return found
+		}
+		return c.findNocopyCopies(e.Else, returned, found)
 	}
 	return append(found, e)
 }

@@ -653,6 +653,38 @@ fun classify(x Shape) Int {
 }
 ```
 
+**A `when` with a subject survives as written**
+
+A `when` without one is an `if` chain by now. With a subject it is carried
+through whole: which arm takes a value, and whether the arms cover them all,
+is settled once the subject's type is known.
+
+```metall module
+fun classify(c U8) Int {
+    when c {
+        case 'a'..='z' or '_': 1
+        case '0'..'9' if c > 0: 2
+        case 1 << 4 or limit - 1: 3
+        else: 0
+    }
+}
+```
+
+```desugared
+fun classify(c U8) Int {
+    when c {
+        case 'a'..='z' or '_':
+            1
+        case '0'..'9' if c > 0:
+            2
+        case 1 << 4 or limit - 1:
+            3
+        else:
+            0
+    }
+}
+```
+
 ## Try
 
 **`try` survives as written**

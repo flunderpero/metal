@@ -6604,6 +6604,39 @@ fun unwrap(id Int) Handle {
 ```error
 ```
 
+**A `when` hands on a new nocopy value when every arm does**
+
+`pick` builds a new `Handle` in each arm. `reuse` reads one out of `r` in its
+else, which is a copy there like anywhere else.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun pick(n Int) Handle {
+    let h = when n {
+        case 1: Handle(1)
+        else: Handle(0)
+    }
+    h
+}
+
+fun reuse(n Int, r &Handle) Handle {
+    let h = when n {
+        case 1: Handle(1)
+        else: r.*
+    }
+    h
+}
+```
+
+```error
+test.met:14:15: cannot copy value of nocopy type test.Handle
+            case 1: Handle(1)
+            else: r.*
+                  ^^^
+        }
+```
+
 **Binding a nocopy name to a second name is a copy**
 
 `h` is a place, owned by the binding it was read out of, so `let h2 = h` would
@@ -12486,6 +12519,675 @@ test.met:8:15: unknown identifier: other_missing
             case Color.red: no_such_name()
             else: other_missing()
                   ^^^^^^^^^^^^^
+        }
+```
+
+## When with a subject
+
+A `when` with a subject compares it with the constants each arm lists. The
+subject is anything `==` compares except an enum, a pattern is a constant of
+the subject's type, and an integer also takes a range of them.
+
+**An Int is compared with the values of each arm**
+
+```metall
+{
+    let n = 2
+    when n {
+        case 1: "one"
+        case 2 or 3: "few"
+        else: "many"
+    }
+}
+```
+
+```error
+```
+
+**A Str is a subject**
+
+```metall
+{
+    let verb = "GET"
+    when verb {
+        case "GET" or "HEAD": 1
+        case "PUT": 2
+        else: 0
+    }
+}
+```
+
+```error
+```
+
+**A `[]U8` is compared with byte literals**
+
+```metall
+{
+    let verb = b"GET"
+    when verb {
+        case b"GET": 1
+        else: 0
+    }
+}
+```
+
+```error
+```
+
+**A Float is a subject**
+
+```metall
+{
+    let ratio = 0.5
+    when ratio {
+        case 0.5: 1
+        else: 0
+    }
+}
+```
+
+```error
+```
+
+**`true` and `false` exhaust a Bool, which then takes no else**
+
+```metall
+{
+    let done = true
+    when done {
+        case true: 1
+        case false: 0
+    }
+}
+```
+
+```error
+```
+
+**A range takes every integer between its bounds**
+
+```metall
+{
+    let n = 15
+    when n {
+        case 0..10: 1
+        case 10..=20: 2
+        else: 0
+    }
+}
+```
+
+```error
+```
+
+**A character range on a U8 is a range of U8**
+
+```metall
+{
+    let c = U8(113)
+    when c {
+        case 'a'..='z' or 'A'..='Z': 1
+        case '_': 2
+        else: 0
+    }
+}
+```
+
+```error
+```
+
+**A character range on a Rune is a range of Rune**
+
+```metall
+{
+    let r = 'q'
+    when r {
+        case 'a'..'z': 1
+        else: 0
+    }
+}
+```
+
+```error
+```
+
+**A pattern may be arithmetic on literals**
+
+```metall
+{
+    let n = 16
+    when n {
+        case 1 << 4: 1
+        case -1: 2
+        else: 0
+    }
+}
+```
+
+```error
+```
+
+**A literal pattern takes the subject's type**
+
+`200` fits a `U8`, so it is one here.
+
+```metall
+{
+    let n = U8(200)
+    when n {
+        case 200: 1
+        else: 0
+    }
+}
+```
+
+```error
+```
+
+**An arm with an `if` does not use its value up**
+
+`3` may be taken again after `case 3 if n > 100`, because that arm falls
+through when its `if` is false.
+
+```metall
+{
+    let n = 3
+    when n {
+        case 3 if n > 100: 1
+        case 3: 2
+        else: 0
+    }
+}
+```
+
+```error
+```
+
+**Ranges may overlap, and so may a range and a value**
+
+The first arm that takes a value wins, so `5` and `0..10` reach their own arms
+and `5..20` gets what is left.
+
+```metall
+{
+    let n = 7
+    when n {
+        case 5: 1
+        case 0..10: 2
+        case 5..20: 3
+        else: 0
+    }
+}
+```
+
+```error
+```
+
+**A `when` on an Int requires an else**
+
+```metall
+{
+    let n = 2
+    when n {
+        case 1: "one"
+    }
+}
+```
+
+```error
+test.met:3:5: non-exhaustive when on Int: an else arm is required
+        let n = 2
+        when n {
+        ^
+            case 1: "one"
+        }
+        ^
+    }
+```
+
+**A `when` on a Bool must take both values**
+
+```metall
+{
+    let done = true
+    when done {
+        case true: 1
+    }
+}
+```
+
+```error
+test.met:3:5: non-exhaustive when: missing false
+        let done = true
+        when done {
+        ^
+            case true: 1
+        }
+        ^
+    }
+```
+
+**An else after `true` and `false` is not allowed**
+
+```metall
+{
+    let done = true
+    when done {
+        case true: 1
+        case false: 0
+        else: 2
+    }
+}
+```
+
+```error
+test.met:3:5: else is not allowed in a when on Bool: true and false cover it
+        let done = true
+        when done {
+        ^
+            case true: 1
+            case false: 0
+            else: 2
+        }
+        ^
+    }
+```
+
+**A value is taken by one arm only**
+
+```metall
+{
+    let n = 2
+    when n {
+        case 1: "one"
+        case 1: "uno"
+        else: "many"
+    }
+}
+```
+
+```error
+test.met:5:14: duplicate when arm for 1
+            case 1: "one"
+            case 1: "uno"
+                 ^
+            else: "many"
+```
+
+**A value is written once in an arm**
+
+```metall
+{
+    let n = 2
+    when n {
+        case 2 or 2: "two"
+        else: "many"
+    }
+}
+```
+
+```error
+test.met:4:19: duplicate when arm for 2
+        when n {
+            case 2 or 2: "two"
+                      ^
+            else: "many"
+```
+
+**A Str is taken by one arm only**
+
+```metall
+{
+    let verb = "GET"
+    when verb {
+        case "GET": 1
+        case "GET": 2
+        else: 0
+    }
+}
+```
+
+```error
+test.met:5:14: duplicate when arm for "GET"
+            case "GET": 1
+            case "GET": 2
+                 ^^^^^
+            else: 0
+```
+
+**A pattern must be a constant**
+
+```metall module
+fun f(n Int, m Int) Int {
+    when n {
+        case 1 + m: 1
+        else: 0
+    }
+}
+
+fun main() void {}
+```
+
+```error
+test.met:3:14: when pattern must be a constant
+        when n {
+            case 1 + m: 1
+                 ^^^^^
+            else: 0
+```
+
+**A pattern must have the subject's type**
+
+```metall
+{
+    let n = U8(1)
+    when n {
+        case "a": 1
+        else: 0
+    }
+}
+```
+
+```error
+test.met:4:14: when pattern type mismatch: expected U8, got Str
+        when n {
+            case "a": 1
+                 ^^^
+            else: 0
+```
+
+**A literal pattern must fit the subject's type**
+
+```metall
+{
+    let n = U8(1)
+    when n {
+        case 300: 1
+        else: 0
+    }
+}
+```
+
+```error
+test.met:4:14: literal 300 out of range for U8
+        when n {
+            case 300: 1
+                 ^^^
+            else: 0
+```
+
+**A range needs an integer to range over**
+
+```metall
+{
+    let ratio = 0.5
+    when ratio {
+        case 0.0..1.0: 1
+        else: 0
+    }
+}
+```
+
+```error
+test.met:4:14: a range pattern needs an integer type, got Float
+        when ratio {
+            case 0.0..1.0: 1
+                 ^^^^^^^^
+            else: 0
+```
+
+**A range must hold a value**
+
+```metall
+{
+    let n = 5
+    when n {
+        case 9..3: 1
+        case 4..4: 2
+        else: 0
+    }
+}
+```
+
+```error
+test.met:4:14: range pattern 9..3 holds no value
+        when n {
+            case 9..3: 1
+                 ^^^^
+            case 4..4: 2
+
+test.met:5:14: range pattern 4..4 holds no value
+            case 9..3: 1
+            case 4..4: 2
+                 ^^^^
+            else: 0
+```
+
+**A range's bounds must be constants**
+
+```metall module
+fun f(n Int, m Int) Int {
+    when n {
+        case 1..1 + m: 1
+        else: 0
+    }
+}
+
+fun main() void {}
+```
+
+```error
+test.met:3:17: when pattern must be a constant
+        when n {
+            case 1..1 + m: 1
+                    ^^^^^
+            else: 0
+```
+
+**A pattern and a range's bound may be a module-level constant**
+
+```metall module
+let limit = 10
+
+fun f(n Int) Int {
+    when n {
+        case 0..limit: 1
+        case limit: 2
+        case limit + 1: 3
+        else: 0
+    }
+}
+
+fun main() void {}
+```
+
+```error
+```
+
+**An array is a subject, and its pattern an array written out**
+
+```metall
+{
+    let pair = [1, 2]
+    when pair {
+        case [2, 3]: 1
+        case [1, 2]: 2
+        else: 0
+    }
+}
+```
+
+```error
+```
+
+**A slice is a subject**
+
+A subslice of an array literal is how a slice is written out.
+
+```metall module
+fun f(s []Int) Int {
+    when s {
+        case [1][..]: 1
+        case [1, 2][..]: 2
+        else: 0
+    }
+}
+
+fun main() void {}
+```
+
+```error
+```
+
+**An array pattern is taken by one arm only**
+
+```metall
+{
+    let pair = [1, 2]
+    when pair {
+        case [1, 2]: 1
+        case [1, 2]: 2
+        else: 0
+    }
+}
+```
+
+```error
+test.met:5:14: duplicate when arm for [1, 2]
+            case [1, 2]: 1
+            case [1, 2]: 2
+                 ^^^^^^
+            else: 0
+```
+
+**A type is no pattern**
+
+A `when` compares, and a type is nothing to compare with. Telling variants
+apart by their type is what `match` does.
+
+```metall
+{
+    let n = 42
+    when n {
+        case Int: 1
+        else: 0
+    }
+}
+```
+
+```error
+test.met:4:14: Int is a type, not a value
+        when n {
+            case Int: 1
+                 ^^^
+            else: 0
+```
+
+**An enum is matched, not compared**
+
+`match` checks that every variant has an arm. A `when` on an enum would
+compare the same values and check nothing.
+
+```metall module
+enum Color U8 = red | green
+
+fun f(c Color) Int {
+    when c {
+        case Color.red: 1
+        else: 0
+    }
+}
+
+fun main() void {}
+```
+
+```error
+test.met:4:10: when expression must not be an enum, got Color: match covers its variants
+    fun f(c Color) Int {
+        when c {
+             ^
+            case Color.red: 1
+```
+
+**A subject is something `==` compares**
+
+```metall
+{
+    struct Point { x Int y Int }
+    let p = Point(1, 2)
+    when p {
+        case Point(1, 2): 1
+        else: 0
+    }
+}
+```
+
+```error
+test.met:4:10: when expression must be a type `==` compares, got Point
+        let p = Point(1, 2)
+        when p {
+             ^
+            case Point(1, 2): 1
+```
+
+**The arms of a `when` with a broken subject are still read**
+
+The subject offers nothing to hold a pattern to, but every arm is still an
+expression of its own and reports what is wrong inside it.
+
+```metall
+{
+    when nowhere {
+        case 1 if missing: lost
+        else: gone
+    }
+}
+```
+
+```error
+test.met:2:10: unknown identifier: nowhere
+    {
+        when nowhere {
+             ^^^^^^^
+            case 1 if missing: lost
+
+test.met:3:19: unknown identifier: missing
+        when nowhere {
+            case 1 if missing: lost
+                      ^^^^^^^
+            else: gone
+
+test.met:3:28: unknown identifier: lost
+        when nowhere {
+            case 1 if missing: lost
+                               ^^^^
+            else: gone
+
+test.met:4:15: unknown identifier: gone
+            case 1 if missing: lost
+            else: gone
+                  ^^^^
+        }
+```
+
+**The arms agree on a type the way the branches of an `if` do**
+
+```metall
+{
+    let n = 2
+    let s = when n {
+        case 1: "one"
+        else: 2
+    }
+}
+```
+
+```error
+test.met:5:15: branch type mismatch: expected Str, got Int
+            case 1: "one"
+            else: 2
+                  ^
         }
 ```
 

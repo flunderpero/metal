@@ -184,6 +184,50 @@ func TestTreeDelete(t *testing.T) {
 		a.DeleteNode(pattern)
 	})
 
+	t.Run("delete ValueWhenArm.Guard", func(t *testing.T) {
+		t.Parallel()
+		assert := base.NewAssert(t)
+		a := NewTree(1)
+		subject := a.NewIdent("x", nil, makeSpan())
+		pattern := a.NewValuePattern(a.NewInt(nil, makeSpan()), nil, false, makeSpan())
+		guard := a.NewBool(true, makeSpan())
+		body := a.NewBlock(nil, makeSpan())
+		arms := []ValueWhenArm{{Patterns: []NodeID{pattern}, Guard: &guard, Body: body}}
+		whenID := a.NewValueWhen(subject, arms, nil, makeSpan())
+		a.DeleteNode(guard)
+		got := base.Cast[ValueWhen](a.Node(whenID).Kind)
+		assert.Equal((*NodeID)(nil), got.Arms[0].Guard)
+	})
+
+	t.Run("deleting ValueWhenArm.Pattern panics", func(t *testing.T) {
+		t.Parallel()
+		a := NewTree(1)
+		subject := a.NewIdent("x", nil, makeSpan())
+		pattern := a.NewValuePattern(a.NewInt(nil, makeSpan()), nil, false, makeSpan())
+		body := a.NewBlock(nil, makeSpan())
+		arms := []ValueWhenArm{{Patterns: []NodeID{pattern}, Guard: nil, Body: body}}
+		_ = a.NewValueWhen(subject, arms, nil, makeSpan())
+		defer func() {
+			if r := recover(); r == nil {
+				t.Error("expected panic when deleting required ValueWhenArm.Pattern")
+			}
+		}()
+		a.DeleteNode(pattern)
+	})
+
+	t.Run("delete optional ValuePattern.Hi", func(t *testing.T) {
+		t.Parallel()
+		assert := base.NewAssert(t)
+		a := NewTree(1)
+		lo := a.NewInt(nil, makeSpan())
+		hi := a.NewInt(nil, makeSpan())
+		pattern := a.NewValuePattern(lo, &hi, true, makeSpan())
+		a.DeleteNode(hi)
+		got := base.Cast[ValuePattern](a.Node(pattern).Kind)
+		assert.Equal((*NodeID)(nil), got.Hi)
+		assert.Equal(lo, got.Lo)
+	})
+
 	t.Run("delete optional Range.Lo", func(t *testing.T) {
 		t.Parallel()
 		assert := base.NewAssert(t)

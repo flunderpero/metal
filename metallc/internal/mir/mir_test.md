@@ -888,6 +888,294 @@ Fun(name="test.first",return=Int)
                     local=Local(index=2,name="n",type=&Int)
 ```
 
+**A `when` on an integer switches on the value, and a range lists every value it holds**
+
+`'a'..'d'` is the three tags 97, 98 and 99, which share a case with the 95 of
+`'_'` because one arm takes them all.
+
+```metall module
+fun kind(c U8) Int {
+    when c {
+        case 'a'..'d' or '_': 1
+        case '0' if c > 0: 2
+        else: 0
+    }
+}
+```
+
+```mir
+Fun(name="test.kind",return=Int)
+  params[0]=Local(name="c",type=U8)
+  locals[0]=Local(name="c",type=U8)
+  body=Block(scope=true): Int
+    exprs[0]=Switch(): Int
+      subject=Load(): U8
+        place=LocalPlace(): U8
+          local=Local(name="c",type=U8)
+      cases[0]=SwitchCase(tags=[97 98 99 95])
+        candidates[0]=SwitchCandidate()
+          body=Block(scope=true): Int
+            exprs[0]=IntConst(value=1): Int
+      cases[1]=SwitchCase(tags=[48])
+        candidates[0]=SwitchCandidate()
+          guard=Binary(op=">"): Bool
+            lhs=Load(): U8
+              place=LocalPlace(): U8
+                local=Local(name="c",type=U8)
+            rhs=IntConst(value=0): U8
+          body=Block(scope=true): Int
+            exprs[0]=IntConst(value=2): Int
+      else=SwitchElse()
+        body=Block(scope=true): Int
+          exprs[0]=IntConst(value=0): Int
+```
+
+**A value goes to its arms in source order, up to the first one without an `if`**
+
+`2` tries `case 2 if g` and then falls to `1..=3`. `1` and `3` go to `1..=3`
+alone, so they share a case. `case 3` is never reached, and nothing is emitted
+for it.
+
+```metall module
+fun pick(n Int, g Bool) Int {
+    when n {
+        case 2 if g: 1
+        case 1..=3: 2
+        case 3: 3
+        else: 0
+    }
+}
+```
+
+```mir
+Fun(name="test.pick",return=Int)
+  params[0]=Local(name="n",type=Int)
+  params[1]=Local(index=1,name="g",type=Bool)
+  locals[0]=Local(name="n",type=Int)
+  locals[1]=Local(index=1,name="g",type=Bool)
+  body=Block(scope=true): Int
+    exprs[0]=Switch(): Int
+      subject=Load(): Int
+        place=LocalPlace(): Int
+          local=Local(name="n",type=Int)
+      cases[0]=SwitchCase(tags=[2])
+        candidates[0]=SwitchCandidate()
+          guard=Load(): Bool
+            place=LocalPlace(): Bool
+              local=Local(index=1,name="g",type=Bool)
+          body=Block(scope=true): Int
+            exprs[0]=IntConst(value=1): Int
+        candidates[1]=SwitchCandidate()
+          body=Block(scope=true): Int
+            exprs[0]=IntConst(value=2): Int
+      cases[1]=SwitchCase(tags=[1 3])
+        candidates[0]=SwitchCandidate()
+          body=Block(scope=true): Int
+            exprs[0]=IntConst(value=2): Int
+      else=SwitchElse()
+        body=Block(scope=true): Int
+          exprs[0]=IntConst(value=0): Int
+```
+
+**A `when` on a Str compares it with one arm after the other**
+
+`s` is copied into `__f0` once, and every comparison reads that copy.
+`case "GET" or "HEAD"` becomes `__f0 == "GET" or __f0 == "HEAD"`, and
+`case "PUT" if strict` becomes `__f0 == "PUT" and strict`.
+
+```metall module
+fun verb(s Str, strict Bool) Int {
+    when s {
+        case "GET" or "HEAD": 1
+        case "PUT" if strict: 2
+        else: 0
+    }
+}
+```
+
+```mir
+Fun(name="test.verb",return=Int)
+  params[0]=Local(name="s",type=Str)
+  params[1]=Local(index=1,name="strict",type=Bool)
+  locals[0]=Local(name="s",type=Str)
+  locals[1]=Local(index=1,name="strict",type=Bool)
+  locals[2]=Local(index=2,name="__f0",type=Str)
+  body=Block(scope=true): Int
+    exprs[0]=Block(): Int
+      exprs[0]=Store()
+        place=LocalPlace(): Str
+          local=Local(index=2,name="__f0",type=Str)
+        value=Load(): Str
+          place=LocalPlace(): Str
+            local=Local(name="s",type=Str)
+      exprs[1]=If(): Int
+        cond=If(): Bool
+          cond=Binary(op="=="): Bool
+            lhs=Load(): Str
+              place=LocalPlace(): Str
+                local=Local(index=2,name="__f0",type=Str)
+            rhs=StrConst(value="GET"): Str
+          then=Block(): Bool
+            exprs[0]=BoolConst(value=true): Bool
+          else=Block(): Bool
+            exprs[0]=Binary(op="=="): Bool
+              lhs=Load(): Str
+                place=LocalPlace(): Str
+                  local=Local(index=2,name="__f0",type=Str)
+              rhs=StrConst(value="HEAD"): Str
+        then=Block(scope=true): Int
+          exprs[0]=IntConst(value=1): Int
+        else=Block(): Int
+          exprs[0]=If(): Int
+            cond=If(): Bool
+              cond=Binary(op="=="): Bool
+                lhs=Load(): Str
+                  place=LocalPlace(): Str
+                    local=Local(index=2,name="__f0",type=Str)
+                rhs=StrConst(value="PUT"): Str
+              then=Block(): Bool
+                exprs[0]=Load(): Bool
+                  place=LocalPlace(): Bool
+                    local=Local(index=1,name="strict",type=Bool)
+              else=Block(): Bool
+                exprs[0]=BoolConst(): Bool
+            then=Block(scope=true): Int
+              exprs[0]=IntConst(value=2): Int
+            else=Block(scope=true): Int
+              exprs[0]=IntConst(value=0): Int
+```
+
+**A range too wide to list compares the subject with both of its ends**
+
+`0..1000` becomes `__f0 >= 0 and __f0 < 1000`, with `__f0` holding `n`.
+
+```metall module
+fun large(n Int) Int {
+    when n {
+        case 0..1000: 1
+        else: 0
+    }
+}
+```
+
+```mir
+Fun(name="test.large",return=Int)
+  params[0]=Local(name="n",type=Int)
+  locals[0]=Local(name="n",type=Int)
+  locals[1]=Local(index=1,name="__f0",type=Int)
+  body=Block(scope=true): Int
+    exprs[0]=Block(): Int
+      exprs[0]=Store()
+        place=LocalPlace(): Int
+          local=Local(index=1,name="__f0",type=Int)
+        value=Load(): Int
+          place=LocalPlace(): Int
+            local=Local(name="n",type=Int)
+      exprs[1]=If(): Int
+        cond=If(): Bool
+          cond=Binary(op=">="): Bool
+            lhs=Load(): Int
+              place=LocalPlace(): Int
+                local=Local(index=1,name="__f0",type=Int)
+            rhs=IntConst(value=0): Int
+          then=Block(): Bool
+            exprs[0]=Binary(op="<"): Bool
+              lhs=Load(): Int
+                place=LocalPlace(): Int
+                  local=Local(index=1,name="__f0",type=Int)
+              rhs=IntConst(value=1000): Int
+          else=Block(): Bool
+            exprs[0]=BoolConst(): Bool
+        then=Block(scope=true): Int
+          exprs[0]=IntConst(value=1): Int
+        else=Block(scope=true): Int
+          exprs[0]=IntConst(value=0): Int
+```
+
+**The largest Int is a tag like any other**
+
+Listing a pattern's values must stop at its last one, even where no larger
+Int exists to count up to.
+
+```metall module
+fun top(n Int) Int {
+    when n {
+        case 9223372036854775807: 1
+        else: 0
+    }
+}
+```
+
+```mir
+Fun(name="test.top",return=Int)
+  params[0]=Local(name="n",type=Int)
+  locals[0]=Local(name="n",type=Int)
+  body=Block(scope=true): Int
+    exprs[0]=Switch(): Int
+      subject=Load(): Int
+        place=LocalPlace(): Int
+          local=Local(name="n",type=Int)
+      cases[0]=SwitchCase(tags=[9223372036854775807])
+        candidates[0]=SwitchCandidate()
+          body=Block(scope=true): Int
+            exprs[0]=IntConst(value=1): Int
+      else=SwitchElse()
+        body=Block(scope=true): Int
+          exprs[0]=IntConst(value=0): Int
+```
+
+**A `when` with no else does not test its last arm**
+
+`true` and `false` exhaust the Bool, so the `when` takes no else. `1 == 1` is
+no value the compiler works out, so the `when` compares, and the last arm takes
+whatever the two before it left.
+
+```metall module
+fun pick(b Bool) Int {
+    when b {
+        case 1 == 1: 3
+        case true: 1
+        case false: 2
+    }
+}
+```
+
+```mir
+Fun(name="test.pick",return=Int)
+  params[0]=Local(name="b",type=Bool)
+  locals[0]=Local(name="b",type=Bool)
+  locals[1]=Local(index=1,name="__f0",type=Bool)
+  body=Block(scope=true): Int
+    exprs[0]=Block(): Int
+      exprs[0]=Store()
+        place=LocalPlace(): Bool
+          local=Local(index=1,name="__f0",type=Bool)
+        value=Load(): Bool
+          place=LocalPlace(): Bool
+            local=Local(name="b",type=Bool)
+      exprs[1]=If(): Int
+        cond=Binary(op="=="): Bool
+          lhs=Load(): Bool
+            place=LocalPlace(): Bool
+              local=Local(index=1,name="__f0",type=Bool)
+          rhs=Binary(op="=="): Bool
+            lhs=IntConst(value=1): Int
+            rhs=IntConst(value=1): Int
+        then=Block(scope=true): Int
+          exprs[0]=IntConst(value=3): Int
+        else=Block(): Int
+          exprs[0]=If(): Int
+            cond=Binary(op="=="): Bool
+              lhs=Load(): Bool
+                place=LocalPlace(): Bool
+                  local=Local(index=1,name="__f0",type=Bool)
+              rhs=BoolConst(value=true): Bool
+            then=Block(scope=true): Int
+              exprs[0]=IntConst(value=1): Int
+            else=Block(scope=true): Int
+              exprs[0]=IntConst(value=2): Int
+```
+
 ## Enums
 
 An enum value is an integer of its backing type. Nothing about an enum

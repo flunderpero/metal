@@ -890,11 +890,45 @@ module.exports = grammar({
         optional(seq("else", field("else", $.block))),
       ),
 
+    // `when {` lists conditions. With a subject, each arm lists the constants
+    // the subject is compared with.
     when_expression: ($) =>
-      seq("when", "{", repeat1($.when_case), optional($.when_else), "}"),
+      choice(
+        seq("when", "{", repeat1($.when_case), optional($.when_else), "}"),
+        seq(
+          "when",
+          field("subject", $._expression),
+          "{",
+          repeat1($.when_value_case),
+          optional($.when_else),
+          "}",
+        ),
+      ),
 
     when_case: ($) =>
       seq("case", field("condition", $._expression), ":", repeat($._statement)),
+
+    when_value_case: ($) =>
+      seq(
+        "case",
+        field("pattern", $.value_pattern),
+        repeat(seq("or", field("pattern", $.value_pattern))),
+        optional(seq("if", field("guard", $._expression))),
+        ":",
+        repeat($._statement),
+      ),
+
+    // A constant, or a range of them: `case 1:`, `case [1, 2]:`,
+    // `case 'a'..='z':`. The precedence of `or` ends the value before one,
+    // because `or` separates the patterns of an arm.
+    value_pattern: ($) =>
+      prec.left(
+        PREC.OR,
+        seq(
+          field("lo", $._expression),
+          optional(seq(choice("..", "..="), field("hi", $._expression))),
+        ),
+      ),
 
     when_else: ($) => seq("else", ":", repeat($._statement)),
 
@@ -938,6 +972,7 @@ module.exports = grammar({
       seq(
         "case",
         field("pattern", $._match_pattern),
+        repeat(seq("or", field("pattern", $._match_pattern))),
         // `&x` / `&mut x` binds a reference into the matched value.
         optional(seq(optional(seq("&", optional("mut"))), field("binding", $.identifier))),
         optional(seq("if", field("guard", $._expression))),

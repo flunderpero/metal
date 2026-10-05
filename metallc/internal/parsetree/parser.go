@@ -1528,6 +1528,10 @@ func (p *Parser) ParseWhen() (NodeID, bool) { //nolint:funlen
 	if !ok {
 		return ParseFailed, false
 	}
+	// `when {` lists conditions. Anything else behind `when` is a subject.
+	if !p.lookAhead(token.LCurly) {
+		return p.parseValueWhen(t.Span)
+	}
 	if _, ok := p.expect(token.LCurly); !ok {
 		return ParseFailed, false
 	}
@@ -1588,6 +1592,122 @@ done:
 		return ParseFailed, false
 	}
 	return p.NewWhen(cases, elseBody, t.Span.Combine(p.span())), true
+}
+
+// Parse a `when` with a subject, from the subject on.
+//
+// start is where the `when` keyword stands. Each arm lists the values it
+// takes, separated by `or`, so neither a value nor the bound of a range may
+// hold an `or` of its own:
+//
+//	when c {
+//	    case 'a'..='z' or '_': 1
+//	    case '0' if strict: 2
+//	    else: 0
+//	}
+func (p *Parser) parseValueWhen(start base.Span) (NodeID, bool) { //nolint:funlen // one construct, read front to back
+	subject, ok := p.ParseExpr(0)
+	if !ok {
+		return ParseFailed, false
+	}
+	if _, ok := p.expect(token.LCurly); !ok {
+		return ParseFailed, false
+	}
+	var arms []ValueWhenArm
+	var elseBody *NodeID
+	for {
+		next, ok := p.mayPeek()
+		if !ok || next.Kind == token.RCurly {
+			break
+		}
+		switch next.Kind { //nolint:exhaustive
+		case token.Case:
+			p.next()
+			pattern, ok := p.parseValuePattern()
+			if !ok {
+				return ParseFailed, false
+			}
+			patterns := []NodeID{pattern}
+			for p.lookAheadConsume(token.Or) {
+				alt, ok := p.parseValuePattern()
+				if !ok {
+					return ParseFailed, false
+				}
+				patterns = append(patterns, alt)
+			}
+			var guard *NodeID
+			if p.lookAheadConsume(token.If) {
+				cond, ok := p.ParseExpr(0)
+				if !ok {
+					return ParseFailed, false
+				}
+				guard = &cond
+			}
+			if _, ok := p.expect(token.Colon); !ok {
+				return ParseFailed, false
+			}
+			bodyExprs, ok := p.parseCaseBody()
+			if !ok {
+				return ParseFailed, false
+			}
+			bodySpan := p.span()
+			if len(bodyExprs) > 0 {
+				bodySpan = p.Node(bodyExprs[0]).Span.Combine(p.span())
+			}
+			arms = append(arms, ValueWhenArm{Patterns: patterns, Guard: guard, Body: p.NewBlock(bodyExprs, bodySpan)})
+		case token.Else:
+			p.next()
+			if _, ok := p.expect(token.Colon); !ok {
+				return ParseFailed, false
+			}
+			bodyExprs, ok := p.parseCaseBody()
+			if !ok {
+				return ParseFailed, false
+			}
+			bodySpan := p.span()
+			if len(bodyExprs) > 0 {
+				bodySpan = p.Node(bodyExprs[0]).Span.Combine(p.span())
+			}
+			body := p.NewBlock(bodyExprs, bodySpan)
+			elseBody = &body
+			goto done
+		default:
+			p.diagnostic(next.Span, "expected case or else, got %s", next.Kind)
+			return ParseFailed, false
+		}
+	}
+
+done:
+	if _, ok := p.expect(token.RCurly); !ok {
+		return ParseFailed, false
+	}
+	if len(arms) == 0 {
+		p.diagnostic(start, "when requires at least one case")
+		return ParseFailed, false
+	}
+	return p.NewValueWhen(subject, arms, elseBody, start.Combine(p.span())), true
+}
+
+// Parse one pattern of a `when` with a subject: a value, or a range of them.
+//
+//	case "GET":
+//	case 'a'..='z':
+func (p *Parser) parseValuePattern() (NodeID, bool) {
+	lo, ok := p.ParseExpr(1)
+	if !ok {
+		return ParseFailed, false
+	}
+	var hi *NodeID
+	inclusive := false
+	if p.lookAheadConsume(token.DotDot) {
+		inclusive = p.lookAheadConsume(token.Eq)
+		bound, ok := p.ParseExpr(1)
+		if !ok {
+			return ParseFailed, false
+		}
+		hi = &bound
+	}
+	return p.NewValuePattern(lo, hi, inclusive, p.Node(lo).Span.Combine(p.span())), true
 }
 
 func (p *Parser) ParseIdent() (NodeID, bool) {

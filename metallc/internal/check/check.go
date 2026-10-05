@@ -86,6 +86,11 @@ type Info struct {
 	// MatchArms holds the checker's verdict on each union match: the variant
 	// tags every arm dispatches on and what every binding means (match.go).
 	MatchArms map[*hir.Match]*CheckedMatch
+	// PatternInts holds the integers each pattern of a `when` arm takes,
+	// where the pattern is one the checker worked out (when.go). A pattern
+	// that is no integer, or whose value is only known at run time, has no
+	// entry.
+	PatternInts map[*hir.ValuePattern]IntRange
 	// Tries holds the checker's verdict on each try: its dispatch and its
 	// failure path (try.go).
 	Tries map[*hir.Try]*CheckedTry
@@ -465,6 +470,7 @@ func New(reg *types.Registry) *Checker {
 			Constructs:      map[*hir.Construct]*CheckedConstruct{},
 			UnionAutoWraps:  map[hir.Expr]UnionAutoWrap{},
 			MatchArms:       map[*hir.Match]*CheckedMatch{},
+			PatternInts:     map[*hir.ValuePattern]IntRange{},
 			Tries:           map[*hir.Try]*CheckedTry{},
 			EnumVariantRefs: map[hir.Node]EnumVariantRef{},
 			Enums:           nil,

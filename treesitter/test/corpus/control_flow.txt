@@ -767,6 +767,205 @@ fun f(x AB) void {
             callee: (identifier)))))))
 
 ================================================================================
+Match or-pattern
+================================================================================
+
+fun f(c Color) Int {
+    match c {
+        case Color.red or Color.green: 1
+        case Color.blue: 2
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (function_name
+      (identifier))
+    parameters: (parameter_list
+      (parameter
+        name: (identifier)
+        type: (simple_type
+          (type_identifier))))
+    return_type: (simple_type
+      (type_identifier))
+    body: (block
+      (match_expression
+        subject: (identifier)
+        (match_arm
+          pattern: (enum_variant_pattern
+            type: (simple_type
+              (type_identifier))
+            variant: (identifier))
+          pattern: (enum_variant_pattern
+            type: (simple_type
+              (type_identifier))
+            variant: (identifier))
+          (integer_literal))
+        (match_arm
+          pattern: (enum_variant_pattern
+            type: (simple_type
+              (type_identifier))
+            variant: (identifier))
+          (integer_literal))))))
+
+================================================================================
+When with a subject
+================================================================================
+
+fun f(x Int) Int {
+    when x {
+        case 1: 1
+        case 2 or 3: 2
+        case -1: 3
+        case 4 if x > 9: 4
+        else: 0
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (function_name
+      (identifier))
+    parameters: (parameter_list
+      (parameter
+        name: (identifier)
+        type: (simple_type
+          (type_identifier))))
+    return_type: (simple_type
+      (type_identifier))
+    body: (block
+      (when_expression
+        subject: (identifier)
+        (when_value_case
+          pattern: (value_pattern
+            lo: (integer_literal))
+          (integer_literal))
+        (when_value_case
+          pattern: (value_pattern
+            lo: (integer_literal))
+          pattern: (value_pattern
+            lo: (integer_literal))
+          (integer_literal))
+        (when_value_case
+          pattern: (value_pattern
+            lo: (unary_expression
+              (integer_literal)))
+          (integer_literal))
+        (when_value_case
+          pattern: (value_pattern
+            lo: (integer_literal))
+          guard: (binary_expression
+            (identifier)
+            (integer_literal))
+          (integer_literal))
+        (when_else
+          (integer_literal))))))
+
+================================================================================
+When with ranges
+================================================================================
+
+fun f(c U8) Int {
+    when c {
+        case 'a'..='z' or '0'..'9': 1
+        else: 0
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (function_name
+      (identifier))
+    parameters: (parameter_list
+      (parameter
+        name: (identifier)
+        type: (simple_type
+          (type_identifier))))
+    return_type: (simple_type
+      (type_identifier))
+    body: (block
+      (when_expression
+        subject: (identifier)
+        (when_value_case
+          pattern: (value_pattern
+            lo: (rune_literal)
+            hi: (rune_literal))
+          pattern: (value_pattern
+            lo: (rune_literal)
+            hi: (rune_literal))
+          (integer_literal))
+        (when_else
+          (integer_literal))))))
+
+================================================================================
+When with expressions as patterns
+================================================================================
+
+fun f(x []Int, n Int) Int {
+    when x {
+        case [1, 2][..] or [3][..]: 1
+        else: 0
+    }
+    when n {
+        case Limits.max & mask: 2
+        else: 0
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (function_name
+      (identifier))
+    parameters: (parameter_list
+      (parameter
+        name: (identifier)
+        type: (slice_type
+          (simple_type
+            (type_identifier))))
+      (parameter
+        name: (identifier)
+        type: (simple_type
+          (type_identifier))))
+    return_type: (simple_type
+      (type_identifier))
+    body: (block
+      (when_expression
+        subject: (identifier)
+        (when_value_case
+          pattern: (value_pattern
+            lo: (sub_slice
+              object: (array_literal
+                (integer_literal)
+                (integer_literal))))
+          pattern: (value_pattern
+            lo: (sub_slice
+              object: (array_literal
+                (integer_literal))))
+          (integer_literal))
+        (when_else
+          (integer_literal)))
+      (when_expression
+        subject: (identifier)
+        (when_value_case
+          pattern: (value_pattern
+            lo: (binary_expression
+              (qualified_name
+                (type_identifier)
+                (identifier))
+              (identifier)))
+          (integer_literal))
+        (when_else
+          (integer_literal))))))
+
+================================================================================
 Defer block
 ================================================================================
 

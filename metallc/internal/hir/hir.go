@@ -435,9 +435,9 @@ type Defer struct {
 
 func (*Defer) isExpr() {}
 
-// Match branches on the variant of a union or enum value. Patterns are type
-// references (or enum variant references); `when` does not exist in HIR, so
-// Match is the only multi-way branch.
+// A multi-way branch on the variant of a union or enum value.
+//
+// Patterns are type references, or enum variant references.
 type Match struct {
 	origin
 	Subject Expr
@@ -462,6 +462,48 @@ type MatchElse struct {
 	Ref     bool
 	Mut     bool
 	Body    *Block
+}
+
+// A `when` with a subject, which runs the first arm that lists the subject's
+// value.
+//
+//	when c {
+//	    case 'a'..='z' or '_': 1
+//	    case '0' if strict: 2
+//	    else: 0
+//	}
+//
+// A `when` without a subject does not exist in HIR: it is lowered to an if
+// chain.
+type ValueWhen struct {
+	origin
+	Subject Expr
+	Arms    []*ValueWhenArm
+	Else    *Block // nil if no else arm
+}
+
+func (*ValueWhen) isExpr() {}
+
+type ValueWhenArm struct {
+	// Patterns holds one entry, or several separated by `or`.
+	Patterns []*ValuePattern
+	Guard    Expr // nil if absent
+	Body     *Block
+}
+
+// One value an arm of a ValueWhen takes, or a range of them.
+//
+// With Hi the arm takes every value from Lo up to Hi, Hi itself only when
+// Inclusive:
+//
+//	case "GET":       -- Lo "GET"
+//	case 'a'..'z':    -- Lo 'a', Hi 'z'
+//	case 'a'..='z':   -- Lo 'a', Hi 'z', Inclusive
+type ValuePattern struct {
+	origin
+	Lo        Expr
+	Hi        Expr // nil unless the pattern is a range
+	Inclusive bool
 }
 
 type Call struct {

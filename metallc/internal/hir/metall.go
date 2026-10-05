@@ -39,6 +39,13 @@ func PrintMetallType(t TypeExpr) string {
 	return p.formatTypeExpr(t)
 }
 
+// PrintMetallPattern renders one pattern of a `when` arm the way it is written
+// in Metall.
+func PrintMetallPattern(pattern *ValuePattern) string {
+	p := &metallPrinter{}
+	return p.formatValuePattern(pattern)
+}
+
 type metallPrinter struct {
 	sb     strings.Builder
 	indent int
@@ -351,6 +358,8 @@ func (p *metallPrinter) writeStmt(e Expr) { //nolint:funlen // one case per stat
 		p.writeLine("}")
 	case *Match:
 		p.writeMatch(e)
+	case *ValueWhen:
+		p.writeValueWhen(e)
 	case *Try:
 		p.writeTry(e)
 	case *DeclStmt:
@@ -406,6 +415,43 @@ func (p *metallPrinter) writeMatch(e *Match) {
 	}
 	p.indent--
 	p.writeLine("}")
+}
+
+func (p *metallPrinter) writeValueWhen(e *ValueWhen) {
+	p.writeLine("when " + p.formatExpr(e.Subject, 0) + " {")
+	p.indent++
+	for _, arm := range e.Arms {
+		patterns := make([]string, 0, len(arm.Patterns))
+		for _, pattern := range arm.Patterns {
+			patterns = append(patterns, p.formatValuePattern(pattern))
+		}
+		s := "case " + strings.Join(patterns, " or ")
+		if arm.Guard != nil {
+			s += " if " + p.formatExpr(arm.Guard, 0)
+		}
+		p.writeLine(s + ":")
+		p.writeBlockBody(arm.Body)
+	}
+	if e.Else != nil {
+		p.writeLine("else:")
+		p.writeBlockBody(e.Else)
+	}
+	p.indent--
+	p.writeLine("}")
+}
+
+func (p *metallPrinter) formatValuePattern(pattern *ValuePattern) string {
+	// A bound is written so that it holds no bare `or`, which separates the
+	// patterns of one arm.
+	s := p.formatExpr(pattern.Lo, 1)
+	switch {
+	case pattern.Hi == nil:
+		return s
+	case pattern.Inclusive:
+		return s + "..=" + p.formatExpr(pattern.Hi, 1)
+	default:
+		return s + ".." + p.formatExpr(pattern.Hi, 1)
+	}
 }
 
 func (p *metallPrinter) formatArmBinding(ref bool, mut bool, binding string) string {

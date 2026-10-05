@@ -389,18 +389,24 @@ type If struct {
 	Else *Block
 }
 
-// Switch is a union or enum match with every decision made: dispatch on the
-// subject's discriminant to the case listing it, then run that case's
-// candidates in order. A candidate binds before its guard runs; a false
-// guard falls through to the next candidate, and past the last one to Else
-// (no Else means the dispatch is exhaustive and falling through is
-// impossible). The subject is evaluated once, and gen picks the dispatch by
-// its type: a union is an aggregate, so its value is the union's address and
-// the i64 tag field dispatches with Tags as variant indexes; an enum is a
-// scalar, the value itself dispatches, and Tags hold the variants' actual
-// discriminants. A `&U`/`&mut U` subject's ref value is the same storage
-// address (gen loads the enum discriminant through it), so references
-// dispatch identically.
+// A match or a `when` with every decision made: dispatch on the subject to
+// the case listing its tag, then run that case's candidates in order.
+//
+// A candidate binds before its guard runs. A false guard falls through to the
+// next candidate, and past the last one to Else (no Else means the dispatch
+// is exhaustive and falling through is impossible). The subject is evaluated
+// once, and gen picks the dispatch by its type:
+//
+//   - A union is an aggregate, so its value is the union's address and the
+//     i64 tag field dispatches, with Tags as variant indexes.
+//   - An enum is a scalar. The value itself dispatches, and Tags hold the
+//     variants' actual discriminants.
+//   - An integer or a Bool, the subject of a `when`, dispatches the same way,
+//     and Tags hold the values the arms list, a Bool as 0 or 1. A `when` that
+//     cannot list them is no Switch but a chain of Ifs.
+//
+// A `&U`/`&mut U` subject's ref value is the same storage address (gen loads
+// the enum discriminant through it), so references dispatch identically.
 //
 // Arms regroup into cases by candidate chain: a tag's chain is the
 // source-ordered list of arms whose patterns include that tag, and tags with
@@ -425,8 +431,8 @@ type Switch struct {
 }
 
 type SwitchCase struct {
-	// Tags are the discriminants this case handles: union variant indexes,
-	// or enum discriminant values.
+	// Tags are what this case handles: union variant indexes, enum
+	// discriminant values, or the integers a `when` lists.
 	Tags       []int
 	Candidates []*SwitchCandidate
 }

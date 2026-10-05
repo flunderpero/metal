@@ -4817,6 +4817,150 @@ test.met:1:31: else arm cannot have a guard condition
                                   ^^^^
 ```
 
+## When With A Subject
+
+**The token behind `when` says which form it is**
+
+`{` opens the list of conditions. Anything else is a subject, and each arm
+lists the values it takes.
+
+```metall
+when x { case 1: 1 case "a" or "b": 2 case -1: 3 else: 4 }
+```
+
+```ast
+ValueWhen(arms=3)
+  subject=Ident(name="x")
+  arm[0].pattern=ValuePattern()
+    lo=Int(value=1)
+  arm[0].body=Block()
+    exprs=Int(value=1)
+  arm[1].pattern=ValuePattern()
+    lo=String(value="a")
+  arm[1].pattern.or[0]=ValuePattern()
+    lo=String(value="b")
+  arm[1].body=Block()
+    exprs=Int(value=2)
+  arm[2].pattern=ValuePattern()
+    lo=Int(value=-1)
+  arm[2].body=Block()
+    exprs=Int(value=3)
+  else=Block()
+    exprs=Int(value=4)
+```
+
+**A pattern may be a range**
+
+`or` separates the patterns, so each range ends before it.
+
+```metall
+when c {
+    case 'a'..='z' or '0'..'9': 1
+    else: 2
+}
+```
+
+```ast
+ValueWhen(arms=1)
+  subject=Ident(name="c")
+  arm[0].pattern=ValuePattern(inclusive=true)
+    lo=RuneLiteral(value='a'(97))
+    hi=RuneLiteral(value='z'(122))
+  arm[0].pattern.or[0]=ValuePattern(inclusive=false)
+    lo=RuneLiteral(value='0'(48))
+    hi=RuneLiteral(value='9'(57))
+  arm[0].body=Block()
+    exprs=Int(value=1)
+  else=Block()
+    exprs=Int(value=2)
+```
+
+**A pattern is an expression like any other**
+
+No arm binds a name, so `&` is the operator here and brackets are an array.
+
+```metall
+when x { case 1 << 4: 1 case Limits.max & mask: 2 case [1, 2] or [3][..]: 3 else: 4 }
+```
+
+```ast
+ValueWhen(arms=3)
+  subject=Ident(name="x")
+  arm[0].pattern=ValuePattern()
+    lo=Binary(op=<<)
+      lhs=Int(value=1)
+      rhs=Int(value=4)
+  arm[0].body=Block()
+    exprs=Int(value=1)
+  arm[1].pattern=ValuePattern()
+    lo=Binary(op=&)
+      lhs=FieldAccess(field=max)
+        target=Ident(name="Limits")
+      rhs=Ident(name="mask")
+  arm[1].body=Block()
+    exprs=Int(value=2)
+  arm[2].pattern=ValuePattern()
+    lo=ArrayLiteral(len=2)
+      first=Int(value=1)
+  arm[2].pattern.or[0]=ValuePattern()
+    lo=SubSlice()
+      target=ArrayLiteral(len=1)
+        first=Int(value=3)
+      range=Range(inclusive=false)
+  arm[2].body=Block()
+    exprs=Int(value=3)
+  else=Block()
+    exprs=Int(value=4)
+```
+
+**An arm may have a guard**
+
+```metall
+when n { case 3 if n > 100: 1 case 3: 2 else: 0 }
+```
+
+```ast
+ValueWhen(arms=2)
+  subject=Ident(name="n")
+  arm[0].pattern=ValuePattern()
+    lo=Int(value=3)
+  arm[0].guard=Binary(op=>)
+    lhs=Ident(name="n")
+    rhs=Int(value=100)
+  arm[0].body=Block()
+    exprs=Int(value=1)
+  arm[1].pattern=ValuePattern()
+    lo=Int(value=3)
+  arm[1].body=Block()
+    exprs=Int(value=2)
+  else=Block()
+    exprs=Int(value=0)
+```
+
+**A `when` with a subject needs a case**
+
+```metall
+when x { else: 1 }
+```
+
+```error
+test.met:1:1: when requires at least one case
+    when x { else: 1 }
+    ^^^^
+```
+
+**An arm of a `when` binds no name**
+
+```metall
+when x { case 1 one: 1 else: 2 }
+```
+
+```error
+test.met:1:17: unexpected token: expected :, got <identifier>
+    when x { case 1 one: 1 else: 2 }
+                    ^^^
+```
+
 ## Imports And Paths
 
 **Use simple path**

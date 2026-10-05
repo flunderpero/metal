@@ -345,6 +345,40 @@ func (n *MatchElse) describe(v visitor) {
 	}
 }
 
+func (n *ValueWhen) describe(v visitor) {
+	if n.Subject != nil {
+		v.child("subject", n.Subject)
+	}
+	for i, c := range n.Arms {
+		v.child(fmt.Sprintf("arms[%d]", i), c)
+	}
+	if n.Else != nil {
+		v.child("else", n.Else)
+	}
+}
+
+func (n *ValueWhenArm) describe(v visitor) {
+	for i, c := range n.Patterns {
+		v.child(fmt.Sprintf("patterns[%d]", i), c)
+	}
+	if n.Guard != nil {
+		v.child("guard", n.Guard)
+	}
+	if n.Body != nil {
+		v.child("body", n.Body)
+	}
+}
+
+func (n *ValuePattern) describe(v visitor) {
+	if n.Lo != nil {
+		v.child("lo", n.Lo)
+	}
+	if n.Hi != nil {
+		v.child("hi", n.Hi)
+	}
+	v.attr("inclusive", n.Inclusive)
+}
+
 func (n *Call) describe(v visitor) {
 	if n.Callee != nil {
 		v.child("callee", n.Callee)
