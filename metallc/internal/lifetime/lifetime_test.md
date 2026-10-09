@@ -9806,3 +9806,2220 @@ test.met:5:9: a closure cannot outlive the frame its captures live on (via block
                 f
                 ^
 ```
+
+## A struct is told apart by field
+
+What one field of a struct points at says nothing about its other fields. A
+struct holding a short-lived reference in one field can still hand out a
+long-lived one from another. That holds when the struct is borrowed, copied,
+built by a function or passed to one.
+
+**a long-lived field can be read out of a struct that also holds a short-lived one**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let p = Pair(&long, &short)
+        keep = p.a
+    }
+}
+```
+
+```error
+```
+
+**the short-lived field of that struct cannot be read out**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let p = Pair(&long, &short)
+        keep = p.b
+    }
+}
+```
+
+```error
+test.met:10:29: reference escaping its allocation scope (via mutation of outer variable)
+            mut short = 2
+            let p = Pair(&long, &short)
+                                ^^^^^^
+            keep = p.b
+    trace:
+      test.met:10:29: borrowed here
+                let p = Pair(&long, &short)
+                                    ^^^^^^
+      test.met:10:9: stored into `p` here
+                let p = Pair(&long, &short)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:11:9: escapes here
+                keep = p.b
+                ^^^^^^^^^^
+```
+
+**a reference to the struct leads to each field on its own**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let p = Pair(&long, &short)
+        let r = &p
+        keep = r.a
+    }
+}
+```
+
+```error
+```
+
+**a short-lived field read through a reference to the struct escapes**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let p = Pair(&long, &short)
+        let r = &p
+        keep = r.b
+    }
+}
+```
+
+```error
+test.met:10:29: reference escaping its allocation scope (via mutation of outer variable)
+            mut short = 2
+            let p = Pair(&long, &short)
+                                ^^^^^^
+            let r = &p
+    trace:
+      test.met:10:29: borrowed here
+                let p = Pair(&long, &short)
+                                    ^^^^^^
+      test.met:10:9: stored into `p` here
+                let p = Pair(&long, &short)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:11:9: stored into `r` here
+                let r = &p
+                ^^^^^^^^^^
+      test.met:12:9: escapes here
+                keep = r.b
+                ^^^^^^^^^^
+```
+
+**a copy of a struct keeps its fields apart**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let p = Pair(&long, &short)
+        let q = p
+        keep = q.a
+    }
+}
+```
+
+```error
+```
+
+**a short-lived field read out of a copy escapes**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let p = Pair(&long, &short)
+        let q = p
+        keep = q.b
+    }
+}
+```
+
+```error
+test.met:10:29: reference escaping its allocation scope (via mutation of outer variable)
+            mut short = 2
+            let p = Pair(&long, &short)
+                                ^^^^^^
+            let q = p
+    trace:
+      test.met:10:29: borrowed here
+                let p = Pair(&long, &short)
+                                    ^^^^^^
+      test.met:10:9: stored into `p` here
+                let p = Pair(&long, &short)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:11:9: stored into `q` here
+                let q = p
+                ^^^^^^^^^
+      test.met:12:9: escapes here
+                keep = q.b
+                ^^^^^^^^^^
+```
+
+**assigning one field leaves the others as they were**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        mut p = Pair(&long, &long)
+        p.b = &short
+        keep = p.a
+    }
+}
+```
+
+```error
+```
+
+**a write through a reference to one field leaves the others as they were**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        mut p = Pair(&long, &long)
+        let pb = &mut p.b
+        pb.* = &short
+        keep = p.a
+    }
+}
+```
+
+```error
+```
+
+**a write through a reference to one field is seen by a read of that field**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        mut p = Pair(&long, &long)
+        let pb = &mut p.b
+        pb.* = &short
+        keep = p.b
+    }
+}
+```
+
+```error
+test.met:12:16: reference escaping its allocation scope (via mutation of outer variable)
+            let pb = &mut p.b
+            pb.* = &short
+                   ^^^^^^
+            keep = p.b
+    trace:
+      test.met:12:16: borrowed here
+                pb.* = &short
+                       ^^^^^^
+      test.met:12:9: stored into `pb` here
+                pb.* = &short
+                ^^^^^^^^^^^^^
+      test.met:13:9: escapes here
+                keep = p.b
+                ^^^^^^^^^^
+```
+
+**a whole struct stored through a reference lands field by field**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        mut p = Pair(&long, &long)
+        let r = &mut p
+        r.* = Pair(&long, &short)
+        keep = p.a
+    }
+}
+```
+
+```error
+```
+
+**a short-lived field stored with the whole struct is read back from that field**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        mut p = Pair(&long, &long)
+        let r = &mut p
+        r.* = Pair(&long, &short)
+        keep = p.b
+    }
+}
+```
+
+```error
+test.met:12:27: reference escaping its allocation scope (via mutation of outer variable)
+            let r = &mut p
+            r.* = Pair(&long, &short)
+                              ^^^^^^
+            keep = p.b
+    trace:
+      test.met:12:27: borrowed here
+                r.* = Pair(&long, &short)
+                                  ^^^^^^
+      test.met:12:9: stored into `r` here
+                r.* = Pair(&long, &short)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:13:9: escapes here
+                keep = p.b
+                ^^^^^^^^^^
+```
+
+**the fields of a struct held by value in another are told apart too**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    struct Outer {
+        x Pair
+        y Pair
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let o = Outer(Pair(&long, &short), Pair(&short, &long))
+        keep = o.x.a
+    }
+}
+```
+
+```error
+```
+
+**the same field of the other inner struct is a different field**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    struct Outer {
+        x Pair
+        y Pair
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let o = Outer(Pair(&long, &long), Pair(&short, &long))
+        keep = o.y.a
+    }
+}
+```
+
+```error
+test.met:14:48: reference escaping its allocation scope (via mutation of outer variable)
+            mut short = 2
+            let o = Outer(Pair(&long, &long), Pair(&short, &long))
+                                                   ^^^^^^
+            keep = o.y.a
+    trace:
+      test.met:14:48: borrowed here
+                let o = Outer(Pair(&long, &long), Pair(&short, &long))
+                                                       ^^^^^^
+      test.met:14:9: stored into `o` here
+                let o = Outer(Pair(&long, &long), Pair(&short, &long))
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:15:9: escapes here
+                keep = o.y.a
+                ^^^^^^^^^^^^
+```
+
+**a reference that may point at either inner struct reads the field of both**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    struct Outer {
+        x Pair
+        y Pair
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let o = Outer(Pair(&long, &long), Pair(&short, &long))
+        let px = if long > 0 { &o.x } else { &o.y }
+        keep = px.a
+    }
+}
+```
+
+```error
+test.met:14:48: reference escaping its allocation scope (via mutation of outer variable)
+            mut short = 2
+            let o = Outer(Pair(&long, &long), Pair(&short, &long))
+                                                   ^^^^^^
+            let px = if long > 0 { &o.x } else { &o.y }
+    trace:
+      test.met:14:48: borrowed here
+                let o = Outer(Pair(&long, &long), Pair(&short, &long))
+                                                       ^^^^^^
+      test.met:14:9: stored into `o` here
+                let o = Outer(Pair(&long, &long), Pair(&short, &long))
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:15:9: stored into `px` here
+                let px = if long > 0 { &o.x } else { &o.y }
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:16:9: escapes here
+                keep = px.a
+                ^^^^^^^^^^^
+```
+
+**branches that agree on which field is short-lived leave the other one free**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let p = if long > 0 { Pair(&long, &short) } else { Pair(&long, &short) }
+        keep = p.a
+    }
+}
+```
+
+```error
+```
+
+**a field that is short-lived in one branch is short-lived after the `if`**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let p = if long > 0 { Pair(&long, &long) } else { Pair(&short, &long) }
+        keep = p.a
+    }
+}
+```
+
+```error
+test.met:10:64: reference escaping its allocation scope (via mutation of outer variable)
+            mut short = 2
+            let p = if long > 0 { Pair(&long, &long) } else { Pair(&short, &long) }
+                                                                   ^^^^^^
+            keep = p.a
+    trace:
+      test.met:10:64: borrowed here
+                let p = if long > 0 { Pair(&long, &long) } else { Pair(&short, &long) }
+                                                                       ^^^^^^
+      test.met:10:9: stored into `p` here
+                let p = if long > 0 { Pair(&long, &long) } else { Pair(&short, &long) }
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:11:9: escapes here
+                keep = p.a
+                ^^^^^^^^^^
+```
+
+**a struct cannot leave its block while one of its fields points into it**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    mut long = 1
+    let p = {
+        mut short = 2
+        Pair(&long, &short)
+    }
+}
+```
+
+```error
+test.met:9:21: reference escaping its allocation scope (via block result)
+            mut short = 2
+            Pair(&long, &short)
+                        ^^^^^^
+        }
+```
+
+**a reference to a field cannot outlive the struct**
+
+The field holds a long-lived reference, but `&p.a` points at the field itself,
+which dies with `p`.
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    mut long = 1
+    mut keep = &&long
+    {
+        let p = Pair(&long, &long)
+        keep = &p.a
+    }
+}
+```
+
+```error
+test.met:10:16: reference escaping its allocation scope (via mutation of outer variable)
+            let p = Pair(&long, &long)
+            keep = &p.a
+                   ^^^^
+        }
+```
+
+**a function handed a struct returns only the field it reads**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    fun first(p Pair) &Int { p.a }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let p = Pair(&long, &short)
+        keep = first(p)
+    }
+}
+```
+
+```error
+```
+
+**a function handed a struct returns the short-lived field it reads**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    fun second(p Pair) &Int { p.b }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let p = Pair(&long, &short)
+        keep = second(p)
+    }
+}
+```
+
+```error
+test.met:11:29: reference escaping its allocation scope (via mutation of outer variable)
+            mut short = 2
+            let p = Pair(&long, &short)
+                                ^^^^^^
+            keep = second(p)
+    trace:
+      test.met:11:29: borrowed here
+                let p = Pair(&long, &short)
+                                    ^^^^^^
+      test.met:11:9: stored into `p` here
+                let p = Pair(&long, &short)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:12:23: passed to `test.__stmt.second` here
+                keep = second(p)
+                              ^
+      test.met:12:16: returned from `test.__stmt.second` here
+                keep = second(p)
+                       ^^^^^^^^^
+      test.met:12:9: escapes here
+                keep = second(p)
+                ^^^^^^^^^^^^^^^^
+```
+
+**a function handed a reference to a struct returns only the field it reads**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    fun first(p &Pair) &Int { p.a }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let p = Pair(&long, &short)
+        keep = first(&p)
+    }
+}
+```
+
+```error
+```
+
+**a function handed a reference to a struct returns the short-lived field it reads**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    fun second(p &Pair) &Int { p.b }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let p = Pair(&long, &short)
+        keep = second(&p)
+    }
+}
+```
+
+```error
+test.met:11:29: reference escaping its allocation scope (via mutation of outer variable)
+            mut short = 2
+            let p = Pair(&long, &short)
+                                ^^^^^^
+            keep = second(&p)
+    trace:
+      test.met:11:29: borrowed here
+                let p = Pair(&long, &short)
+                                    ^^^^^^
+      test.met:11:9: stored into `p` here
+                let p = Pair(&long, &short)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:12:23: passed to `test.__stmt.second` here
+                keep = second(&p)
+                              ^^
+      test.met:12:16: returned from `test.__stmt.second` here
+                keep = second(&p)
+                       ^^^^^^^^^^
+      test.met:12:9: escapes here
+                keep = second(&p)
+                ^^^^^^^^^^^^^^^^^
+```
+
+**a struct built by a function keeps the arguments in the fields they went into**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    fun make(a &Int, b &Int) Pair { Pair(a, b) }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let p = make(&long, &short)
+        keep = p.a
+    }
+}
+```
+
+```error
+```
+
+**a short-lived argument is read back from the field it went into**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    fun make(a &Int, b &Int) Pair { Pair(a, b) }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let p = make(&long, &short)
+        keep = p.b
+    }
+}
+```
+
+```error
+test.met:11:29: reference escaping its allocation scope (via mutation of outer variable)
+            mut short = 2
+            let p = make(&long, &short)
+                                ^^^^^^
+            keep = p.b
+    trace:
+      test.met:11:29: borrowed here
+                let p = make(&long, &short)
+                                    ^^^^^^
+      test.met:11:29: passed to `test.__stmt.make` here
+                let p = make(&long, &short)
+                                    ^^^^^^
+      test.met:11:17: returned from `test.__stmt.make` here
+                let p = make(&long, &short)
+                        ^^^^^^^^^^^^^^^^^^^
+      test.met:11:9: stored into `p` here
+                let p = make(&long, &short)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:12:9: escapes here
+                keep = p.b
+                ^^^^^^^^^^
+```
+
+**a function writing one field through a reference leaves the others as they were**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    fun set_b(p &mut Pair, v &Int) void { p.b = v }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        mut p = Pair(&long, &long)
+        set_b(&mut p, &short)
+        keep = p.a
+    }
+}
+```
+
+```error
+```
+
+**the field a function wrote holds what the function was given**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    fun set_b(p &mut Pair, v &Int) void { p.b = v }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        mut p = Pair(&long, &long)
+        set_b(&mut p, &short)
+        keep = p.b
+    }
+}
+```
+
+```error
+test.met:12:23: reference escaping its allocation scope (via mutation of outer variable)
+            mut p = Pair(&long, &long)
+            set_b(&mut p, &short)
+                          ^^^^^^
+            keep = p.b
+    trace:
+      test.met:12:23: borrowed here
+                set_b(&mut p, &short)
+                              ^^^^^^
+      test.met:12:23: passed to `test.__stmt.set_b` here
+                set_b(&mut p, &short)
+                              ^^^^^^
+      test.met:12:9: stored through a parameter of `test.__stmt.set_b` here
+                set_b(&mut p, &short)
+                ^^^^^^^^^^^^^^^^^^^^^
+      test.met:13:9: escapes here
+                keep = p.b
+                ^^^^^^^^^^
+```
+
+**a function that swaps the fields leaves each holding what the other held**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    fun swap(p &mut Pair) void {
+        let t = p.a
+        p.a = p.b
+        p.b = t
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        mut p = Pair(&long, &short)
+        swap(&mut p)
+        keep = p.a
+    }
+}
+```
+
+```error
+test.met:15:29: reference escaping its allocation scope (via mutation of outer variable)
+            mut short = 2
+            mut p = Pair(&long, &short)
+                                ^^^^^^
+            swap(&mut p)
+    trace:
+      test.met:15:29: borrowed here
+                mut p = Pair(&long, &short)
+                                    ^^^^^^
+      test.met:15:9: stored into `p` here
+                mut p = Pair(&long, &short)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:16:14: passed to `test.__stmt.swap` here
+                swap(&mut p)
+                     ^^^^^^
+      test.met:16:9: stored through a parameter of `test.__stmt.swap` here
+                swap(&mut p)
+                ^^^^^^^^^^^^
+      test.met:17:9: escapes here
+                keep = p.a
+                ^^^^^^^^^^
+```
+
+**a function copying a struct through references copies it field by field**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    fun copy(dst &mut Pair, src &Pair) void { dst.* = src.* }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let src = Pair(&long, &short)
+        mut dst = Pair(&long, &long)
+        copy(&mut dst, &src)
+        keep = dst.a
+    }
+}
+```
+
+```error
+```
+
+**a short-lived field copied by a function is read back from that field**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    fun copy(dst &mut Pair, src &Pair) void { dst.* = src.* }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let src = Pair(&long, &short)
+        mut dst = Pair(&long, &long)
+        copy(&mut dst, &src)
+        keep = dst.b
+    }
+}
+```
+
+```error
+test.met:11:31: reference escaping its allocation scope (via mutation of outer variable)
+            mut short = 2
+            let src = Pair(&long, &short)
+                                  ^^^^^^
+            mut dst = Pair(&long, &long)
+    trace:
+      test.met:11:31: borrowed here
+                let src = Pair(&long, &short)
+                                      ^^^^^^
+      test.met:11:9: stored into `src` here
+                let src = Pair(&long, &short)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:13:24: passed to `test.__stmt.copy` here
+                copy(&mut dst, &src)
+                               ^^^^
+      test.met:13:9: stored through a parameter of `test.__stmt.copy` here
+                copy(&mut dst, &src)
+                ^^^^^^^^^^^^^^^^^^^^
+      test.met:14:9: escapes here
+                keep = dst.b
+                ^^^^^^^^^^^^
+```
+
+**a function that only passes the struct on returns what the inner function reads**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    fun first(p &Pair) &Int { p.a }
+    fun outer(p &Pair) &Int { first(p) }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let p = Pair(&long, &short)
+        keep = outer(&p)
+    }
+}
+```
+
+```error
+```
+
+**a reference to an inner struct names only that one's fields to a function**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    struct Outer {
+        x Pair
+        y Pair
+    }
+    fun first(p &Pair) &Int { p.a }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let o = Outer(Pair(&long, &short), Pair(&short, &long))
+        keep = first(&o.x)
+    }
+}
+```
+
+```error
+```
+
+**a reference to the other inner struct hands the function its short-lived field**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    struct Outer {
+        x Pair
+        y Pair
+    }
+    fun first(p &Pair) &Int { p.a }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let o = Outer(Pair(&long, &long), Pair(&short, &long))
+        keep = first(&o.y)
+    }
+}
+```
+
+```error
+test.met:15:48: reference escaping its allocation scope (via mutation of outer variable)
+            mut short = 2
+            let o = Outer(Pair(&long, &long), Pair(&short, &long))
+                                                   ^^^^^^
+            keep = first(&o.y)
+    trace:
+      test.met:15:48: borrowed here
+                let o = Outer(Pair(&long, &long), Pair(&short, &long))
+                                                       ^^^^^^
+      test.met:15:9: stored into `o` here
+                let o = Outer(Pair(&long, &long), Pair(&short, &long))
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:16:22: passed to `test.__stmt.first` here
+                keep = first(&o.y)
+                             ^^^^
+      test.met:16:16: returned from `test.__stmt.first` here
+                keep = first(&o.y)
+                       ^^^^^^^^^^^
+      test.met:16:9: escapes here
+                keep = first(&o.y)
+                ^^^^^^^^^^^^^^^^^^
+```
+
+**a struct argument holding a reference to a struct is told apart on both sides**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    struct Wrap {
+        p &Pair
+        n Int
+    }
+    fun first(w Wrap) &Int { w.p.a }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let p = Pair(&long, &short)
+        keep = first(Wrap(&p, 1))
+    }
+}
+```
+
+```error
+```
+
+**a struct behind two references is one piece to the function called**
+
+A function tells the fields of an argument apart up to the first reference it
+leads through. Behind a second one the struct is one piece, so this is
+rejected although `p.a` is long-lived.
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    fun first(p &&Pair) &Int { p.*.a }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let p = Pair(&long, &short)
+        let r = &p
+        keep = first(&r)
+    }
+}
+```
+
+```error
+test.met:11:29: reference escaping its allocation scope (via mutation of outer variable)
+            mut short = 2
+            let p = Pair(&long, &short)
+                                ^^^^^^
+            let r = &p
+    trace:
+      test.met:11:29: borrowed here
+                let p = Pair(&long, &short)
+                                    ^^^^^^
+      test.met:11:9: stored into `p` here
+                let p = Pair(&long, &short)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:12:9: stored into `r` here
+                let r = &p
+                ^^^^^^^^^^
+      test.met:13:22: passed to `test.__stmt.first` here
+                keep = first(&r)
+                             ^^
+      test.met:13:16: returned from `test.__stmt.first` here
+                keep = first(&r)
+                       ^^^^^^^^^
+      test.met:13:9: escapes here
+                keep = first(&r)
+                ^^^^^^^^^^^^^^^^
+```
+
+**a function handing back the address of a field hands back the struct's own storage**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    fun addr(p &Pair) &&Int { &p.a }
+    mut long = 1
+    mut keep = &&long
+    {
+        let p = Pair(&long, &long)
+        keep = addr(&p)
+    }
+}
+```
+
+```error
+test.met:11:21: reference escaping its allocation scope (via mutation of outer variable)
+            let p = Pair(&long, &long)
+            keep = addr(&p)
+                        ^^
+        }
+```
+
+**a noescape reference to a struct may not leave through one of its fields**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    fun leak(p noescape &Pair) &Int { p.a }
+}
+```
+
+```error
+test.met:6:14: noescape parameter "p" must not escape through the return value
+        }
+        fun leak(p noescape &Pair) &Int { p.a }
+                 ^^^^^^^^^^^^^^^^
+    }
+```
+
+**two fields that point at the same variable are two ways to that one variable**
+
+Fields are told apart, what they point at is not. Here `a` and `b` both point
+at `cell`, so what `both` stores through `a` is what it reads through `b`.
+
+```metall
+{
+    struct Two {
+        a &mut &Int
+        b &mut &Int
+    }
+    fun both(t Two, v &Int) &Int {
+        t.a.* = v
+        t.b.*
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        mut cell = &long
+        let t = Two(&mut cell, &mut cell)
+        keep = both(t, &short)
+    }
+}
+```
+
+```error
+test.met:16:24: reference escaping its allocation scope (via mutation of outer variable)
+            let t = Two(&mut cell, &mut cell)
+            keep = both(t, &short)
+                           ^^^^^^
+        }
+    trace:
+      test.met:16:24: borrowed here
+                keep = both(t, &short)
+                               ^^^^^^
+      test.met:16:24: passed to `test.__stmt.both` here
+                keep = both(t, &short)
+                               ^^^^^^
+      test.met:16:16: stored through a parameter of `test.__stmt.both` here
+                keep = both(t, &short)
+                       ^^^^^^^^^^^^^^^
+      test.met:15:9: stored into `t` here
+                let t = Two(&mut cell, &mut cell)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:16:21: passed to `test.__stmt.both` here
+                keep = both(t, &short)
+                            ^
+      test.met:16:16: returned from `test.__stmt.both` here
+                keep = both(t, &short)
+                       ^^^^^^^^^^^^^^^
+      test.met:16:9: escapes here
+                keep = both(t, &short)
+                ^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**with the fields pointing at two variables the function returns only what the second holds**
+
+```metall
+{
+    struct Two {
+        a &mut &Int
+        b &mut &Int
+    }
+    fun both(t Two, v &Int) &Int {
+        t.a.* = v
+        t.b.*
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        mut cell = &long
+        mut other = &long
+        let t = Two(&mut cell, &mut other)
+        keep = both(t, &short)
+    }
+}
+```
+
+```error
+```
+
+**two references to the same struct are two ways to that one struct**
+
+`set_then_read` cannot tell that `x` and `y` are the same `Pair`. The call can,
+so the field written through `x` is the field read through `y`.
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    fun set_then_read(x &mut Pair, y &Pair, v &Int) &Int {
+        x.a = v
+        y.a
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        mut p = Pair(&long, &long)
+        keep = set_then_read(&mut p, &p, &short)
+    }
+}
+```
+
+```error
+test.met:15:42: reference escaping its allocation scope (via mutation of outer variable)
+            mut p = Pair(&long, &long)
+            keep = set_then_read(&mut p, &p, &short)
+                                             ^^^^^^
+        }
+```
+
+**the field beside the written one is untouched even then**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    fun set_then_read(x &mut Pair, y &Pair, v &Int) &Int {
+        x.a = v
+        y.b
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        mut p = Pair(&long, &long)
+        keep = set_then_read(&mut p, &p, &short)
+    }
+}
+```
+
+```error
+```
+
+**a closure writing one field of a captured struct leaves the others as they were**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        mut p = Pair(&long, &long)
+        let r = &short
+        let f = fun[&mut p, r]() void { p.b = r }
+        f()
+        keep = p.a
+    }
+}
+```
+
+```error
+```
+
+**the field a closure wrote holds what the closure captured**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        mut p = Pair(&long, &long)
+        let r = &short
+        let f = fun[&mut p, r]() void { p.b = r }
+        f()
+        keep = p.b
+    }
+}
+```
+
+```error
+test.met:11:17: reference escaping its allocation scope (via mutation of outer variable)
+            mut p = Pair(&long, &long)
+            let r = &short
+                    ^^^^^^
+            let f = fun[&mut p, r]() void { p.b = r }
+    trace:
+      test.met:11:17: borrowed here
+                let r = &short
+                        ^^^^^^
+      test.met:11:9: stored into `r` here
+                let r = &short
+                ^^^^^^^^^^^^^^
+      test.met:12:17: captured by a closure here
+                let f = fun[&mut p, r]() void { p.b = r }
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:12:17: written through a capture here
+                let f = fun[&mut p, r]() void { p.b = r }
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:14:9: escapes here
+                keep = p.b
+                ^^^^^^^^^^
+```
+
+**a call through a fun value does not say which field it handed back**
+
+The call knows only the type of `f`, so its result may be anything the closure
+captured, the short-lived field included.
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let p = Pair(&long, &short)
+        let f = fun[p]() &Int { p.a }
+        keep = f()
+    }
+}
+```
+
+```error
+test.met:10:29: reference escaping its allocation scope (via mutation of outer variable)
+            mut short = 2
+            let p = Pair(&long, &short)
+                                ^^^^^^
+            let f = fun[p]() &Int { p.a }
+    trace:
+      test.met:10:29: borrowed here
+                let p = Pair(&long, &short)
+                                    ^^^^^^
+      test.met:10:9: stored into `p` here
+                let p = Pair(&long, &short)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:11:17: captured by a closure here
+                let f = fun[p]() &Int { p.a }
+                        ^^^^^^^^^^^^^^^^^^^^^
+      test.met:11:9: stored into `f` here
+                let f = fun[p]() &Int { p.a }
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:12:16: returned by a called fun value here
+                keep = f()
+                       ^^^
+      test.met:12:9: escapes here
+                keep = f()
+                ^^^^^^^^^^
+```
+
+**a struct inside a union is one piece**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    union U = Pair | Int
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let u = U(Pair(&long, &short))
+        match u {
+            case Pair q: keep = q.a
+            case Int: {}
+        }
+    }
+}
+```
+
+```error
+test.met:11:31: reference escaping its allocation scope (via mutation of outer variable)
+            mut short = 2
+            let u = U(Pair(&long, &short))
+                                  ^^^^^^
+            match u {
+    trace:
+      test.met:11:31: borrowed here
+                let u = U(Pair(&long, &short))
+                                      ^^^^^^
+      test.met:11:19: wrapped into a union here
+                let u = U(Pair(&long, &short))
+                          ^^^^^^^^^^^^^^^^^^^
+      test.met:11:9: stored into `u` here
+                let u = U(Pair(&long, &short))
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:13:26: bound to `q` here
+                    case Pair q: keep = q.a
+                                 ^^^^^^^^^^
+      test.met:13:26: escapes here
+                    case Pair q: keep = q.a
+                                 ^^^^^^^^^^
+```
+
+**a struct inside an array is one piece**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let arr = [Pair(&long, &short)]
+        keep = arr[0].a
+    }
+}
+```
+
+```error
+test.met:10:32: reference escaping its allocation scope (via mutation of outer variable)
+            mut short = 2
+            let arr = [Pair(&long, &short)]
+                                   ^^^^^^
+            keep = arr[0].a
+    trace:
+      test.met:10:32: borrowed here
+                let arr = [Pair(&long, &short)]
+                                       ^^^^^^
+      test.met:10:9: stored into `arr` here
+                let arr = [Pair(&long, &short)]
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:11:9: escapes here
+                keep = arr[0].a
+                ^^^^^^^^^^^^^^^
+```
+
+**a struct in an arena is one piece**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let @a = Arena()
+        let h = @a.new.<Pair>(Pair(&long, &short))
+        keep = h.a
+    }
+}
+```
+
+```error
+test.met:11:43: reference escaping its allocation scope (via mutation of outer variable)
+            let @a = Arena()
+            let h = @a.new.<Pair>(Pair(&long, &short))
+                                              ^^^^^^
+            keep = h.a
+    trace:
+      test.met:11:43: borrowed here
+                let h = @a.new.<Pair>(Pair(&long, &short))
+                                                  ^^^^^^
+      test.met:11:17: stored into an arena allocation here
+                let h = @a.new.<Pair>(Pair(&long, &short))
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:10:9: stored into `@a` here
+                let @a = Arena()
+                ^^^^^^^^^^^^^^^^
+      test.met:11:9: stored into `h` here
+                let h = @a.new.<Pair>(Pair(&long, &short))
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:12:9: escapes here
+                keep = h.a
+                ^^^^^^^^^^
+```
+
+**rewriting another union field of a struct keeps a by-reference arm valid**
+
+```metall
+{
+    union U = Int | Bool
+    struct Two {
+        u U
+        v U
+    }
+    mut t = Two(U(1), U(2))
+    match &mut t.u {
+        case Int &mut i: {
+            t.v = U(true)
+            i.* = 3
+        }
+        case Bool: {}
+    }
+}
+```
+
+```error
+```
+
+**rewriting the matched union field of a struct does not**
+
+```metall
+{
+    union U = Int | Bool
+    struct Two {
+        u U
+        v U
+    }
+    mut t = Two(U(1), U(2))
+    match &mut t.u {
+        case Int &mut i: {
+            t.u = U(true)
+            i.* = 3
+        }
+        case Bool: {}
+    }
+}
+```
+
+```error
+test.met:10:13: cannot reassign a union whose variant is borrowed by `i` in a by-reference match arm
+            case Int &mut i: {
+                t.u = U(true)
+                ^^^^^^^^^^^^^
+                i.* = 3
+```
+
+**a function rewriting another union field of a struct keeps the arm valid**
+
+```metall
+{
+    union U = Int | Bool
+    struct Two {
+        u U
+        v U
+    }
+    fun set_v(t &mut Two) void { t.v = U(true) }
+    mut t = Two(U(1), U(2))
+    match &mut t.u {
+        case Int &mut i: {
+            set_v(&mut t)
+            i.* = 3
+        }
+        case Bool: {}
+    }
+}
+```
+
+```error
+```
+
+**a function rewriting the matched union field of a struct does not**
+
+```metall
+{
+    union U = Int | Bool
+    struct Two {
+        u U
+        v U
+    }
+    fun set_u(t &mut Two) void { t.u = U(true) }
+    mut t = Two(U(1), U(2))
+    match &mut t.u {
+        case Int &mut i: {
+            set_u(&mut t)
+            i.* = 3
+        }
+        case Bool: {}
+    }
+}
+```
+
+```error
+test.met:11:13: cannot reassign a union whose variant is borrowed by `i` in a by-reference match arm
+            case Int &mut i: {
+                set_u(&mut t)
+                ^^^^^^^^^^^^^
+                i.* = 3
+```
+
+**a raw pointer made from one field can be moved to the field beside it**
+
+A raw pointer does not say which field it points at, so the struct it was made
+into is one piece.
+
+```metall module
+use std.ffi
+
+struct Pair {
+    a &Int
+    b &Int
+}
+
+fun leak(long &Int) &Int {
+    let short = 2
+    let p = Pair(long, &short)
+    let raw = ffi.ref_ptr.<&Int>(&p.a)
+    let beside = raw.offset(1)
+    unsafe beside.read()
+}
+
+fun main() void {
+    let long = 1
+    _ = leak(&long)
+}
+```
+
+```error
+test.met:10:24: reference escaping its allocation scope (via block result)
+        let short = 2
+        let p = Pair(long, &short)
+                           ^^^^^^
+        let raw = ffi.ref_ptr.<&Int>(&p.a)
+    trace:
+      test.met:10:24: borrowed here
+            let p = Pair(long, &short)
+                               ^^^^^^
+      test.met:10:5: stored into `p` here
+            let p = Pair(long, &short)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:11:5: stored into `raw` here
+            let raw = ffi.ref_ptr.<&Int>(&p.a)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:12:5: stored into `beside` here
+            let beside = raw.offset(1)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:13:12: escapes here
+            unsafe beside.read()
+                   ^^^^^^^^^^^^^
+```
+
+**a raw pointer cast to another struct reads the fields by position**
+
+```metall module
+use std.ffi
+
+struct Pair {
+    a &Int
+    b &Int
+}
+
+struct Riap {
+    b &Int
+    a &Int
+}
+
+fun leak(long &Int) &Int {
+    let short = 2
+    let p = Pair(long, &short)
+    let raw = ffi.ref_ptr.<Pair>(&p)
+    let other = unsafe raw.cast_ptr.<Riap>()
+    let q = unsafe other.cast()
+    q.b
+}
+
+fun main() void {
+    let long = 1
+    _ = leak(&long)
+}
+```
+
+```error
+test.met:15:24: reference escaping its allocation scope (via block result)
+        let short = 2
+        let p = Pair(long, &short)
+                           ^^^^^^
+        let raw = ffi.ref_ptr.<Pair>(&p)
+    trace:
+      test.met:15:24: borrowed here
+            let p = Pair(long, &short)
+                               ^^^^^^
+      test.met:15:5: stored into `p` here
+            let p = Pair(long, &short)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:16:5: stored into `raw` here
+            let raw = ffi.ref_ptr.<Pair>(&p)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:17:5: stored into `other` here
+            let other = unsafe raw.cast_ptr.<Riap>()
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:18:5: stored into `q` here
+            let q = unsafe other.cast()
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:19:5: escapes here
+            q.b
+            ^^^
+```
+
+**a function that moves a raw pointer over its parameter reaches every field**
+
+```metall module
+use std.ffi
+
+struct Pair {
+    a &Int
+    b &Int
+}
+
+fun walk(p &Pair) &Int {
+    let raw = ffi.ref_ptr.<Pair>(p)
+    let first = unsafe raw.cast_ptr.<&Int>()
+    let second = first.offset(1)
+    unsafe second.read()
+}
+
+fun leak(long &Int) &Int {
+    let short = 2
+    let p = Pair(long, &short)
+    walk(&p)
+}
+
+fun main() void {
+    let long = 1
+    _ = leak(&long)
+}
+```
+
+```error
+test.met:17:24: reference escaping its allocation scope (via block result)
+        let short = 2
+        let p = Pair(long, &short)
+                           ^^^^^^
+        walk(&p)
+    trace:
+      test.met:17:24: borrowed here
+            let p = Pair(long, &short)
+                               ^^^^^^
+      test.met:17:5: stored into `p` here
+            let p = Pair(long, &short)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:18:10: passed to `main.walk` here
+            walk(&p)
+                 ^^
+      test.met:18:5: returned from `main.walk` here
+            walk(&p)
+            ^^^^^^^^
+      test.met:18:5: escapes here
+            walk(&p)
+            ^^^^^^^^
+```
+
+**a struct a raw pointer was made into is one piece for every later read**
+
+Nothing reads through the raw pointer here. Making it is enough, because the
+analysis does not follow the order of statements.
+
+```metall module
+use std.ffi
+
+struct Pair {
+    a &Int
+    b &Int
+}
+
+fun leak(long &Int) &Int {
+    let short = 2
+    let p = Pair(long, &short)
+    let raw = ffi.ref_ptr.<Pair>(&p)
+    p.a
+}
+
+fun main() void {
+    let long = 1
+    _ = leak(&long)
+}
+```
+
+```error
+test.met:10:24: reference escaping its allocation scope (via block result)
+        let short = 2
+        let p = Pair(long, &short)
+                           ^^^^^^
+        let raw = ffi.ref_ptr.<Pair>(&p)
+    trace:
+      test.met:10:24: borrowed here
+            let p = Pair(long, &short)
+                               ^^^^^^
+      test.met:10:5: stored into `p` here
+            let p = Pair(long, &short)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:12:5: escapes here
+            p.a
+            ^^^
+```
+
+**a function handed a reference to one field can move a raw pointer to the field beside it**
+
+The call hands over `p.a` only, but `beside` makes a raw pointer of it, and
+that can be moved anywhere in `p`. So `p` is one piece from the call on.
+
+```metall module
+use std.ffi
+
+struct Pair {
+    a &Int
+    b &Int
+}
+
+fun beside(q &&Int) &Int {
+    let raw = ffi.ref_ptr.<&Int>(q)
+    let next = raw.offset(1)
+    unsafe next.read()
+}
+
+fun leak(long &Int) &Int {
+    let short = 2
+    let p = Pair(long, &short)
+    beside(&p.a)
+}
+
+fun main() void {
+    let long = 1
+    _ = leak(&long)
+}
+```
+
+```error
+test.met:16:24: reference escaping its allocation scope (via block result)
+        let short = 2
+        let p = Pair(long, &short)
+                           ^^^^^^
+        beside(&p.a)
+    trace:
+      test.met:16:24: borrowed here
+            let p = Pair(long, &short)
+                               ^^^^^^
+      test.met:16:5: stored into `p` here
+            let p = Pair(long, &short)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:17:12: passed to `main.beside` here
+            beside(&p.a)
+                   ^^^^
+      test.met:17:5: returned from `main.beside` here
+            beside(&p.a)
+            ^^^^^^^^^^^^
+      test.met:17:5: escapes here
+            beside(&p.a)
+            ^^^^^^^^^^^^
+```
+
+**the same holds when the raw pointer is made two calls down**
+
+```metall module
+use std.ffi
+
+struct Pair {
+    a &Int
+    b &Int
+}
+
+fun beside(q &&Int) &Int {
+    let raw = ffi.ref_ptr.<&Int>(q)
+    let next = raw.offset(1)
+    unsafe next.read()
+}
+
+fun pass_on(q &&Int) &Int { beside(q) }
+
+fun leak(long &Int) &Int {
+    let short = 2
+    let p = Pair(long, &short)
+    pass_on(&p.a)
+}
+
+fun main() void {
+    let long = 1
+    _ = leak(&long)
+}
+```
+
+```error
+test.met:18:24: reference escaping its allocation scope (via block result)
+        let short = 2
+        let p = Pair(long, &short)
+                           ^^^^^^
+        pass_on(&p.a)
+    trace:
+      test.met:18:24: borrowed here
+            let p = Pair(long, &short)
+                               ^^^^^^
+      test.met:18:5: stored into `p` here
+            let p = Pair(long, &short)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:19:13: passed to `main.pass_on` here
+            pass_on(&p.a)
+                    ^^^^
+      test.met:19:5: returned from `main.pass_on` here
+            pass_on(&p.a)
+            ^^^^^^^^^^^^^
+      test.met:19:5: escapes here
+            pass_on(&p.a)
+            ^^^^^^^^^^^^^
+```
+
+**a function handing back a reference cast to another struct makes the caller's struct one piece**
+
+`q.p.a` reads where `o.x.b` lives, which only the layout of the two structs
+says.
+
+```metall module
+use std.ffi
+
+struct Pair {
+    a &Int
+    b &Int
+}
+
+struct Outer {
+    x Pair
+    y Pair
+}
+
+struct Other {
+    n &Int
+    p Pair
+    m &Int
+}
+
+fun pun(o &Outer) &Other {
+    let raw = ffi.ref_ptr.<Outer>(o)
+    let other = unsafe raw.cast_ptr.<Other>()
+    unsafe other.cast()
+}
+
+fun leak(long &Int) &Int {
+    let short = 2
+    let o = Outer(Pair(long, &short), Pair(long, long))
+    let q = pun(&o)
+    q.p.a
+}
+
+fun main() void {
+    let long = 1
+    _ = leak(&long)
+}
+```
+
+```error
+test.met:27:30: reference escaping its allocation scope (via block result)
+        let short = 2
+        let o = Outer(Pair(long, &short), Pair(long, long))
+                                 ^^^^^^
+        let q = pun(&o)
+    trace:
+      test.met:27:30: borrowed here
+            let o = Outer(Pair(long, &short), Pair(long, long))
+                                     ^^^^^^
+      test.met:27:5: stored into `o` here
+            let o = Outer(Pair(long, &short), Pair(long, long))
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:28:17: passed to `main.pun` here
+            let q = pun(&o)
+                        ^^
+      test.met:28:13: returned from `main.pun` here
+            let q = pun(&o)
+                    ^^^^^^^
+      test.met:28:5: stored into `q` here
+            let q = pun(&o)
+            ^^^^^^^^^^^^^^^
+      test.met:29:5: escapes here
+            q.p.a
+            ^^^^^
+```
+
+**a closure making a raw pointer into a captured struct makes it one piece where the closure is written**
+
+```metall module
+use std.ffi
+
+struct Pair {
+    a &Int
+    b &Int
+}
+
+struct Outer {
+    x Pair
+    y Pair
+}
+
+struct Other {
+    n &Int
+    p Pair
+    m &Int
+}
+
+fun leak(long &Int) &Int {
+    let short = 2
+    let o = Outer(Pair(long, &short), Pair(long, long))
+    let pun = fun[&o]() &Other {
+        let raw = ffi.ref_ptr.<Outer>(o)
+        let other = unsafe raw.cast_ptr.<Other>()
+        unsafe other.cast()
+    }
+    let q = pun()
+    q.p.a
+}
+
+fun main() void {
+    let long = 1
+    _ = leak(&long)
+}
+```
+
+```error
+test.met:21:30: reference escaping its allocation scope (via block result)
+        let short = 2
+        let o = Outer(Pair(long, &short), Pair(long, long))
+                                 ^^^^^^
+        let pun = fun[&o]() &Other {
+    trace:
+      test.met:21:30: borrowed here
+            let o = Outer(Pair(long, &short), Pair(long, long))
+                                     ^^^^^^
+      test.met:21:5: stored into `o` here
+            let o = Outer(Pair(long, &short), Pair(long, long))
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:22:15: captured by a closure here
+            let pun = fun[&o]() &Other {
+                      ^
+                let raw = ffi.ref_ptr.<Outer>(o)
+                let other = unsafe raw.cast_ptr.<Other>()
+                unsafe other.cast()
+            }
+            ^
+      test.met:22:5: stored into `pun` here
+            let pun = fun[&o]() &Other {
+            ^
+                let raw = ffi.ref_ptr.<Outer>(o)
+                let other = unsafe raw.cast_ptr.<Other>()
+                unsafe other.cast()
+            }
+            ^
+      test.met:27:13: returned by a called fun value here
+            let q = pun()
+                    ^^^^^
+      test.met:27:5: stored into `q` here
+            let q = pun()
+            ^^^^^^^^^^^^^
+      test.met:28:5: escapes here
+            q.p.a
+            ^^^^^
+```
+
+**a called fun value is assumed to make a raw pointer of every reference it is handed**
+
+Nothing says what `f` does with the reference to `p.a`. It may be a function
+that moves a raw pointer to `p.b`.
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    fun leak(long &Int, f fun(&&Int) &Int) &Int {
+        let short = 2
+        let p = Pair(long, &short)
+        f(&p.a)
+    }
+}
+```
+
+```error
+test.met:8:28: reference escaping its allocation scope (via block result)
+            let short = 2
+            let p = Pair(long, &short)
+                               ^^^^^^
+            f(&p.a)
+    trace:
+      test.met:8:28: borrowed here
+                let p = Pair(long, &short)
+                                   ^^^^^^
+      test.met:8:9: stored into `p` here
+                let p = Pair(long, &short)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:9:9: returned by a called fun value here
+                f(&p.a)
+                ^^^^^^^
+      test.met:9:9: escapes here
+                f(&p.a)
+                ^^^^^^^
+```
+
+**a foreign function is assumed to do the same**
+
+`fill` is handed `p.a` to write into and may have written `p.b` just as well.
+
+```metall module
+extern fun fill(dst &mut &Int, src &Int) void
+
+struct Pair {
+    a &Int
+    b &Int
+}
+
+fun leak(long &Int) &Int {
+    let short = 2
+    mut p = Pair(long, long)
+    unsafe fill(&mut p.a, &short)
+    p.b
+}
+
+fun main() void {
+    let long = 1
+    _ = leak(&long)
+}
+```
+
+```error
+test.met:11:27: reference escaping its allocation scope (via block result)
+        mut p = Pair(long, long)
+        unsafe fill(&mut p.a, &short)
+                              ^^^^^^
+        p.b
+    trace:
+      test.met:11:27: borrowed here
+            unsafe fill(&mut p.a, &short)
+                                  ^^^^^^
+      test.met:11:27: passed to a called fun value here
+            unsafe fill(&mut p.a, &short)
+                                  ^^^^^^
+      test.met:11:12: written through a called fun value here
+            unsafe fill(&mut p.a, &short)
+                   ^^^^^^^^^^^^^^^^^^^^^^
+      test.met:12:5: escapes here
+            p.b
+            ^^^
+```
+
+**a raw pointer into what a field points at leaves the struct told apart**
+
+`peek` makes its raw pointer of the `Int` that `p.a` points at, not of `p`.
+
+```metall module
+use std.ffi
+
+struct Pair {
+    a &Int
+    b &Int
+}
+
+fun peek(p &Pair) Int {
+    let raw = ffi.ref_ptr.<Int>(p.a)
+    unsafe raw.read()
+}
+
+fun keep_long(long &Int) &Int {
+    let short = 2
+    let p = Pair(long, &short)
+    if peek(&p) > 0 {
+        return p.a
+    }
+    long
+}
+
+fun main() void {
+    let long = 1
+    _ = keep_long(&long)
+}
+```
+
+```error
+```
