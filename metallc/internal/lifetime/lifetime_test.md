@@ -11293,7 +11293,7 @@ test.met:10:32: reference escaping its allocation scope (via mutation of outer v
                 ^^^^^^^^^^^^^^^
 ```
 
-**a struct in an arena is one piece**
+**a struct in an arena is told apart by field too**
 
 ```metall
 {
@@ -11313,11 +11313,33 @@ test.met:10:32: reference escaping its allocation scope (via mutation of outer v
 ```
 
 ```error
+```
+
+**the short-lived field of a struct in an arena cannot be read out**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let @a = Arena()
+        let h = @a.new.<Pair>(Pair(&long, &short))
+        keep = h.b
+    }
+}
+```
+
+```error
 test.met:11:43: reference escaping its allocation scope (via mutation of outer variable)
             let @a = Arena()
             let h = @a.new.<Pair>(Pair(&long, &short))
                                               ^^^^^^
-            keep = h.a
+            keep = h.b
     trace:
       test.met:11:43: borrowed here
                 let h = @a.new.<Pair>(Pair(&long, &short))
@@ -11332,7 +11354,7 @@ test.met:11:43: reference escaping its allocation scope (via mutation of outer v
                 let h = @a.new.<Pair>(Pair(&long, &short))
                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       test.met:12:9: escapes here
-                keep = h.a
+                keep = h.b
                 ^^^^^^^^^^
 ```
 
@@ -12022,4 +12044,727 @@ fun main() void {
 ```
 
 ```error
+```
+
+## A function handed a struct that lives in an arena
+
+A function can move a pointer from one field of a struct to another. When the
+struct lives in an arena, that writes the arena and nothing else.
+
+**a list of `Str` on a local arena takes a `Str` parameter**
+
+`push` may grow the list and copy `name` into new memory on `@local`. The bytes
+of `name` are never written.
+
+```metall module
+struct Names {
+    len Int
+    data []mut Str
+    @a Arena
+}
+
+fun Names.push(l &mut Names, name Str) void {
+    if l.len == l.data.len {
+        l.data = unsafe l.@a.grow_uninit.<Str>(l.data, l.len * 2)
+    }
+    l.data[l.len] = name
+    l.len += 1
+}
+
+fun collect(name Str) void {
+    let @local = Arena()
+    let data = @local.slice.<Str>(4, "")
+    let names = @local.new(Names(0, data, @local))
+    names.push(name)
+}
+
+fun main() void {
+    collect("ab")
+}
+```
+
+```error
+```
+
+**a list of `&Str` on a local arena takes a `&Str` parameter**
+
+The `Str` that `name` points at could hold a pointer, and `push` still never
+writes it.
+
+```metall module
+struct Names {
+    len Int
+    data []mut &Str
+    @a Arena
+}
+
+fun Names.push(l &mut Names, name &Str) void {
+    if l.len == l.data.len {
+        l.data = unsafe l.@a.grow_uninit.<&Str>(l.data, l.len * 2)
+    }
+    l.data[l.len] = name
+    l.len += 1
+}
+
+fun collect(name &Str) void {
+    let @local = Arena()
+    let data = @local.slice.<&Str>(4, name)
+    let names = @local.new(Names(0, data, @local))
+    names.push(name)
+}
+
+fun main() void {
+    let name = "ab"
+    collect(&name)
+}
+```
+
+```error
+```
+
+**a list of `Str` on the caller's arena takes a `Str` parameter**
+
+`collect` writes only into `@a`. The bytes of `name` stay as they were in `run`.
+
+```metall module
+struct Names {
+    len Int
+    data []mut Str
+    @a Arena
+}
+
+fun Names.push(l &mut Names, name Str) void {
+    if l.len == l.data.len {
+        l.data = unsafe l.@a.grow_uninit.<Str>(l.data, l.len * 2)
+    }
+    l.data[l.len] = name
+    l.len += 1
+}
+
+fun collect(name Str, @a Arena) void {
+    let data = @a.slice.<Str>(4, "")
+    let names = @a.new(Names(0, data, @a))
+    names.push(name)
+}
+
+fun run(name Str) void {
+    let @local = Arena()
+    collect(name, @local)
+}
+
+fun main() void {
+    run("ab")
+}
+```
+
+```error
+```
+
+**a function copying between two fields of a struct in an arena writes only that struct**
+
+`keep_first` copies `s.items[0]` into `s.spare`. Both slices live in `@local`,
+and the `Int` that `first` points at is never written.
+
+```metall module
+struct Shelf {
+    items []mut &Int
+    spare []mut &Int
+}
+
+fun keep_first(s &mut Shelf) void {
+    s.spare[0] = s.items[0]
+}
+
+fun shelve(first &Int) void {
+    let @local = Arena()
+    let items = @local.slice.<&Int>(2, first)
+    let spare = @local.slice.<&Int>(2, first)
+    let shelf = @local.new(Shelf(items, spare))
+    keep_first(shelf)
+}
+
+fun main() void {
+    let n = 1
+    shelve(&n)
+}
+```
+
+```error
+```
+
+**an arena holding a reference to an outer `Int` can be handed to a function that fills a list in it**
+
+`held` puts a pointer to `outer` into `@local`. `collect` writes only into
+`@local`, so `outer` is never written.
+
+```metall module
+struct Names {
+    len Int
+    data []mut Str
+    @a Arena
+}
+
+fun Names.push(l &mut Names, name Str) void {
+    if l.len == l.data.len {
+        l.data = unsafe l.@a.grow_uninit.<Str>(l.data, l.len * 2)
+    }
+    l.data[l.len] = name
+    l.len += 1
+}
+
+fun collect(@a Arena) void {
+    let data = @a.slice.<Str>(4, "")
+    let names = @a.new(Names(0, data, @a))
+    names.push("ab")
+}
+
+fun run(outer &Int) void {
+    let @local = Arena()
+    let held = @local.new(outer)
+    collect(@local)
+}
+
+fun main() void {
+    let n = 1
+    run(&n)
+}
+```
+
+```error
+```
+
+**the same holds for a list of values made in that arena**
+
+`count` is made in `@a` and pushed into a list in `@a`. Every pointer `collect`
+makes points into `@a`.
+
+```metall module
+struct Counts {
+    len Int
+    data []mut &Int
+    @a Arena
+}
+
+fun Counts.push(l &mut Counts, count &Int) void {
+    if l.len == l.data.len {
+        l.data = unsafe l.@a.grow_uninit.<&Int>(l.data, l.len * 2)
+    }
+    l.data[l.len] = count
+    l.len += 1
+}
+
+fun collect(@a Arena) void {
+    let count = @a.new(1)
+    let data = @a.slice.<&Int>(4, count)
+    let counts = @a.new(Counts(0, data, @a))
+    counts.push(count)
+}
+
+fun run(outer &Int) void {
+    let @local = Arena()
+    let held = @local.new(outer)
+    collect(@local)
+}
+
+fun main() void {
+    let n = 1
+    run(&n)
+}
+```
+
+```error
+```
+
+**a list a function made in the caller's arena takes a `Str` parameter**
+
+`Names.new` allocates the list in `@local` and hands it back. `push` writes
+only into `@local`.
+
+```metall module
+struct Names {
+    len Int
+    data []mut Str
+    @a Arena
+}
+
+fun Names.new(@a Arena) &mut Names {
+    let data = @a.slice.<Str>(4, "")
+    @a.new(Names(0, data, @a))
+}
+
+fun Names.push(l &mut Names, name Str) void {
+    if l.len == l.data.len {
+        l.data = unsafe l.@a.grow_uninit.<Str>(l.data, l.len * 2)
+    }
+    l.data[l.len] = name
+    l.len += 1
+}
+
+fun collect(name Str) void {
+    let @local = Arena()
+    let names = Names.new(@local)
+    names.push(name)
+}
+
+fun main() void {
+    collect("ab")
+}
+```
+
+```error
+```
+
+**the same holds when a function hands on the list its callee made**
+
+```metall module
+struct Names {
+    len Int
+    data []mut Str
+    @a Arena
+}
+
+fun Names.new(@a Arena) &mut Names {
+    let data = @a.slice.<Str>(4, "")
+    @a.new(Names(0, data, @a))
+}
+
+fun Names.push(l &mut Names, name Str) void {
+    if l.len == l.data.len {
+        l.data = unsafe l.@a.grow_uninit.<Str>(l.data, l.len * 2)
+    }
+    l.data[l.len] = name
+    l.len += 1
+}
+
+fun make_names(@a Arena) &mut Names {
+    Names.new(@a)
+}
+
+fun collect(name Str) void {
+    let @local = Arena()
+    let names = make_names(@local)
+    names.push(name)
+}
+
+fun main() void {
+    collect("ab")
+}
+```
+
+```error
+```
+
+**two structs of one type in one arena are apart**
+
+`theirs.spare` is `outer`, and `keep_first(mine)` writes only `mine.spare`, which
+is in `@local`.
+
+```metall module
+struct Shelf {
+    items []mut &Int
+    spare []mut &Int
+}
+
+fun keep_first(s &mut Shelf) void {
+    s.spare[0] = s.items[0]
+}
+
+fun shelve(outer []mut &Int) void {
+    let @local = Arena()
+    let one = @local.new(1)
+    let items = @local.slice.<&Int>(2, one)
+    let spare = @local.slice.<&Int>(2, one)
+    let mine = @local.new(Shelf(items, spare))
+    let theirs = @local.new(Shelf(items, outer))
+    keep_first(mine)
+}
+
+fun main() void {
+    let n = 1
+    mut outer = [&n, &n]
+    shelve(outer[..])
+}
+```
+
+```error
+```
+
+**two structs one function made in one arena are apart**
+
+Each call of `make_shelf` allocates a `Shelf` of its own.
+
+```metall module
+struct Shelf {
+    items []mut &Int
+    spare []mut &Int
+}
+
+fun make_shelf(items []mut &Int, spare []mut &Int, @a Arena) &mut Shelf {
+    @a.new(Shelf(items, spare))
+}
+
+fun keep_first(s &mut Shelf) void {
+    s.spare[0] = s.items[0]
+}
+
+fun shelve(outer []mut &Int) void {
+    let @local = Arena()
+    let one = @local.new(1)
+    let items = @local.slice.<&Int>(2, one)
+    let spare = @local.slice.<&Int>(2, one)
+    let mine = make_shelf(items, spare, @local)
+    let theirs = make_shelf(items, outer, @local)
+    keep_first(mine)
+}
+
+fun main() void {
+    let n = 1
+    mut outer = [&n, &n]
+    shelve(outer[..])
+}
+```
+
+```error
+```
+
+**what a function allocates in the caller's arena holds what the function put there**
+
+`make` puts `r` into a `Box` in `@a`, and `pass` hands it on. `b.r` is `&short`.
+
+```metall module
+struct Box {
+    r &Int
+}
+
+fun make(@a Arena, r &Int) &mut Box {
+    @a.new(Box(r))
+}
+
+fun pass(@a Arena, r &Int) &mut Box {
+    make(@a, r)
+}
+
+fun main() void {
+    let long = 1
+    mut keep = &long
+    {
+        let short = 2
+        let @a = Arena()
+        let b = pass(@a, &short)
+        keep = b.r
+    }
+}
+```
+
+```error
+test.met:19:26: reference escaping its allocation scope (via mutation of outer variable)
+            let @a = Arena()
+            let b = pass(@a, &short)
+                             ^^^^^^
+            keep = b.r
+    trace:
+      test.met:19:26: borrowed here
+                let b = pass(@a, &short)
+                                 ^^^^^^
+      test.met:19:26: passed to `main.pass` here
+                let b = pass(@a, &short)
+                                 ^^^^^^
+      test.met:19:17: stored through a parameter of `main.pass` here
+                let b = pass(@a, &short)
+                        ^^^^^^^^^^^^^^^^
+      test.met:18:9: stored into `@a` here
+                let @a = Arena()
+                ^^^^^^^^^^^^^^^^
+      test.met:19:22: passed to `main.pass` here
+                let b = pass(@a, &short)
+                             ^^
+      test.met:19:17: returned from `main.pass` here
+                let b = pass(@a, &short)
+                        ^^^^^^^^^^^^^^^^
+      test.met:19:9: stored into `b` here
+                let b = pass(@a, &short)
+                ^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:20:9: escapes here
+                keep = b.r
+                ^^^^^^^^^^
+```
+
+**growing a slice in place makes the new slice and the old one the same memory**
+
+`grow` extends `s` where it lies when it is the last thing `@a` handed out, so
+writing `t[0]` writes `s[0]`.
+
+```metall module
+fun swap_in(s []mut &Int, @a Arena, r &Int) &Int {
+    let t = @a.grow(s, s.len + 1, r)
+    t[0] = r
+    s[0]
+}
+
+fun main() void {
+    let long = 1
+    mut keep = &long
+    {
+        let short = 2
+        let @a = Arena()
+        let s = @a.slice.<&Int>(1, &long)
+        keep = swap_in(s, @a, &short)
+    }
+}
+```
+
+```error
+test.met:14:31: reference escaping its allocation scope (via mutation of outer variable)
+            let s = @a.slice.<&Int>(1, &long)
+            keep = swap_in(s, @a, &short)
+                                  ^^^^^^
+        }
+    trace:
+      test.met:14:31: borrowed here
+                keep = swap_in(s, @a, &short)
+                                      ^^^^^^
+      test.met:14:31: passed to `main.swap_in` here
+                keep = swap_in(s, @a, &short)
+                                      ^^^^^^
+      test.met:14:16: stored through a parameter of `main.swap_in` here
+                keep = swap_in(s, @a, &short)
+                       ^^^^^^^^^^^^^^^^^^^^^^
+      test.met:12:9: stored into `@a` here
+                let @a = Arena()
+                ^^^^^^^^^^^^^^^^
+      test.met:13:9: stored into `s` here
+                let s = @a.slice.<&Int>(1, &long)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:14:24: passed to `main.swap_in` here
+                keep = swap_in(s, @a, &short)
+                               ^
+      test.met:14:16: returned from `main.swap_in` here
+                keep = swap_in(s, @a, &short)
+                       ^^^^^^^^^^^^^^^^^^^^^^
+      test.met:14:9: escapes here
+                keep = swap_in(s, @a, &short)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**a function moving a pointer from one field's target to another's is seen by the caller**
+
+`f` makes what `p.a` points at hold what `p.b` points at. After the call `long`
+holds `&x`.
+
+```metall module
+struct P {
+    a &mut &Int
+    b &&Int
+}
+
+fun f(p &mut P) void {
+    p.a.* = p.b.*
+}
+
+fun main() void {
+    let zero = 0
+    mut long = &zero
+    {
+        let x = 5
+        let rx = &x
+        mut pr = P(&mut long, &rx)
+        f(&mut pr)
+    }
+}
+```
+
+```error
+test.met:15:18: reference escaping its allocation scope (via mutation of outer variable)
+            let x = 5
+            let rx = &x
+                     ^^
+            mut pr = P(&mut long, &rx)
+    trace:
+      test.met:15:18: borrowed here
+                let rx = &x
+                         ^^
+      test.met:15:9: stored into `rx` here
+                let rx = &x
+                ^^^^^^^^^^^
+      test.met:16:9: stored into `pr` here
+                mut pr = P(&mut long, &rx)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:17:11: passed to `main.f` here
+                f(&mut pr)
+                  ^^^^^^^
+      test.met:17:9: escapes here
+                f(&mut pr)
+                ^^^^^^^^^^
+```
+
+**a fun value can hand back what its body allocated in a captured arena**
+
+`mk` makes a `Box` in `@a` holding `&short`, and `b` is that `Box`.
+
+```metall
+{
+    struct Box {
+        r &Int
+    }
+    let long = 1
+    mut keep = &long
+    {
+        let short = 2
+        let @a = Arena()
+        let mk = fun[@a, &short]() &mut Box { @a.new(Box(short)) }
+        let b = mk()
+        keep = b.r
+    }
+}
+```
+
+```error
+test.met:10:26: reference escaping its allocation scope (via mutation of outer variable)
+            let @a = Arena()
+            let mk = fun[@a, &short]() &mut Box { @a.new(Box(short)) }
+                             ^^^^^^
+            let b = mk()
+    trace:
+      test.met:10:26: borrowed here
+                let mk = fun[@a, &short]() &mut Box { @a.new(Box(short)) }
+                                 ^^^^^^
+      test.met:10:18: captured by a closure here
+                let mk = fun[@a, &short]() &mut Box { @a.new(Box(short)) }
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:10:18: written through a capture here
+                let mk = fun[@a, &short]() &mut Box { @a.new(Box(short)) }
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:10:9: stored into `mk` here
+                let mk = fun[@a, &short]() &mut Box { @a.new(Box(short)) }
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:11:17: returned by a called fun value here
+                let b = mk()
+                        ^^^^
+      test.met:11:9: stored into `b` here
+                let b = mk()
+                ^^^^^^^^^^^^
+      test.met:12:9: escapes here
+                keep = b.r
+                ^^^^^^^^^^
+```
+
+**what a function allocated is the same memory through the result and through an argument**
+
+`make` hands its `Box` back and also puts it into `h.b`. Writing `b.r` writes
+`h.b.r`, so `keep` holds `&short`.
+
+```metall module
+struct Box {
+    r &Int
+}
+
+struct Holder {
+    b &mut Box
+}
+
+fun make(h &mut Holder, @a Arena) &mut Box {
+    let b = @a.new(Box(h.b.r))
+    h.b = b
+    b
+}
+
+fun main() void {
+    let long = 1
+    mut keep = &long
+    {
+        let short = 2
+        let @a = Arena()
+        mut first = Box(&long)
+        mut h = Holder(&mut first)
+        let b = make(&mut h, @a)
+        b.r = &short
+        keep = h.b.r
+    }
+}
+```
+
+```error
+test.met:24:15: reference escaping its allocation scope (via mutation of outer variable)
+            let b = make(&mut h, @a)
+            b.r = &short
+                  ^^^^^^
+            keep = h.b.r
+    trace:
+      test.met:24:15: borrowed here
+                b.r = &short
+                      ^^^^^^
+      test.met:24:9: stored into `b` here
+                b.r = &short
+                ^^^^^^^^^^^^
+      test.met:20:9: stored into `@a` here
+                let @a = Arena()
+                ^^^^^^^^^^^^^^^^
+      test.met:23:30: passed to `main.make` here
+                let b = make(&mut h, @a)
+                                     ^^
+      test.met:23:17: stored through a parameter of `main.make` here
+                let b = make(&mut h, @a)
+                        ^^^^^^^^^^^^^^^^
+      test.met:25:9: escapes here
+                keep = h.b.r
+                ^^^^^^^^^^^^
+```
+
+**a function calling itself hands back what the innermost call allocated**
+
+```metall module
+struct Box {
+    r &Int
+}
+
+fun deep(n Int, r &Int, @a Arena) &mut Box {
+    if n == 0 {
+        return @a.new(Box(r))
+    }
+    deep(n - 1, r, @a)
+}
+
+fun main() void {
+    let long = 1
+    mut keep = &long
+    {
+        let short = 2
+        let @a = Arena()
+        let b = deep(3, &short, @a)
+        keep = b.r
+    }
+}
+```
+
+```error
+test.met:18:25: reference escaping its allocation scope (via mutation of outer variable)
+            let @a = Arena()
+            let b = deep(3, &short, @a)
+                            ^^^^^^
+            keep = b.r
+    trace:
+      test.met:18:25: borrowed here
+                let b = deep(3, &short, @a)
+                                ^^^^^^
+      test.met:18:25: passed to `main.deep` here
+                let b = deep(3, &short, @a)
+                                ^^^^^^
+      test.met:18:17: stored through a parameter of `main.deep` here
+                let b = deep(3, &short, @a)
+                        ^^^^^^^^^^^^^^^^^^^
+      test.met:17:9: stored into `@a` here
+                let @a = Arena()
+                ^^^^^^^^^^^^^^^^
+      test.met:18:33: passed to `main.deep` here
+                let b = deep(3, &short, @a)
+                                        ^^
+      test.met:18:17: returned from `main.deep` here
+                let b = deep(3, &short, @a)
+                        ^^^^^^^^^^^^^^^^^^^
+      test.met:18:9: stored into `b` here
+                let b = deep(3, &short, @a)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:19:9: escapes here
+                keep = b.r
+                ^^^^^^^^^^
 ```

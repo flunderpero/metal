@@ -26,7 +26,15 @@
 //	let p = Pair(&x, &y)     -- two regions: `p.a` and `p.b`
 //	let w = Wrap(p, &z)      -- three: `w.p.a`, `w.p.b` and `w.s`
 //
-// A union, an array and an arena are one region each, whatever they hold.
+// An arena hands out storage like a block declares locals: what one
+// expression allocates is storage of its own, told apart by field, and it
+// dies with the arena. An expression in a loop allocates the same storage
+// every iteration, as a local declared there is the same slot.
+//
+//	let p = @a.new(Pair(&x, &y))    -- two regions: `p.a` and `p.b`
+//	let q = @a.new(Pair(&x, &y))    -- two more, apart from p's
+//
+// A union and an array are one region each, whatever they hold.
 //
 // # Reach
 //
@@ -44,7 +52,7 @@
 //	arr[lo..hi]            {slot of arr}              (slicing an array borrows the array)
 //	Foo(a, b)              reach(a) and reach(b)      (a struct value keeps one set per part)
 //	U(v), [a, b]           reach(v), reach(a) | reach(b)
-//	@a.new(v)              reach(@a)                  and reach(@a) grows by reach(v)
+//	@a.new(v)              {what it allocated}        and its reach grows by reach(v)
 //	fun[c]() { .. }        {env}                      and reach(env) grows by reach(c)
 //	42, x.len, an Int      {}                         (a value whose type cannot hold a pointer reaches nothing)
 //
@@ -98,6 +106,17 @@
 //	fun first(p Pair) &Int { p.a }           -- returns part `a` of argument 0
 //	fun name(f &Foo) Str { f.name }          -- returns what `name` of the Foo behind argument 0 holds
 //	fun pair(a &Int, b &Int) Pair { .. }     -- part `a` of the result is {0,0}, part `b` is {1,0}
+//
+// In an arena a slot names, a slot can also name what one expression of the
+// body allocated there. The call site makes storage of its own for it, as it
+// would for its own allocation, and it dies with the arena passed in.
+//
+//	fun make(@a Arena) &mut Pair { @a.new(..) }   -- returns what `@a.new` allocated in {0,0}
+//	let p = make(@a)                              -- storage this call allocated in @a
+//
+// A function handing on what its callee allocated names it by the same
+// expression. However deep or recursive the calls, the names are the
+// program's allocating expressions, so the effects settle.
 //
 // # Fun values
 //
@@ -214,8 +233,9 @@ func Analyze(prog *mir.Program) base.Diagnostics {
 	a := &analysis{
 		graphs:   map[*mir.Fun]*graph{},
 		regions:  0,
-		reported: map[reportKey]bool{},
-		diags:    nil,
+		reported:    map[reportKey]bool{},
+		diags:       nil,
+		allocations: map[mir.Expr]*allocation{},
 	}
 	var funs []*mir.Fun
 	if prog.ConstInit != nil {
@@ -251,6 +271,18 @@ type analysis struct {
 	// in a generic body into one diagnostic across its instances.
 	reported map[reportKey]bool
 	diags    base.Diagnostics
+	// Every expression met so far that allocates in an arena.
+	allocations map[mir.Expr]*allocation
+}
+
+// An expression that allocates in an arena. What it allocated keeps this name
+// through every call that hands it on, which is how a caller tells it apart
+// from everything else in the arena.
+type allocation struct {
+	// The order the allocations were met in, which is what slots sort by.
+	id int
+	// What it allocates.
+	t *types.Type
 }
 
 type reportKey struct {
@@ -321,7 +353,8 @@ type regionKind uint8
 const (
 	kindSlot     regionKind = iota // a local's slot
 	kindTemp                       // an array value only a subslice ever names
-	kindArena                      // an arena's memory
+	kindArena                      // an arena, which its handle points at
+	kindAlloc                      // what one expression allocated in an arena
 	kindEnv                        // a closure's captures, as its maker sees them
 	kindContext                    // a closure's captures, as its own body sees them
 	kindConfined                   // a `noescape` call result
@@ -334,7 +367,8 @@ const (
 func (a *analysis) newRegion(kind regionKind, scope *mir.Block) *Region {
 	a.regions++
 	return &Region{
-		id: a.regions, kind: kind, scope: scope, at: slot{index: -1, part: 0, behind: 0, depth: 0},
+		id: a.regions, kind: kind, scope: scope,
+		at:   slot{index: -1, part: 0, behind: 0, depth: 0, alloc: nil, allocPart: 0},
 		path: nil, whole: nil, reach: Regions{}, anchor: nil, boundBy: nil, fstring: false,
 	}
 }
@@ -579,6 +613,9 @@ type graph struct {
 	regions map[any]*Region
 	// The slot of every local, one region per part of its type.
 	slots map[*mir.Local][]*Region
+	// What each allocation made in each arena, one region per part of what it
+	// allocates, apart for every site it happened at.
+	allocs map[allocKey][]*Region
 	// The two regions no block owns: the module-level lets, and memory nobody
 	// can see.
 	//
@@ -615,6 +652,7 @@ type graph struct {
 func (a *analysis) newGraph(f *mir.Fun) *graph {
 	g := &graph{
 		analysis: a, fun: f, regions: map[any]*Region{}, slots: map[*mir.Local][]*Region{},
+		allocs: map[allocKey][]*Region{},
 		global: a.newRegion(kindGlobal, nil), unknown: a.newRegion(kindUnknown, nil),
 		chains: nil,
 		parent: map[*mir.Block]*mir.Block{}, cur: nil, loop: nil, claiming: false,
@@ -672,7 +710,7 @@ func (g *graph) callerStorage(index, part int, t *types.Type) Regions {
 			chain[d] = g.newRegion(kindCaller, nil)
 		}
 		for d, r := range chain {
-			r.at = slot{index, part, behind, d}
+			r.at = slot{index, part, behind, d, nil, 0}
 			r.reach[chain[min(d+1, maxDepth)]] = nil
 		}
 		g.chains = append(g.chains, chain)
@@ -714,6 +752,51 @@ func (g *graph) regionAt(key any, kind regionKind, scope *mir.Block) *Region {
 	r := g.newRegion(kind, scope)
 	g.regions[key] = r
 	return r
+}
+
+// The storage one allocation made in arena r at site, one region per part of
+// what it allocates, which dies with the arena. The site is the expression
+// that allocates, or a call whose callee did.
+//
+// An arena the caller handed in is caller storage, so what the body
+// allocates there is too, named by the allocation. A call makes storage of
+// its own for it, in the arena it passed.
+//
+//	fun make(@a Arena) &mut Pair { @a.new(Pair(..)) }    -- returns what `@a.new` allocated in {0,0}
+//
+// Anything else a handle may point at is storage that could not be told
+// apart from an arena, and what is allocated there lands in it whole.
+func (g *graph) allocated(site mir.Expr, alloc *allocation, r *Region) []*Region {
+	if r.kind != kindArena && (r.kind != kindCaller || r.at.alloc != nil) {
+		return slices.Repeat([]*Region{r}, len(parts(alloc.t)))
+	}
+	key := allocKey{site: site, alloc: alloc, arena: r}
+	if made, has := g.allocs[key]; has {
+		return made
+	}
+	kind := kindAlloc
+	if r.kind == kindCaller {
+		kind = kindCaller
+	}
+	made := g.newParts(kind, parts(alloc.t), r.scope)
+	for i, p := range made {
+		// The arena reaches what it handed out, which is all a body that only
+		// sees the arena, behind a fun value or foreign, can hand back.
+		r.reach[p] = nil
+		if kind == kindCaller {
+			p.at = r.at
+			p.at.alloc, p.at.allocPart = alloc, i
+		}
+	}
+	g.changed = true
+	g.allocs[key] = made
+	return made
+}
+
+type allocKey struct {
+	site  mir.Expr
+	alloc *allocation
+	arena *Region
 }
 
 // Compute the reach of one expression, walking children for their effects.
@@ -789,23 +872,32 @@ func (g *graph) reach(e mir.Expr) Regions { //nolint:gocyclo,funlen // one case 
 		r := g.regionAt(e, kindArena, g.cur)
 		return Regions{r: &Hop{prev: nil, span: e.Span(), what: "arena created here"}}
 	case *mir.ArenaAlloc:
-		return g.allocate(e, e.Arena, g.reach(e.Value))
+		t := base.Cast[types.RefType](e.Type().Kind).Elem
+		return g.allocate(e, e.Arena, t, g.reachByPart(e.Value))
 	case *mir.ArenaSliceNew:
 		g.reach(e.Len)
-		val := Regions{}
+		var val Reach
 		if e.Default != nil {
-			val = g.reach(e.Default)
+			val = g.reachByPart(e.Default)
 		}
-		return g.allocate(e, e.Arena, val)
+		t := base.Cast[types.SliceType](e.Type().Kind).Elem
+		return g.allocate(e, e.Arena, t, val)
 	case *mir.ArenaGrow:
 		// Growing copies the old elements into the new allocation, so what
-		// the old slice holds is what the arena receives.
-		val := g.reach(e.Slice).deref()
+		// each part of the old ones holds is what that part receives. When
+		// the old slice is the last thing the arena handed out, it is
+		// extended where it lies instead, so the result is either.
+		t := base.Cast[types.SliceType](e.Type().Kind).Elem
+		old := g.reach(e.Slice)
+		var val Reach
+		for _, p := range parts(t) {
+			val = append(val, old.selectPart(p.path).deref())
+		}
 		g.reach(e.NewLen)
 		if e.Default != nil {
-			val.add(g.reach(e.Default))
+			val = val.union(g.reachByPart(e.Default))
 		}
-		return g.allocate(e, e.Arena, val)
+		return g.allocate(e, e.Arena, t, val).union(old)
 	case *mir.ArenaDestroy:
 		g.reach(e.Arena)
 		return Regions{}
@@ -1077,6 +1169,11 @@ func (g *graph) verifyReach() {
 			walk(r)
 		}
 	}
+	for _, made := range g.allocs {
+		for _, r := range made {
+			walk(r)
+		}
+	}
 }
 
 // The LEAVE rule for a block: its value must not reach a region that dies
@@ -1238,18 +1335,35 @@ func (g *graph) bind(binding *mir.Local, bindRef, subjectIsRef bool, subject Reg
 	g.store(dst, val, escMutation, binding.Origin.Span, fmt.Sprintf("bound to `%s` here", binding.Name))
 }
 
-// `@a.new(v)`, `@a.slice(n, v)`, `@a.grow(s, n, v)`: the arena's reach grows
-// by the value, under the STORE rule, and the result points into the arena.
+// `@a.new(v)`, `@a.slice(n, v)`, `@a.grow(s, n, v)` for a v of type t: each
+// part of the value goes into that part of the storage the expression
+// allocates, under the STORE rule, and the result points at that storage.
 //
 //	let @a = Arena()
 //	{
 //	    mut z = 1
 //	    @a.new(&z)     -- the slot of z dies before the arena: rejected
 //	}
-func (g *graph) allocate(site mir.Expr, arena mir.Expr, val Regions) Regions {
+func (g *graph) allocate(site mir.Expr, arena mir.Expr, t *types.Type, val Reach) Regions {
+	alloc := g.allocations[site]
+	if alloc == nil {
+		alloc = &allocation{id: len(g.allocations) + 1, t: t}
+		g.allocations[site] = alloc
+	}
 	into := g.reach(arena)
-	g.store(into, val, escArena, site.Span(), "stored into an arena allocation here")
-	return into
+	out := Regions{}
+	for j := range parts(t) {
+		dst := Regions{}
+		for _, r := range into.sorted() {
+			x := g.allocated(site, alloc, r)[j]
+			dst[x] = nil
+			if _, has := out[x]; !has {
+				out[x] = into[r]
+			}
+		}
+		g.store(dst, val.part(j), escArena, site.Span(), "stored into an arena allocation here")
+	}
+	return out
 }
 
 // A closure literal: a call of the body with the captures as arguments, whose
@@ -1298,20 +1412,18 @@ func (g *graph) reachClosureMake(e *mir.ClosureMake) Regions {
 		val := Regions{}
 		for _, src := range sortedSlots(eff.Writes[target]) {
 			if src.index == 0 {
-				val.add(src.in(each, e.Env.Type()))
+				val.add(g.bindSlot(e, src, each, e.Env.Type()))
 			}
 		}
-		g.store(target.in(each, e.Env.Type()), val, escMutation, e.Span(), "written through a capture here")
+		g.store(g.bindSlot(e, target, each, e.Env.Type()), val, escMutation, e.Span(), "written through a capture here")
 	}
 	for _, target := range sortedSlots(eff.Lumps) {
 		if target.index == 0 {
-			g.lump(target.in(each, e.Env.Type()))
+			g.lump(g.bindSlot(e, target, each, e.Env.Type()))
 		}
 	}
 	if e.Arena != nil {
-		into := g.reach(e.Arena)
-		g.store(into, caps, escArena, e.Span(), "")
-		return into
+		return g.allocate(e, e.Arena, e.Env.Type(), each)
 	}
 	// One literal has one struct of captures on the frame, so it outlives
 	// every block the frame contains. A second iteration writes over it, so
@@ -1367,7 +1479,7 @@ func (g *graph) reachCallIndirect(e *mir.CallIndirect) Regions {
 func (g *graph) apply(site mir.Expr, f *mir.Fun, args []Reach, spans []base.Span, steps narration) Reach {
 	eff := g.graphs[f].effects
 	named := func(s slot) Regions {
-		return s.in(args[s.index], f.Params[s.index].Type)
+		return g.bindSlot(site, s, args[s.index], f.Params[s.index].Type)
 	}
 	// A slot the body read, narrated by the argument that carried it in.
 	pass := func(s slot) Regions {
@@ -1680,15 +1792,35 @@ func mayRetag(written, borrowed Regions) bool {
 //
 //	fun first(p Pair) &Int { p.a }      -- returns part `a` of argument 0
 //	fun name(f &Foo) Str { f.name }     -- returns what `name` of the Foo behind argument 0 holds
+//
+// In storage that is an arena, a slot can name what one allocation made
+// there instead: `alloc` is the allocation and `allocPart` the part of what it
+// allocates. alloc is nil where the slot names the storage itself.
+//
+//	fun make(@a Arena) &mut Pair { @a.new(..) }   -- returns parts `a` and `b` of what `@a.new` allocated in {0,0}
 type slot struct {
 	index, part, behind, depth int
+	alloc                      *allocation
+	allocPart                  int
 }
 
-// The storage the slot names in one argument, given what the argument may
-// point at and its type.
-func (s slot) in(arg Reach, t *types.Type) Regions {
+// The storage the slot names in one argument at a call site, given what the
+// argument may point at and its type. What the callee allocated is storage
+// of the site.
+func (g *graph) bindSlot(site mir.Expr, s slot, arg Reach, t *types.Type) Regions {
 	behind := partsBehind(parts(t)[s.part].t)[s.behind]
-	return arg.part(s.part).selectPart(behind.path).follow(s.depth)
+	named := arg.part(s.part).selectPart(behind.path).follow(s.depth)
+	if s.alloc == nil {
+		return named
+	}
+	out := Regions{}
+	for _, r := range named.sorted() {
+		x := g.allocated(site, s.alloc, r)[s.allocPart]
+		if _, has := out[x]; !has {
+			out[x] = named[r]
+		}
+	}
+	return out
 }
 
 // What one function does to the storage its caller can name, which is what a
@@ -1736,8 +1868,15 @@ func sortedSlots[V any](m map[slot]V) []slot {
 	for s := range m {
 		out = append(out, s)
 	}
+	id := func(a *allocation) int {
+		if a == nil {
+			return 0
+		}
+		return a.id
+	}
 	slices.SortFunc(out, func(a, b slot) int {
-		return cmp.Or(a.index-b.index, a.part-b.part, a.behind-b.behind, a.depth-b.depth)
+		return cmp.Or(a.index-b.index, a.part-b.part, a.behind-b.behind, a.depth-b.depth,
+			id(a.alloc)-id(b.alloc), a.allocPart-b.allocPart)
 	})
 	return out
 }
@@ -1758,16 +1897,30 @@ func (g *graph) extractEffects() bool {
 		}
 		size += len(slots)
 	}
+	// A link of a chain reaches the next link, and arena memory what it handed
+	// out, without any store.
+	writes := func(r, implied *Region) {
+		for x := range r.reach {
+			in := x.at
+			in.alloc, in.allocPart = nil, 0
+			if x.kind != kindCaller || x == implied || (x.at.alloc != nil && in == r.at) {
+				continue
+			}
+			if eff.Writes[r.at] == nil {
+				eff.Writes[r.at] = map[slot]bool{}
+			}
+			eff.Writes[r.at][x.at] = true
+		}
+	}
 	for _, chain := range g.chains {
 		for _, r := range chain {
-			for x := range r.reach {
-				if x.kind != kindCaller || x == chain[min(r.at.depth+1, maxDepth)] {
-					continue
-				}
-				if eff.Writes[r.at] == nil {
-					eff.Writes[r.at] = map[slot]bool{}
-				}
-				eff.Writes[r.at][x.at] = true
+			writes(r, chain[min(r.at.depth+1, maxDepth)])
+		}
+	}
+	for _, made := range g.allocs {
+		for _, r := range made {
+			if r.kind == kindCaller {
+				writes(r, nil)
 			}
 		}
 	}
