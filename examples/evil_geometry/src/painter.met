@@ -1,4 +1,5 @@
 use local.sdl
+use local.font
 use local.grid
 use local.sim
 use local.math
@@ -22,11 +23,14 @@ let enable_border = true
 let tile_gap F32 = 1.0
 
 -- Border around the grid.
-let border_horiz F32 = 0.04
-let border_vert F32 = 0.06
+let border_horiz F32 = 0.0
+let border_vert F32 = 0.0
 
--- Fixed turret angle until turrets aim at targets. 30 degrees in radians.
-let turret_angle F32 = 0.0
+-- HUD band height above the play area, in tiles.
+let hud_rows F32 = 1.0
+
+--- Menu band at the bottom of the screen, in tiles. ---
+let menu_rows F32 = 3.0
 
 -- Scene background and window-clear colors.
 let scene_bg = sdl.FColor(0.08, 0.01, 0.15, 0.5)
@@ -46,7 +50,7 @@ let sweep_band_height F32 = 0.30
 let sweep_band_brightness U8 = 80
 
 -- Barrel warp: mesh resolution, bulge strength, and band tracking-jitter radius/amount.
-let warp_mesh_n = 5
+let warp_mesh_n = 15
 let warp_factor F32 = 0.02
 let warp_jitter_radius F32 = 0.10
 let warp_jitter_amount F32 = 0.005
@@ -55,7 +59,9 @@ pub struct Painter {
     sim &sim.Sim
     grid_scale F32
     --- The play area on screen: where the grid is drawn and where the CRT
-        effects live. The border around it stays untouched. ---
+        effects live.
+
+        The border around it stays untouched. ---
     viewport sdl.FRect
     renderer sdl.Renderer
     crt sdl.Texture
@@ -85,15 +91,19 @@ pub fun Painter.new(
     let h = grid.hidden_tiles_per_side * 2
     let play_x = (grid_size.x - h).to_f32()
     let play_y = (grid_size.y - h).to_f32()
-    let grid_scale = cmp.min((screen_w - 2.0 * bx) / play_x, (screen_h - 2.0 * by) / play_y)
+    -- Reserve `hud_rows` and `menu_rows` extra tile rows.
+    let grid_scale = cmp.min((screen_w - 2.0 * bx) / play_x, (screen_h - 2.0 * by) / (play_y + hud_rows + menu_rows))
     let vp_w = play_x * grid_scale
     let vp_h = play_y * grid_scale
-    let viewport = sdl.FRect((screen_w - vp_w) * 0.5, (screen_h - vp_h) * 0.5, vp_w, vp_h)
+    let view_h = vp_h + (hud_rows + menu_rows) * grid_scale
+    let viewport = sdl.FRect((screen_w - vp_w) * 0.5, (screen_h - view_h) * 0.5, vp_w, view_h)
 
-    -- The offscreen targets are play-area sized: the hidden ring renders past their
-    -- edges and clips, and the CRT effects never reach the border.
-    let crt = try sdl.Texture.create_target(renderer, vp_w.to_int_clamped().to_i32_clamped(), vp_h.to_int_clamped().to_i32_clamped())
-    let screen = try sdl.Texture.create_target(renderer, vp_w.to_int_clamped().to_i32_clamped(), vp_h.to_int_clamped().to_i32_clamped())
+    -- The offscreen targets span the play area plus the HUD band on top. The hidden
+    -- ring clips at their edges; `draw_hud` paints over what spills into the band.
+    let crt = try sdl.Texture.create_target(
+        renderer, vp_w.to_int_clamped().to_i32_clamped(), view_h.to_int_clamped().to_i32_clamped())
+    let screen = try sdl.Texture.create_target(
+        renderer, vp_w.to_int_clamped().to_i32_clamped(), view_h.to_int_clamped().to_i32_clamped())
 
     @a.new(
         Painter(
@@ -126,18 +136,29 @@ pub fun Painter.paint(p &mut Painter) void {
     -- Draw walls.
     for x in p.sim.towers.iter() {
         if x.get().kind == sim.TowerKind.wall {
-            p.draw_tower(x.get())
+            p.draw_tower_base(x.get())
         }
     }
+    -- Draw towers bases.
+    for x in p.sim.towers.iter() {
+        if x.get().kind != sim.TowerKind.wall {
+            p.draw_tower_base(x.get())
+        }
+    }
+
     for x in p.sim.shots.iter() {
         p.draw_shot(x.get())
     }
-    -- Draw towers.
+    -- Draw towers turrets.
     for x in p.sim.towers.iter() {
         if x.get().kind != sim.TowerKind.wall {
-            p.draw_tower(x.get())
+            p.draw_tower_turret(x.get())
         }
     }
+
+    -- HUD and menu
+    p.draw_hud()
+    -- p.draw_menu()
 
     -- Composite into `screen`, all in a texture so nothing accumulates frame to frame.
     r.set_target(p.screen)
@@ -154,8 +175,12 @@ pub fun Painter.paint(p &mut Painter) void {
     crt.set_color_mod(255, 255, 255)
     r.texture(crt, sdl.FRect(0.0, 0.0, sw, sh))
 
-    if enable_bloom { p.draw_bloom(sw, sh) }
-    if enable_scanlines { p.draw_scanlines(sw, sh) }
+    if enable_bloom {
+        p.draw_bloom(sw, sh)
+    }
+    if enable_scanlines {
+        p.draw_scanlines(sw, sh)
+    }
     let band_v = if enable_sweep { p.draw_sweep(sw, sh) } else { -1.0.to_f32() }
 
     -- Present `screen` into the viewport, leaving a clean black border, optionally warped.
@@ -170,7 +195,7 @@ pub fun Painter.paint(p &mut Painter) void {
     }
     let dt = (now - p.last_ticks).to_f32()
     p.avg_dt = p.avg_dt * 0.9 + dt * 0.1 -- Smooth out average duration.
-    p.draw_debug()
+    -- p.draw_debug()
     p.last_ticks = now
 }
 
@@ -254,7 +279,7 @@ pub fun Painter.draw_enemy(p &Painter, t &sim.Enemy) void {
     mut shape_buf = unsafe [16 uninit Shape]
     if t.health < t.total_health {
         let health_bar = p.sprites.health_bar.scale(
-            t.health.to_f32() / t.total_health.to_f32(), 1.0, shape_buf[..])
+            t.health / t.total_health, 1.0, shape_buf[..])
         p.draw_sprite(t.pos, health_bar)
     }
 }
@@ -273,20 +298,30 @@ pub fun Painter.draw_shot(p &Painter, s &sim.Shot) void {
     }
 }
 
-pub fun Painter.draw_tower(p &Painter, t &sim.Tower) void {
+pub fun Painter.draw_tower_base(p &Painter, t &sim.Tower) void {
     match t.kind {
     case sim.TowerKind.wall: p.draw_sprite(t.pos, p.sprites.wall)
     case sim.TowerKind.cannon:
         p.draw_sprite(t.pos, p.sprites.cannon_base)
-        p.draw_sprite(t.pos, p.sprites.cannon_turret, t.angle)
     case sim.TowerKind.fast_gunner:
         p.draw_sprite(t.pos, p.sprites.fast_gunner_base)
-        p.draw_sprite(t.pos, p.sprites.fast_gunner_turret, t.angle)
     case sim.TowerKind.laser:
         p.draw_sprite(t.pos, p.sprites.laser_base)
-        p.draw_sprite(t.pos, p.sprites.laser_turret, t.angle)
     case sim.TowerKind.missile:
         p.draw_sprite(t.pos, p.sprites.missile_base)
+    }
+}
+
+pub fun Painter.draw_tower_turret(p &Painter, t &sim.Tower) void {
+    match t.kind {
+    case sim.TowerKind.wall: 
+    case sim.TowerKind.cannon:
+        p.draw_sprite(t.pos, p.sprites.cannon_turret, t.angle)
+    case sim.TowerKind.fast_gunner:
+        p.draw_sprite(t.pos, p.sprites.fast_gunner_turret, t.angle)
+    case sim.TowerKind.laser:
+        p.draw_sprite(t.pos, p.sprites.laser_turret, t.angle)
+    case sim.TowerKind.missile:
         p.draw_sprite(t.pos, p.sprites.missile_turret, t.angle)
     }
 }
@@ -297,22 +332,27 @@ fun warp_vertex(gi Int, gj Int, n Int, vp sdl.FRect, band_v F32) sdl.Vertex {
     let cx = u * 2.0 - 1.0
     let cy = v * 2.0 - 1.0
     let f = 1.0 - warp_factor * (cx * cx + cy * cy)
-    let px = vp.x + (cx * f + 1.0) * 0.5 * vp.w
-    let py = vp.y + (cy * f + 1.0) * 0.5 * vp.h
-    -- Near the rolling band, slide the sampled column sideways for a tracking jitter.
+    -- Near the rolling band, slide the row left so its vacated right edge shows the
+    -- black behind the mesh, like a CRT slipping horizontal hold.
     let d = v - band_v
     let ad = if d < 0.0 { 0.0 - d } else { d }
     let bump = if ad < warp_jitter_radius { 1.0 - ad / warp_jitter_radius } else { 0.0.to_f32() }
-    let uu = u + warp_jitter_amount * bump
-    sdl.Vertex(sdl.FPoint(px, py), sdl.FColor(1.0, 1.0, 1.0, 1.0), sdl.FPoint(uu, v))
+    let shift = warp_jitter_amount * bump * vp.w
+    let px = vp.x + (cx * f + 1.0) * 0.5 * vp.w - shift
+    let py = vp.y + (cy * f + 1.0) * 0.5 * vp.h
+    sdl.Vertex(sdl.FPoint(px, py), sdl.FColor(1.0, 1.0, 1.0, 1.0), sdl.FPoint(u, v))
 }
 
-pub fun Painter.draw_sprite(p &Painter, grid_pos math.Point, sprite Sprite, angle F32 = 0.0) void {
+pub fun Painter.draw_sprite(p &Painter, pos math.Point, sprite Sprite, angle F32 = 0.0, grid_coord Bool = true) void {
     let inset = p.grid_scale * 0.06
     let size = p.grid_scale - inset * tile_gap
-    let pos = math.Point(
-        (grid_pos.x - grid.hidden_tiles_per_side.to_f32()) * p.grid_scale + inset,
-        (grid_pos.y - grid.hidden_tiles_per_side.to_f32()) * p.grid_scale + inset)
+    let pos = if grid_coord {
+        math.Point(
+            (pos.x - grid.hidden_tiles_per_side.to_f32()) * p.grid_scale + inset,
+            (pos.y - grid.hidden_tiles_per_side.to_f32() + hud_rows) * p.grid_scale + inset)
+    } else {
+        pos
+    }
     sprite.draw(p.renderer, pos, size, angle)
 }
 
@@ -321,7 +361,7 @@ pub fun Painter.draw_debug(p &Painter) void {
     let r = p.renderer
     let fps = 1000.0 / p.avg_dt
     if fps < 58.0 {
-        io.println(f"FPS dropped to {fps:precision=2}".build(@local))
+        io.println(f"FPS dropped to {fps:precision=2}")
     }
     -- r.set_draw_color_float(sdl.FColor(0.0, 0.0, 0.0, 1.0))
     -- r.fill_rect(sdl.FRect(0.0, 0.0, 300.0, 50.0))
@@ -332,4 +372,50 @@ pub fun Painter.draw_debug(p &Painter) void {
     r.set_draw_color_float(sdl.FColor(0.0, 1.0, 0.0, 1.0))
     r.debug_text(9.0, 1.0, s)
     r.set_scale(1.0, 1.0)
+}
+
+pub fun Painter.draw_menu(p &Painter) void {
+    let r = p.renderer
+    -- Fill the menu band black.
+    let menu_height = menu_rows * p.grid_scale
+    r.set_draw_color_float(black)
+
+    r.clear()
+    r.fill_rect(sdl.FRect(0.0, p.viewport.h - menu_height, p.viewport.w, menu_height))
+    let y = p.viewport.h - (p.grid_scale * (menu_rows + 1.0)) / 2.0
+    p.draw_sprite(math.Point(0.0, y), p.sprites.cannon_base, grid_coord=false)
+    p.draw_sprite(math.Point(0.0, y), p.sprites.cannon_turret, grid_coord=false)
+
+    -- let scale F32 = 2.0
+    -- r.set_scale(scale, scale)
+    r.set_draw_color_float(colors.pink.shade(1.5))
+    let text_below = y + p.grid_scale + sdl.debug_text_char_size * 1.1
+    let text_above = y - sdl.debug_text_char_size
+    font.write(math.Point(100.0, 100.0), "EVIL GEOMETRY", r, scale=40.0, stroke_width=0.3, space=0.5)
+    font.write(math.Point(100.0, 200.0), "ABCDEFGHIJKLMNOPQRSTUVWXYZ", r, scale=40.0, stroke_width=0.3, space=0.5)
+    font.write(math.Point(100.0, 260.0), "0123456789+-*?!.,", r, scale=40.0, stroke_width=0.3, space=0.5)
+    font.write(math.Point(100.0, 340.0), "EVIL GEOMETRY", r, scale=15.0, stroke_width=0.20, space=0.5)
+    font.write(math.Point(100.0, 370.0), "ABCDEFGHIJKLMNOPQRSTUVWXYZ", r, scale=15.0, stroke_width=0.20, space=0.5)
+    font.write(math.Point(100.0, 400.0), "0123456789+-*?!.,", r, scale=15.0, stroke_width=0.20, space=0.5)
+    -- r.debug_text(0.0, text_below, "CANNON")
+    -- r.debug_text(0.0, text_above, "120")
+    -- r.set_scale(1.0, 1.0)
+}
+
+pub fun Painter.draw_hud(p &Painter) void {
+    let @local = Arena()
+    let points_str = f"@ {p.sim.points}".build(@local).lpad(8, @local) 
+    let lives_str = f"~ {p.sim.lives}".build(@local)
+    let s = lives_str.concat(points_str, @local)
+    let r = p.renderer
+    -- Fill the hud band black.
+    let hud_height = hud_rows * p.grid_scale
+    r.set_draw_color_float(black)
+    r.fill_rect(sdl.FRect(0.0, 0.0, p.viewport.w, hud_height))
+
+    let scale = hud_height * 0.4
+    let margin = (hud_height - scale) * 0.5
+    let color = colors.blue.shade(1.5)
+    r.set_draw_color_float(color)
+    font.write(math.Point(p.viewport.w - margin, margin), s, r, scale=scale, stroke_width=0.25, space=0.5, align_right=true)
 }

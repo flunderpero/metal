@@ -5,6 +5,7 @@ use std.cmp
 use std.io
 use local.math
 use local.grid
+use local.types.FixedSized
 
 pub enum SimErr Err = |
     grid_occupied
@@ -15,20 +16,27 @@ pub let max_speed F32 = 0.08
 
 --- How far from the next waypoint, in tiles, an enemy starts turning toward the
     segment after it. ---
-pub let turn_lookahead F32 = 0.8
+pub let enemy_turn_lookahead F32 = 0.8
 
 --- How fast an enemy rotates to face its heading, in radians per tile travelled.
 
     Scaled by the enemy's speed, so faster enemies turn faster. ---
-pub let turn_speed F32 = 1.2
+pub let enemy_turn_speed F32 = 1.2
+
+--- How fast a missile shot turns toward its target, in radians per tile travelled,
+    scaled by the shot's speed like `enemy_turn_speed`.
+
+    The turn radius works out to about `1 / missile_turn_speed` tiles, so smaller 
+    values make it swing wider. ---
+pub let missile_turn_speed F32 = 0.6
 
 pub enum EnemyKind U8 = | triangle | rectangle | star | sun
 
 pub struct Enemy {
     pub kind EnemyKind
     pub speed F32
-    pub health Int
-    pub total_health Int
+    pub health F32
+    pub total_health F32
     pub pos math.Point
     --- Unit direction toward `target_waypoint`. ---
     pub dir math.Vec2
@@ -40,44 +48,72 @@ pub struct Enemy {
     pub angle F32
 }
 
-pub fun Enemy.new(kind EnemyKind, speed F32, health Int, pos math.Point, target_waypoint Int) Enemy {
+pub fun Enemy.new(kind EnemyKind, speed F32, health F32, pos math.Point, target_waypoint Int) Enemy {
     Enemy(kind, speed, health, health, pos, math.Vec2(0.0, 0.0), 0.0, target_waypoint, 0.0)
 }
 
 pub enum TowerKind(
     rotation_speed F32,
     range F32,
-    damage Int,
+    damage F32,
     --- Time in sec between shots. ---
     fire_rate F32,
-    shot_speed F32
+    shot_speed F32,
+    --- Time until the shot dies of old age. ---
+    shot_duration F32,
+    --- The range of affected enemies if one is killed by the shot.
+
+        Can be 0.0 to disable. ---
+    shot_enemy_death_blast_radius F32,
+    shot_enemy_death_damage F32
 ) U8 = 
-    | wall(rotation_speed=0.0, range=0.0, damage=0, fire_rate=0.0, shot_speed=0.0) 
+    | wall(
+        rotation_speed=0.0,
+        range=0.0,
+        damage=0.0,
+        fire_rate=0.0,
+        shot_speed=0.0,
+        shot_duration=0.0,
+        shot_enemy_death_blast_radius=0.0,
+        shot_enemy_death_damage=0.0) 
     -- todo: We cannot use freq_f32 here.
     | cannon(
-        rotation_speed=1.5 / 240.0,
+        rotation_speed=2.0 / 240.0,
         range=5.0,
-        damage=30,
-        fire_rate=1.0, 
-        shot_speed=0.5)
+        damage=25.0,
+        fire_rate=0.6, 
+        shot_speed=0.5,
+        shot_duration=1000000000.0,
+        shot_enemy_death_blast_radius=0.0,
+        shot_enemy_death_damage=0.0)
     | fast_gunner(
-        rotation_speed=4.0 / 240.0,
+        rotation_speed=8.0 / 240.0,
         range=8.0,
-        damage=20,
-        fire_rate=0.2,
-        shot_speed=1.8)
+        damage=5.0,
+        fire_rate=0.15,
+        shot_speed=3.0,
+        shot_duration=1000000000.0,
+        shot_enemy_death_blast_radius=0.0,
+        shot_enemy_death_damage=0.0)
     | laser(
         rotation_speed=5.0 / 240.0,
-        range=4.0,
-        damage=5,
+        range=5.0,
+        -- Laser has real low damage because it hits on every frame.
+        damage=0.4,
         fire_rate=3.0,
-        shot_speed=8.0)
+        shot_speed=0.0,
+        shot_duration=0.8,
+        shot_enemy_death_blast_radius=0.0,
+        shot_enemy_death_damage=0.0)
     | missile(
-        rotation_speed=0.75 / 240.0,
+        rotation_speed=1.0 / 240.0,
         range=12.0,
-        damage=100,
+        damage=50.0,
         fire_rate=5.0,
-        shot_speed=0.2)
+        shot_speed=0.4,
+        shot_duration=10.0,
+        shot_enemy_death_blast_radius=4.0,
+        shot_enemy_death_damage=20.0)
 
 pub struct Tower {
     pub kind TowerKind
@@ -88,37 +124,81 @@ pub struct Tower {
     pub angle F32
     --- Where to rotate to? ---
     pub target_angle F32
+    pub shots_active Int
     --- Countdown to next shot. ---
     pub fire_next_in Int
 }
 
 fun Tower.new(kind TowerKind, pos math.Point) Tower {
-    Tower(kind, pos, None(), 0.0, 0.0, 0)
+    Tower(kind, pos, None(), 0.0, 0.0, 0, 0)
 }
 
 pub struct Shot {
     pub kind TowerKind
+    pub tower mem.PoolHandle<Tower>
+    pub enemy mem.PoolHandle<Enemy>
+    pub fired_at F32
     pub pos math.Point
     pub dir math.Vec2
     pub speed F32
     pub angle F32
 }
 
+pub struct ShotAddedEvent {
+    pub shot Shot
+}
+
+pub struct EnemyDiedEvent {
+    pub enemy Enemy
+}
+
+pub struct TowerAddedEvent {
+    pub tower Tower
+}
+
+pub struct EnemyAddedEvent {
+    pub enemy Enemy
+}
+
+pub struct EnemyEscapedEvent {
+    pub enemy Enemy
+}
+
+pub union SimEvent = 
+    | ShotAddedEvent
+    | EnemyAddedEvent
+    | TowerAddedEvent 
+    | EnemyDiedEvent
+    | EnemyEscapedEvent
+
 pub struct Sim {
     pub enemies &mut mem.Pool<Enemy>
     pub towers &mut mem.Pool<Tower>
     pub shots &mut mem.Pool<Shot>
     pub grid &mut grid.Grid
+    pub timer F32
+    pub lives Int
+    pub points Int
+    events &mut FixedSized<SimEvent>
 }
 
 pub fun Sim.new(grid_ &mut grid.Grid, @a Arena) &mut Sim {
+    let events = @a.new(FixedSized<SimEvent>.new())
     @a.new(Sim(
         enemies=mem.Pool<Enemy>.new(1024, @a),
         towers=mem.Pool<Tower>.new(1024, @a),
         shots=mem.Pool<Shot>.new(1024, @a),
         grid=grid_,
+        timer=0.0,
+        lives=20,
+        points=0,
+        events=events,
     ))
 } 
+
+fun Sim.add_event(s &mut Sim, ev SimEvent) void {
+    s.events.push_ignore(ev)
+}
 
 pub fun Sim.add_tower(s &mut Sim, kind TowerKind, pos math.IPoint) !mem.PoolHandle<Tower> {
     let grid_index = s.grid.index(pos)
@@ -126,6 +206,7 @@ pub fun Sim.add_tower(s &mut Sim, kind TowerKind, pos math.IPoint) !mem.PoolHand
     let tower = Tower.new(kind, pos.to_point())
     let h = try s.towers.alloc(tower) else { panic("Sim.towers is full") }
     s.grid.tiles[grid_index] = grid.TileKind.tower
+    s.add_event(TowerAddedEvent(tower))
     h
 }
 
@@ -138,24 +219,32 @@ pub fun Sim.add_exit(s &mut Sim, pos math.IPoint) !void {
 --- Add an enemy.
 
     `speed` is at a scale from 0 to 1 where 1 is the fastest speed possible. ---
-pub fun Sim.add_enemy(s &mut Sim, kind EnemyKind, speed F32, health Int, pos math.IPoint) mem.PoolHandle<Enemy> {
+pub fun Sim.add_enemy(s &mut Sim, kind EnemyKind, speed F32, health F32, pos math.IPoint) mem.PoolHandle<Enemy> {
     let speed = speed * max_speed
     let spawn = s.grid.index(pos)
     mut enemy = Enemy.new(kind, speed, health, pos.to_point(), spawn)
-    -- mut enemy = Enemy(kind, speed, health, health, pos.to_point(), math.Vec2(0.0, 0.0), 0.0, spawn, 0.0)
     s.target_next_waypoint(&mut enemy)
-    try s.enemies.alloc(enemy) else { panic("Sim.enemies is full") }
+    let h = try s.enemies.alloc(enemy) else { panic("Sim.enemies is full") }
+    s.add_event(EnemyAddedEvent(enemy))
+    h
 }
 
-
---- Add a shot from the given tower targeting the given point. ---
-fun Sim.add_shot(s &mut Sim, t &Tower, target math.Point) mem.PoolHandle<Shot> {
-    let v = math.Vec2(target.x - t.pos.x, target.y - t.pos.y)
-    let len = v.length()
-    let dir = v.scale(1.0 / len)
-    let angle = (target.x - t.pos.x).atan2(-(target.y - t.pos.y))
-    mut shot = Shot(t.kind, t.pos, dir, t.kind.shot_speed * max_speed, angle)
-    try s.shots.alloc(shot) else { panic("Sim.shots is full") }
+fun Sim.add_shot(s &mut Sim, tower mem.PoolHandle<Tower>, enemy mem.PoolHandle<Enemy>) mem.PoolHandle<Shot> {
+    let t = try tower.get() else { panic("`tower` PoolHandle is empty")}
+    t.shots_active += 1
+    let dir = math.Vec2(t.angle.sin(), -t.angle.cos())
+    mut shot = Shot(
+        kind=t.kind,
+        tower=tower,
+        enemy=enemy,
+        fired_at=s.timer,
+        pos=t.pos,
+        dir=dir,
+        speed=t.kind.shot_speed * max_speed,
+        angle=t.angle)
+    let h = try s.shots.alloc(shot) else { panic("Sim.shots is full") }
+    s.add_event(ShotAddedEvent(shot))
+    h
 }
 
 fun Sim.target_next_waypoint(s &Sim, e &mut Enemy) void {
@@ -187,23 +276,45 @@ fun Sim.upcoming_dir(s &Sim, e &Enemy) math.Vec2 {
     v.scale(1.0 / v.length())
 }
 
-pub fun Sim.update(s &mut Sim) void {
+pub fun Sim.update(s &mut Sim) []SimEvent {
+    s.timer += F32(1.0) / freq_f32
+    s.events.reset()
     for handle in s.enemies.iter() {
-        if not handle.get().update(s) {
+        let enemy = handle.get()
+        match enemy.update(s) {
+        case SimEvent ev:
+            -- Enemy died or escaped.
+            match ev {
+            case EnemyEscapedEvent:
+                if s.lives > 0 {
+                    s.lives -= 1
+                }
+            case EnemyDiedEvent:
+                s.points += 20
+            else:
+            }
+            s.add_event(ev)
             handle.to_handle().free()
+        else:
         }
     }
     for handle in s.towers.iter() {
-        handle.get().update(s)
+        Tower.update(handle, s)
     }
     for handle in s.shots.iter() {
-        if not handle.get().update(s) {
+        let shot = handle.get()
+        if not shot.update(s) {
+            -- Shot is done.
+            let tower = try shot.tower.get() else { continue }
+            tower.shots_active -= 1
             handle.to_handle().free()
         }
     }
+    s.events.as_slice()
 }
 
-fun Tower.update(t &mut Tower, s &mut Sim) void {
+fun Tower.update(tower mem.PoolIterHandle<Tower>, s &mut Sim) void {
+    let t = tower.get()
     match t.kind {
     case TowerKind.wall: return void
     else:
@@ -211,6 +322,7 @@ fun Tower.update(t &mut Tower, s &mut Sim) void {
     -- Find an enemy to target.
     mut best_pos = math.Point(-1.0, -1.0)
     mut best_progress = F32(100000000000.0)
+    mut best_enemy = Option<mem.PoolHandle<Enemy>>(None())
     let radius_sq = t.kind.range * t.kind.range
     for handle in s.enemies.iter() {
         let e = handle.get()
@@ -223,24 +335,59 @@ fun Tower.update(t &mut Tower, s &mut Sim) void {
         if p < best_progress {
             best_progress = p
             best_pos = e.pos
+            best_enemy = handle.to_handle()
         }
     }
-    if best_pos.x >= 0.0 {
-        -- Found a target enemy, set rotation target and fire.
-        t.target_angle = (best_pos.x - t.pos.x).atan2(-(best_pos.y - t.pos.y))
-        t.fire_next_in -= 1
+    t.fire_next_in -= 1
+    if best_pos.x < 0.0 {
+        return void
+    }
+    let enemy = try best_enemy else { panic("enemy handle is invalid") }
+    -- Found a target enemy, set rotation target and fire.
+    t.target_angle = (best_pos.x - t.pos.x).atan2(-(best_pos.y - t.pos.y))
+    match t.kind {
+    case TowerKind.laser:
+        if t.shots_active > 0 {
+            let d = math.Vec2(t.angle.sin(), -t.angle.cos())
+            -- This is slightly larger than `enemy-radius + beam-width / 2` to account
+            -- for rotated enemies.
+            let beam_half_width = F32(0.7)
+            for handle in s.enemies.iter() {
+                let e = handle.get()
+                let w = math.Vec2(e.pos.x - t.pos.x, e.pos.y - t.pos.y)
+                if w.dot(d) < 0.0 {
+                    -- Enemy is behind the tower.
+                    continue
+                }
+                if w.cross(d).abs() > beam_half_width {
+                    -- Not touched by the beam.
+                    continue
+                }
+                e.health -= t.kind.damage
+            }
+
+            -- Don't rotate laser towers while it shoots.
+            return void
+        }
         if t.fire_next_in <= 0 {
             t.fire_next_in = (freq_f32 * t.kind.fire_rate).to_int_clamped()
-            _ = s.add_shot(t, best_pos)
+            -- Just fire in the direction we are pointing at.
+            _ = s.add_shot(tower.to_handle(), enemy)
+        }
+    else:
+        -- Found a target enemy, set rotation target and fire.
+        t.target_angle = (best_pos.x - t.pos.x).atan2(-(best_pos.y - t.pos.y))
+        if t.fire_next_in <= 0 {
+            t.fire_next_in = (freq_f32 * t.kind.fire_rate).to_int_clamped()
+            _ = s.add_shot(tower.to_handle(), enemy)
         }
     }
     math.move_toward(&mut t.angle, t.target_angle, t.kind.rotation_speed)
 }
 
---- Returning false should remove the enemy. ---
-fun Enemy.update(e &mut Enemy, s &Sim) Bool {
-    if e.health <= 0 {
-        return false
+fun Enemy.update(e &mut Enemy, s &Sim) ?SimEvent {
+    if e.health <= 0.0 {
+        return SimEvent(EnemyDiedEvent(e.*))
     }
     -- Advance the enemy and upon crossing a waypoint use the remaining
     -- budget to move into the new direction.
@@ -257,58 +404,119 @@ fun Enemy.update(e &mut Enemy, s &Sim) Bool {
         budget -= e.remaining
         s.target_next_waypoint(e)
     }
-    if s.grid.is_outside(e.pos.round()) {
-        return false
+    let grid_pos = e.pos.round()
+    if s.grid.is_outside(grid_pos) or s.grid.tiles[s.grid.index(grid_pos)] == grid.TileKind.exit {
+        return SimEvent(EnemyEscapedEvent(e.*))
     }
     -- Rotate the sprite toward its heading.
     if e.dir.x != 0.0 or e.dir.y != 0.0 {
         -- Where to ultimately rotate to? The current or the next waypoint.
-        let target_direction = if e.remaining < turn_lookahead { s.upcoming_dir(e) } else { e.dir }
+        let target_direction = if e.remaining < enemy_turn_lookahead { s.upcoming_dir(e) } else { e.dir }
         let raw_target_angle = target_direction.x.atan2(-target_direction.y)
         -- Make sure the angle we are pointing it at is at most half a circle.
         let angle = math.normalize_angle(raw_target_angle - e.angle)
         let target_angle = e.angle + angle
         -- Update e.angle snapping it to target_angle if near it.
-        math.move_toward(&mut e.angle, target_angle, turn_speed * e.speed)
+        math.move_toward(&mut e.angle, target_angle, enemy_turn_speed * e.speed)
     }
-    true
+    None()
+}
+
+--- The live enemy nearest to `from` within `radius`, or None when none qualify. ---
+fun Sim.find_closest_enemy(s &Sim, from math.Point, radius F32) ?mem.PoolHandle<Enemy> {
+    let radius_sq = radius * radius
+    mut best ?mem.PoolHandle<Enemy> = None()
+    mut best_dist = F32(100000000000.0)
+    for handle in s.enemies.iter() {
+        let e = handle.get()
+        let dx = e.pos.x - from.x
+        let dy = e.pos.y - from.y
+        let dist = dx * dx + dy * dy
+        if dist > radius_sq {
+            continue
+        }
+        if best.is_none() or dist < best_dist {
+            best_dist = dist
+            best = handle.to_handle()
+        }
+    }
+    best
+}
+
+--- Fill `out` with every live enemy within `radius` of `from`, returned as a slice
+    backed by `out`. ---
+fun Sim.find_enemies(s &Sim, from math.Point, radius F32, out &mut FixedSized<mem.PoolHandle<Enemy>>) []mem.PoolHandle<Enemy> {
+    out.reset()
+    let radius_sq = radius * radius
+    for handle in s.enemies.iter() {
+        let e = handle.get()
+        let dx = e.pos.x - from.x
+        let dy = e.pos.y - from.y
+        if dx * dx + dy * dy <= radius_sq {
+            out.push(handle.to_handle())
+        }
+    }
+    out.as_slice()
 }
 
 --- Return false should remove the shot. ---
 fun Shot.update(shot &mut Shot, s &Sim) Bool {
-    -- Find nearest enemie.
-    let radius_sq = F32(0.75).pow(2.0)
-    mut best_dist = F32(100000000000.0)
-    mut target ?mem.PoolHandle<Enemy> = None()
-    for handle in s.enemies.iter() {
-        let e = handle.get()
-        let dx = e.pos.x - shot.pos.x
-        let dy = e.pos.y - shot.pos.y
-        let dist = dx * dx + dy * dy  
-        if dist > radius_sq {
-            continue
-        } 
-        if target.is_none() or best_dist > dist {
-            best_dist = dist
-            target = handle.to_handle()
-        }
-    }
-    -- todo: Make sure we don't skip over enemies.
-    shot.pos.x += shot.dir.x * shot.speed
-    shot.pos.y += shot.dir.y * shot.speed
-    if s.grid.is_outside(shot.pos.round()) {
+    -- Is shot dead?
+    if s.timer - shot.fired_at > shot.kind.shot_duration {
         return false
+    }
+    -- The enemy this shot has reached, if any: the closest within its hit radius.
+    let target = s.find_closest_enemy(shot.pos, 0.75)
+    -- todo: Make sure we don't skip over enemies.
+    match shot.kind {
+    case TowerKind.missile:
+        -- Re-lock onto the closest enemy when the missile's locked target has died.
+        if shot.enemy.get().is_none() {
+            match s.find_closest_enemy(shot.pos, shot.kind.range) {
+            case mem.PoolHandle<Enemy> h: shot.enemy = h
+            else:
+            }
+        }
+        let goal = try shot.enemy.get() else {
+            -- No enemies left: coast on the current heading until off the grid.
+            shot.pos.x += shot.dir.x * shot.speed
+            shot.pos.y += shot.dir.y * shot.speed
+            return not s.grid.is_outside(shot.pos.round())
+        }
+        -- Ease the heading toward the target so the missile arcs and swings in rather
+        -- than snapping. It may swing out through the hidden border and curve back, so
+        -- it is culled only once past the whole grid, not at the viewport edge.
+        let delta = math.normalize_angle(
+            (goal.pos.x - shot.pos.x).atan2(-(goal.pos.y - shot.pos.y)) - shot.angle)
+        math.move_toward(&mut shot.angle, shot.angle + delta, missile_turn_speed * shot.speed)
+        shot.dir = math.Vec2(shot.angle.sin(), -shot.angle.cos())
+        shot.pos.x += shot.dir.x * shot.speed
+        shot.pos.y += shot.dir.y * shot.speed
+        if s.grid.is_outside(shot.pos.round()) {
+            return false
+        }
+    else:
+        shot.pos.x += shot.dir.x * shot.speed
+        shot.pos.y += shot.dir.y * shot.speed
+        if s.grid.is_outside(shot.pos.round()) {
+            return false
+        }
     }
     let handle = match target {
     case mem.PoolHandle<Enemy> h: h
     else:
         return true
     }
-    -- handle.free()
     let e = try handle.get() else { return true }
     e.health -= shot.kind.damage
-    -- let @local = Arena()
-    -- io.print(f"hit: {e}".build(@local))
+    if e.health < 0.0 and shot.kind.shot_enemy_death_blast_radius > 0.0 {
+        -- The enemy dying triggers blast damage.
+        mut hits = FixedSized<mem.PoolHandle<Enemy>>.new()
+        for h in s.find_enemies(shot.pos, shot.kind.shot_enemy_death_blast_radius, &mut hits) {
+            let e = try h.get() else { continue }
+            e.health -= shot.kind.shot_enemy_death_damage
+        }
+    }
     false
 }
 

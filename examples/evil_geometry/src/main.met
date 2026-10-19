@@ -1,5 +1,6 @@
 use local.sdl
 use local.assets
+use local.assets_demo
 use local.audio
 use local.level
 use local.game
@@ -14,13 +15,20 @@ fun main() !void {
     -- can exercise it. 
     -- todo: Duration has no parser yet, so we take plain seconds.
     mut demo ?time.Duration = None()
+    mut show_assets = false
     let args = os.args()
     for arg, i in args {
-        if arg.eq("--demo") and i + 1 < args.len {
+        if arg == "--assets-demo" {
+            show_assets = true
+        }
+        if arg == "--demo" and i + 1 < args.len {
             demo = time.second.times(try Int.from_ascii_str(args[i + 1].as_bytes()))
         }
     }
 
+    -- Launched from a terminal, macOS can take seconds to activate the app, and
+    -- until then SDL drops every click on the inactive window.
+    sdl.set_hint("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1")
     try sdl.init(sdl.InitFlags.video.tag | sdl.InitFlags.audio.tag)
     defer { sdl.quit() }
 
@@ -40,13 +48,15 @@ fun main() !void {
         sdl.LogicalPresentation.letterbox)
 
     let audio_spec = sdl.AudioSpec(sdl.AudioFormat.f32le, 2, 48000)
-    let audio_ = try audio.Audio.new(audio_spec, 8, @static)
+    let audio_ = try audio.Audio.new(audio_spec, 128, @static)
     defer { audio_.destroy() }
 
-    let assets_ = try assets.Assets.load_all(renderer, audio_spec, @static)
+    let assets_ = try assets.Assets.load_all(renderer, screen_size, audio_spec, @static)
     defer { assets_.destroy() }
 
-    {
+    if show_assets {
+        try assets_demo.run(screen_size, audio_, assets_, renderer)
+    } else {
         let @level = Arena()
         let level_ = level.Level1.new(@level)
 

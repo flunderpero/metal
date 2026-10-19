@@ -1,0 +1,35 @@
+pub nocopy struct FixedSized<T> {
+    data [1024]T
+    pub len Int
+}
+
+pub fun FixedSized.new() FixedSized {
+    FixedSized(unsafe [1024 uninit T], 0)
+}
+
+--- Add an element.
+
+    Panic if `f` is full. ---
+pub fun FixedSized.push(f &mut FixedSized, v T) void {
+    if f.len == 1024 {
+        panic("out of capacity")
+    }
+    f.data[f.len] = v
+    f.len += 1
+}
+
+pub fun FixedSized.push_ignore(f &mut FixedSized, v T) void {
+    if f.len == 1024 {
+        return void
+    }
+    f.data[f.len] = v
+    f.len += 1
+}
+
+pub fun FixedSized.as_slice(f &FixedSized) []T {
+    f.data[0..f.len]
+}
+
+pub fun FixedSized.reset(f &mut FixedSized) void {
+    f.len = 0
+}

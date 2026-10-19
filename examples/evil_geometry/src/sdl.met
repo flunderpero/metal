@@ -32,6 +32,17 @@ pub fun init(flags U32) !void {
     }
 }
 
+--- Set an SDL configuration hint by name, like `"SDL_MOUSE_FOCUS_CLICKTHROUGH"`.
+
+    Call it before the subsystem that reads the hint starts. An environment variable
+    of the same name takes precedence and leaves the hint unchanged. ---
+pub fun set_hint(name Str, value Str) void {
+    let @local = Arena()
+    let name_ = ffi.cstr(name.as_bytes(), @local)
+    let value_ = ffi.cstr(value.as_bytes(), @local)
+    _ = unsafe set_hint_(name_, value_)
+}
+
 --- Shut SDL down, releasing everything `init` brought up. ---
 pub fun quit() void {
     unsafe quit_()
@@ -104,6 +115,7 @@ pub struct SDLEvent {
 }
 
 enum EventType U32 = 
+    | quit = 0x100 
     | key_down = 0x300 
     | key_up = 0x301 
     | mouse_motion = 0x400
@@ -147,16 +159,30 @@ pub struct MouseButtonEvent {
 }
 
 pub fun MouseButtonEvent.fmt(e MouseButtonEvent, sw &mut StrWriter) void {
-    sw.write(f"SDLMouseButtonEvent(button={e.button.debug_name}, down={e.down}, clicks={e.clicks}, x={e.x}, y={e.y})")
+    sw.write(f"MouseButtonEvent(button={e.button.debug_name}, down={e.down}, clicks={e.clicks}, x={e.x}, y={e.y})")
 }
 
-pub union Event = KeyEvent | MouseMotionEvent | MouseButtonEvent
+pub struct QuitEvent {}
+
+pub fun QuitEvent.fmt(e QuitEvent, sw &mut StrWriter) void {
+    sw.write("QuitEvent()")
+}
+
+pub struct IgnoredEvent {}
+
+pub fun IgnoredEvent.fmt(e IgnoredEvent, sw &mut StrWriter) void {
+    sw.write("IgnoredEvent()")
+}
+
+pub union Event = KeyEvent | MouseMotionEvent | MouseButtonEvent | QuitEvent | IgnoredEvent
 
 pub fun Event.fmt(e Event, sw &mut StrWriter) void {
     match e {
     case KeyEvent e: e.fmt(sw)
     case MouseMotionEvent e: e.fmt(sw)
     case MouseButtonEvent e: e.fmt(sw)
+    case QuitEvent e: e.fmt(sw)
+    case IgnoredEvent e: e.fmt(sw)
     }
 }
 
@@ -223,9 +249,12 @@ pub fun poll_event(renderer ?Renderer, @a Arena) ?Event {
         case None:
         else r: r.convert_event_coords(SDLEvent(ptr))
     }
-    let type = unsafe (unsafe ptr.cast_ptr.<U32>()).read()
-    when {
-    case type == EventType.key_up.tag or type == EventType.key_down.tag:
+    let tag = unsafe (unsafe ptr.cast_ptr.<U32>()).read()
+    let type = try enums.from_tag.<EventType>(tag) else { return Event(IgnoredEvent()) }
+    match type {
+    case EventType.quit:
+        return Event(QuitEvent())
+    case EventType.key_up or EventType.key_down:
         let e = unsafe (unsafe ptr.cast_ptr.<SDLKeyboardEvent>()).read()
         return Event(KeyEvent(
             scancode=e.scancode,
@@ -234,7 +263,7 @@ pub fun poll_event(renderer ?Renderer, @a Arena) ?Event {
             down=e.down,
             repeat=e.repeat
         ))
-    case type == EventType.mouse_motion.tag:
+    case EventType.mouse_motion:
         let e = unsafe (unsafe ptr.cast_ptr.<SDLMouseMotionEvent>()).read()
         return Event(MouseMotionEvent(
             state=e.state,
@@ -243,7 +272,7 @@ pub fun poll_event(renderer ?Renderer, @a Arena) ?Event {
             xrel=e.xrel,
             yrel=e.yrel
         ))
-    case type == EventType.mouse_button_down.tag or type == EventType.mouse_button_up.tag:
+    case EventType.mouse_button_down or EventType.mouse_button_up:
         let e = unsafe (unsafe ptr.cast_ptr.<SDLMouseButtonEvent>()).read()
         match enums.from_tag.<MouseButton>(e.button) {
         case None:
@@ -256,7 +285,6 @@ pub fun poll_event(renderer ?Renderer, @a Arena) ?Event {
                 y=e.y
             ))
         }
-    else:
     }
     None()
 }
@@ -290,6 +318,10 @@ pub fun FColor.shade(c FColor, brightness F32) FColor {
     }
     fun dim(x F32, b F32) F32 { to_srgb(to_linear(x) * b) }
     FColor(dim(c.r, brightness), dim(c.g, brightness), dim(c.b, brightness), c.a)
+}
+
+pub fun FColor.opacity(c FColor, opacity F32) FColor {
+    FColor(c.r, c.g, c.b, opacity) 
 }
 
 pub struct FPoint {
@@ -358,6 +390,17 @@ pub fun Renderer.set_draw_color(r Renderer, c Color) void {
         let @local = Arena()
         panic(sdl_panic_message(@local))
     }
+}
+
+pub fun Renderer.get_draw_color(r Renderer) Color {
+    mut c = Color(0, 0, 0, 0)
+    if not unsafe get_render_draw_color_(
+        r.handle, ffi.ref_ptr_mut(&mut c.r), ffi.ref_ptr_mut(&mut c.g), ffi.ref_ptr_mut(&mut c.b), ffi.ref_ptr_mut(&mut c.a)) {
+        -- Can only fail on an invalid renderer, ruled out by our typed Renderer.
+        let @local = Arena()
+        panic(sdl_panic_message(@local))
+    }
+    c
 }
 
 pub fun Renderer.clear(r Renderer) void {
@@ -485,6 +528,17 @@ pub fun Renderer.set_draw_color_float(r Renderer, c FColor) void {
     }
 }
 
+pub fun Renderer.get_draw_color_float(r Renderer) FColor {
+    mut c = FColor(0.0, 0.0, 0.0, 0.0)
+    if not unsafe get_render_draw_color_float_(
+        r.handle, ffi.ref_ptr_mut(&mut c.r), ffi.ref_ptr_mut(&mut c.g), ffi.ref_ptr_mut(&mut c.b), ffi.ref_ptr_mut(&mut c.a)) {
+        -- Can only fail on an invalid renderer, ruled out by our typed Renderer.
+        let @local = Arena()
+        panic(sdl_panic_message(@local))
+    }
+    c
+}
+
 pub enum LogicalPresentation I32 =
     | disabled = 0
     | stretch = 1
@@ -547,6 +601,27 @@ pub fun Texture.create_target(r Renderer, w I32, h I32) !Texture {
     -- SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_TARGET
     let handle = unsafe create_texture_(r.handle, 0x16462004, 2, w, h)
     if handle.is_null() {
+        return SDLErr.create_texture_failed
+    }
+    Texture(handle)
+}
+
+--- Create a static texture from `w`*`h` RGBA pixels (4 bytes each, R,G,B,A).
+    `pixels` is copied, and must hold at least `w`*`h`*4 bytes or this panics. ---
+pub fun Texture.from_pixels(r Renderer, w I32, h I32, pixels []U8) !Texture {
+    let need = w.to_int() * h.to_int() * 4
+    if pixels.len < need {
+        let @local = Arena()
+        panic(f"Texture.from_pixels: pixels has {pixels.len} bytes, need {need}".build(@local))
+    }
+    -- ABGR8888 is the byte order R,G,B,A on little-endian; STATIC access = 0.
+    let handle = unsafe create_texture_(r.handle, 0x16762004, 0, w, h)
+    if handle.is_null() {
+        return SDLErr.create_texture_failed
+    }
+    let ptr = unsafe ffi.slice_ptr(pixels).cast_ptr.<void>()
+    if not unsafe update_texture_(handle, Ptr<void>.null(), ptr, w * 4) {
+        unsafe destroy_texture_(handle)
         return SDLErr.create_texture_failed
     }
     Texture(handle)
@@ -700,6 +775,19 @@ pub fun AudioBuf.convert(a &AudioBuf, spec AudioSpec, @a Arena) !&AudioBuf {
     new
 }
 
+--- Wrap caller-provided F32 samples as a playable audio buffer.
+
+    The samples are borrowed, not copied, so they must outlive the buffer
+    (allocate them in the same arena). Unlike `load_wav` the memory is
+    arena-owned, so do not call `destroy` on the result. ---
+pub fun AudioBuf.from_samples(spec AudioSpec, samples []F32, @a Arena) &AudioBuf {
+    @a.new(AudioBuf(
+        spec=spec,
+        audio_buf=unsafe ffi.slice_ptr(samples).cast_ptr.<void>(),
+        audio_len=(samples.len * ffi.sizeof.<F32>()).to_i32_clamped()
+    ))
+}
+
 pub fun AudioBuf.destroy(a &AudioBuf) void {
     unsafe free_(unsafe a.audio_buf.cast_ptr.<void>())
 }
@@ -734,6 +822,15 @@ pub fun AudioDeviceStream.play(s AudioDeviceStream, buf &AudioBuf) void {
     }
 }
 
+--- Set the stream's playback gain, where 1.0 leaves the volume unchanged. ---
+pub fun AudioDeviceStream.set_gain(s AudioDeviceStream, gain F32) void {
+    if not unsafe set_audio_stream_gain_(s.handle, gain) {
+        -- Can only fail on an invalid stream (ruled out by our type) or a negative gain.
+        let @local = Arena()
+        panic(sdl_panic_message(@local))
+    }
+}
+
 pub fun AudioDeviceStream.get_queued(s AudioDeviceStream) I32 {
     let res = unsafe get_audio_stream_queued_(s.handle)
     if res == -1 {
@@ -749,6 +846,7 @@ pub fun AudioDeviceStream.destroy(s AudioDeviceStream) void {
 -- SDL3/SDL_init.h
 extern("SDL_Init") fun init_(flags U32) Bool
 extern("SDL_Quit") fun quit_() void
+extern("SDL_SetHint") fun set_hint_(name Ptr<U8>, value Ptr<U8>) Bool
 
 -- SDL3/SDL_timer.h
 extern("SDL_GetTicks") fun get_ticks_() Int
@@ -772,6 +870,7 @@ extern("SDL_PumpEvents") fun pump_events_() void
 extern("SDL_CreateRenderer") fun create_renderer_(window Ptr<void>, name Ptr<U8>) Ptr<void>
 extern("SDL_DestroyRenderer") fun destroy_renderer_(renderer Ptr<void>) void
 extern("SDL_SetRenderDrawColor") fun set_render_draw_color_(renderer Ptr<void>, r U8, g U8, b U8, a U8) Bool
+extern("SDL_GetRenderDrawColor") fun get_render_draw_color_(renderer Ptr<void>, r PtrMut<U8>, g PtrMut<U8>, b PtrMut<U8>, a PtrMut<U8>) Bool
 extern("SDL_RenderClear") fun render_clear_(renderer Ptr<void>) Bool
 extern("SDL_RenderPresent") fun render_present_(renderer Ptr<void>) Bool
 extern("SDL_SetRenderVSync") fun set_render_vsync_(renderer Ptr<void>, vsync I32) Bool
@@ -786,12 +885,14 @@ extern("SDL_RenderFillRects") fun render_fill_rects_(renderer Ptr<void>, rects P
 extern("SDL_RenderGeometry") fun render_geometry_(renderer Ptr<void>, texture Ptr<void>, vertices Ptr<Vertex>, num_vertices I32, indices Ptr<I32>, num_indices I32) Bool
 extern("SDL_SetRenderDrawBlendMode") fun set_render_draw_blend_mode_(renderer Ptr<void>, blend_mode U32) Bool
 extern("SDL_SetRenderDrawColorFloat") fun set_render_draw_color_float_(renderer Ptr<void>, r F32, g F32, b F32, a F32) Bool
+extern("SDL_GetRenderDrawColorFloat") fun get_render_draw_color_float_(renderer Ptr<void>, r PtrMut<F32>, g PtrMut<F32>, b PtrMut<F32>, a PtrMut<F32>) Bool
 extern("SDL_SetRenderLogicalPresentation") fun set_render_logical_presentation_(renderer Ptr<void>, w I32, h I32, mode I32) Bool
 extern("SDL_ConvertEventToRenderCoordinates") fun convert_event_to_render_coordinates_(renderer Ptr<void>, event PtrMut<void>) Bool
 extern("SDL_CreateTextureFromSurface") fun create_texture_from_surface_(renderer Ptr<void>, surface Ptr<void>) Ptr<void>
 extern("SDL_RenderTexture") fun render_texture_(renderer Ptr<void>, texture Ptr<void>, srcrect Ptr<FRect>, dstrect Ptr<FRect>) Bool
 extern("SDL_DestroyTexture") fun destroy_texture_(texture Ptr<void>) void
 extern("SDL_CreateTexture") fun create_texture_(renderer Ptr<void>, format I32, access I32, w I32, h I32) Ptr<void>
+extern("SDL_UpdateTexture") fun update_texture_(texture Ptr<void>, rect Ptr<void>, pixels Ptr<void>, pitch I32) Bool
 extern("SDL_SetRenderTarget") fun set_render_target_(renderer Ptr<void>, texture Ptr<void>) Bool
 extern("SDL_SetTextureBlendMode") fun set_texture_blend_mode_(texture Ptr<void>, blend_mode U32) Bool
 extern("SDL_SetTextureScaleMode") fun set_texture_scale_mode_(texture Ptr<void>, scale_mode I32) Bool
@@ -814,6 +915,7 @@ extern("SDL_ResumeAudioStreamDevice") fun resume_audio_stream_device_(stream Ptr
 extern("SDL_PutAudioStreamData") fun put_audio_stream_data_(stream Ptr<void>, buf Ptr<void>, len I32) Bool
 extern("SDL_DestroyAudioStream") fun destroy_audio_stream_(stream Ptr<void>) void
 extern("SDL_GetAudioStreamQueued") fun get_audio_stream_queued_(stream Ptr<void>) I32
+extern("SDL_SetAudioStreamGain") fun set_audio_stream_gain_(stream Ptr<void>, gain F32) Bool
 
 -- SDL3/SDL_stdinc.h
 extern("SDL_free") fun free_(mem Ptr<void>) void

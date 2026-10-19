@@ -1,0 +1,1673 @@
+--- A music tracker that works on Markdown files.
+
+    Run this file on its own with `--song src/music_slow.md` to hear a song, and add
+    `--wav out.wav` to write it to a file instead. `--loops 3` makes that file play
+    the song's loop three times.
+
+    # File Format
+
+    See `music_slow.md`
+---
+
+use local.sdl
+use local.math.pi
+use local.math.two_pi
+use std.iter
+use std.cmp
+use std.math
+use std.fs
+use std.io
+use std.list.List
+use std.os
+use std.time
+
+-- A tick is the tracker's clock. Arpeggios step once per tick.
+let ticks_per_row = 6
+-- How much the top end above 6 kHz is lifted. 0.5 is half as loud again.
+let air_lift F32 = 0.5
+-- How hard the mix is pushed into the final soft clip.
+let master_drive F32 = 0.6
+
+--- The sound a voice makes, one per instrument. ---
+enum Kind U8 =
+    | kick
+    | snare
+    | clap
+    | hat_closed
+    | hat_open
+    | crash
+    | cowbell
+    | tom
+    | impact
+    | bass
+    | pad
+    | strings
+    | pluck
+    | lead_pulse
+    | lead_fm
+    | lead_sync
+    | riser
+    | lead_soft
+    | lead_guitar
+
+--- An instrument as the mixer sees it.
+
+    `pan` runs from -1.0 (left) to 1.0 (right). `delay` and `reverb` are how much
+    of it feeds the echo and the room. `duck` is how far the kick pushes it down,
+    which gives the pumping of dance music. `attack`, `decay` and `release` are in
+    seconds and `sustain` is a level. `glide` is the seconds a new note takes to
+    slide in from the old one. With `chord` the arpeggio digits sound together.
+    A `drum` restarts from silence on every note and ignores the envelope and
+    `===`. Everything else keeps sounding from one note into the next. ---
+struct Instrument {
+    kind Kind
+    drum Bool
+    gain F32
+    pan F32
+    delay F32
+    reverb F32
+    duck F32
+    attack F32
+    decay F32
+    sustain F32
+    release F32
+    glide F32
+    chord Bool
+}
+
+--- Every instrument, in the order the patterns number them, starting at 01. ---
+let instruments = [
+    --         kind              drum   gain   pan   delay  reverb  duck  attack  decay  sustain  release  glide  chord
+    Instrument(Kind.kick,        true,  0.58,  0.0,  0.00,  0.08,   0.0,  0.0,    0.0,   0.0,     0.0,     0.0,   false),  -- 01
+    Instrument(Kind.snare,       true,  0.49,  0.0,  0.00,  0.10,   0.0,  0.0,    0.0,   0.0,     0.0,     0.0,   false),  -- 02
+    Instrument(Kind.clap,        true,  1.10,  0.1,  0.00,  0.20,   0.0,  0.0,    0.0,   0.0,     0.0,     0.0,   false),  -- 03
+    Instrument(Kind.hat_closed,  true,  0.44,  0.45, 0.00,  0.05,   0.0,  0.0,    0.0,   0.0,     0.0,     0.0,   false),  -- 04
+    Instrument(Kind.hat_open,    true,  0.36,  0.45, 0.00,  0.10,   0.0,  0.0,    0.0,   0.0,     0.0,     0.0,   false),  -- 05
+    Instrument(Kind.crash,       true,  0.30,  -0.2, 0.10,  0.40,   0.0,  0.0,    0.0,   0.0,     0.0,     0.0,   false),  -- 06
+    Instrument(Kind.cowbell,     true,  0.26,  -0.5, 0.25,  0.20,   0.0,  0.0,    0.0,   0.0,     0.0,     0.0,   false),  -- 07
+    Instrument(Kind.tom,         true,  0.60,  0.0,  0.00,  0.20,   0.0,  0.0,    0.0,   0.0,     0.0,     0.0,   false),  -- 08
+    Instrument(Kind.impact,      true,  0.22,  0.0,  0.25,  0.50,   0.0,  0.0,    0.0,   0.0,     0.0,     0.0,   false),  -- 09
+    Instrument(Kind.bass,        false, 0.52,  0.0,  0.00,  0.00,   0.85, 0.002,  0.15,  0.70,    0.04,    0.0,   false),  -- 10
+    Instrument(Kind.pad,         false, 0.16,  0.0,  0.00,  0.40,   0.7,  0.30,   0.50,  0.80,    0.60,    0.0,   true),   -- 11
+    Instrument(Kind.strings,     false, 0.17,  0.0,  0.10,  0.45,   0.4,  0.06,   0.30,  0.85,    0.30,    0.0,   true),   -- 12
+    Instrument(Kind.pluck,       false, 0.20,  0.35, 0.45,  0.20,   0.3,  0.001,  0.14,  0.00,    0.10,    0.0,   false),  -- 13
+    Instrument(Kind.lead_pulse,  false, 0.20,  0.0,  0.35,  0.25,   0.0,  0.004,  0.12,  0.75,    0.12,    0.025, false),  -- 14
+    Instrument(Kind.lead_fm,     false, 0.20,  0.0,  0.30,  0.20,   0.0,  0.003,  0.20,  0.70,    0.15,    0.04,  false),  -- 15
+    Instrument(Kind.lead_sync,   false, 0.24,  0.0,  0.35,  0.25,   0.0,  0.003,  0.15,  0.80,    0.15,    0.03,  false),  -- 16
+    Instrument(Kind.riser,       false, 0.40,  0.0,  0.20,  0.40,   0.0,  0.01,   0.10,  1.00,    0.05,    0.0,   false),  -- 17
+    Instrument(Kind.lead_soft,   false, 0.17,  0.0,  0.35,  0.30,   0.0,  0.02,   0.20,  0.80,    0.18,    0.015, false),  -- 18
+    Instrument(Kind.lead_guitar, false, 0.24,  0.0,  0.20,  0.15,   0.0,  0.004,  0.30,  0.90,    0.10,    0.02,  false),  -- 19
+    Instrument(Kind.lead_pulse,  false, 0.20,  0.0,  0.00,  0.04,   0.0,  0.002,  0.12,  0.75,    0.02,    0.0,   false),  -- 20
+]
+
+-- The pitch at which the untuned drums (clap, hats, crash, cowbell) sound as designed.
+let middle_c F32 = 261.63
+
+-- The six square waves of the 808's cymbal circuit, in Hz. They share no
+-- harmonics, which is what makes them ring like metal.
+let metal_partials = [F32(205.3), 304.4, 369.6, 522.7, 540.0, 800.0]
+
+--- A piece of music, laid out the way it is played: row after row, one cell per track. ---
+pub struct Song {
+    pub name Str
+    pub bpm F32
+    tracks Int
+    -- Row after row, `tracks` cells each.
+    cells []Cell
+    -- The row the song goes on from after its last one.
+    loop_row Int
+}
+
+--- Read the song file at `path`. ---
+pub fun Song.load(path fs.Path, @a Arena) !Song {
+    let data = try fs.read_file(path, @a)
+    let text = try Str.from_utf8_checked(data, @a)
+    Song.parse(text, @a)
+}
+
+--- Read a song from the text of a song file.
+
+    Panics on anything it cannot read. ---
+pub fun Song.parse(text Str, @a Arena) Song {
+    --- One block of rows from a song file, before the stacks table gives it its place. ---
+    struct Pattern {
+        rows Int
+        tracks Int
+        -- Where its cells start among the cells of all patterns. They go row after row, `tracks` cells each.
+        first Int
+    }
+
+    --- Report whether a field is all dashes, which means it says nothing. ---
+    fun is_blank(token []U8) Bool {
+        for b in token {
+            if b != '-' {
+                return false
+            }
+        }
+        true
+    }
+
+    --- Parse one row of a pattern, add its cells to `cells` and return how many there were.
+
+        Panics, naming the row by `label`, on anything it cannot read. ---
+    fun parse_row(line Str, label FStr, cells &mut List<Cell>) Int {
+        --- Parse a note like `c-4` or `d#5` into its MIDI number, or nothing if it is malformed. ---
+        fun parse_note(token []U8) ?Int {
+            if token.len != 3 {
+                return None()
+            }
+            let semitone = when token[0] {
+                case 'c': 0
+                case 'd': 2
+                case 'e': 4
+                case 'f': 5
+                case 'g': 7
+                case 'a': 9
+                case 'b': 11
+                else: return None()
+            }
+            let sharp = when token[1] {
+                case '#': 1
+                case '-': 0
+                else: return None()
+            }
+            if token[2] < '0' or token[2] > '9' {
+                return None()
+            }
+            let octave = (token[2] - '0').to_int()
+            (octave + 1) * 12 + semitone + sharp
+        }
+
+        let @local = Arena()
+        let empty = Cell(None(), false, None(), None(), None(), None(), None())
+        mut cell = empty
+        mut field = 0
+        for word in line.lsplit(" ") {
+            if word.is_empty() {
+                continue
+            }
+            let token = word.as_bytes()
+            let blank = is_blank(token)
+            when field % 6 {
+            case 0:
+                cell = empty
+                when {
+                case blank:
+                case token == b"===":
+                    cell.off = true
+                else:
+                    cell.note = try parse_note(token) else {
+                        panic(f"{label}: bad note".build(@local))
+                    }
+                }
+            case 1:
+                if not blank {
+                    let n = try Int.from_ascii_str(token) else {
+                        panic(f"{label}: bad instrument".build(@local))
+                    }
+                    if n < 1 or n > instruments.len {
+                        panic(f"{label}: there is no instrument {n}".build(@local))
+                    }
+                    cell.instrument = n - 1
+                }
+            case 2:
+                if not blank {
+                    let percent = try Int.from_ascii_str(token) else {
+                        panic(f"{label}: bad volume".build(@local))
+                    }
+                    cell.volume = percent.to_f32() / 100.0
+                }
+            case 3:
+                if not blank {
+                    -- The parser knows a leading minus but not a plus.
+                    let digits = if token[0] == '+' { token[1..] } else { token }
+                    cell.cents = try Int.from_ascii_str(digits) else {
+                        panic(f"{label}: bad pitch correction".build(@local))
+                    }
+                }
+            case 4:
+                if not blank {
+                    if token.len != 3 {
+                        panic(f"{label}: an arpeggio has 3 digits".build(@local))
+                    }
+                    mut arp = [0, 0, 0]
+                    for k in 0..3 {
+                        arp[k] = try Int.from_ascii_str(token[k..k + 1], 16) else {
+                            panic(f"{label}: bad arpeggio".build(@local))
+                        }
+                    }
+                    cell.arp = arp
+                }
+            case 5:
+                if not blank {
+                    if token.len != 3 or (token[0] != 'l' and token[0] != 'r') {
+                        panic(f"{label}: a pan is l or r and two digits, as in l20".build(@local))
+                    }
+                    mut pan = try Int.from_ascii_str(token[1..]) else {
+                        panic(f"{label}: bad pan".build(@local))
+                    }
+                    if token[0] == 'l' {
+                        pan = 0 - pan
+                    }
+                    cell.pan = pan
+                }
+                cells.push(cell)
+            else:
+                panic("unreachable")
+            }
+            field += 1
+        }
+        if field % 6 != 0 {
+            panic(f"{label}: {field} fields, and a cell has 6".build(@local))
+        }
+        field / 6
+    }
+
+    let @local = Arena()
+    mut name = ""
+    mut bpm F32 = 0.0
+    mut start_at = 0
+    mut loop_at = 0
+    -- The `##` heading the line being read is under, and the `###` one below it.
+    mut section = ""
+    mut column_name = ""
+    mut in_block = false
+    -- The rows of the stacks table. They name patterns that the file only lists further down.
+    let table = List<Str>.new(32, @local)
+    -- Every pattern of every column, and where in that list each column starts.
+    let patterns = List<Pattern>.new(16, @local)
+    let column_starts = List<Int>.new(8, @local)
+    -- The cells of all patterns, one pattern after the other.
+    let cells = List<Cell>.new(4096, @local)
+    -- The pattern being read.
+    mut rows = 0
+    mut tracks = 0
+    for raw in text.lsplit("\n") {
+        mut pieces = raw.lsplit("//")
+        let uncommented = try pieces.next() else {
+            continue
+        }
+        let line = uncommented.trim()
+        if line.starts_with("```") {
+            if in_block and section == "Patterns" {
+                if rows == 0 {
+                    panic(f"{column_name}: a pattern without rows".build(@local))
+                }
+                patterns.push(Pattern(rows, tracks, cells.len - rows * tracks))
+                rows = 0
+            }
+            in_block = not in_block
+            continue
+        }
+        if in_block {
+            when {
+            case line.is_empty():
+            case section == "Stacks":
+                table.push(line)
+            case section == "Patterns":
+                if column_starts.len == 0 {
+                    panic("a pattern needs a ### heading above it")
+                }
+                let number = patterns.len - column_starts.get(column_starts.len - 1)
+                let label = f"{column_name} {number}, row {rows}"
+                let count = parse_row(line, label, cells)
+                if rows > 0 and count != tracks {
+                    panic(f"{label}: {count} cells, the rows before have {tracks}".build(@local))
+                }
+                tracks = count
+                rows += 1
+            else:
+                panic(f"a block under ## {section}, where none is read".build(@local))
+            }
+            continue
+        }
+        when {
+        case line.starts_with("### "):
+            if section == "Patterns" {
+                let heading = line.substr(4)
+                column_name = heading.trim()
+                column_starts.push(patterns.len)
+            }
+        case line.starts_with("## "):
+            let heading = line.substr(3)
+            section = heading.trim()
+        case line.starts_with("# "):
+            let heading = line.substr(2)
+            name = heading.trim()
+        case line.starts_with("- bpm:"):
+            let rest = line.substr(6)
+            let value = rest.trim()
+            bpm = try F32.from_ascii_str(value.as_bytes()) else {
+                panic("bad bpm")
+            }
+        case line.starts_with("- start_at:"):
+            let rest = line.substr(11)
+            let value = rest.trim()
+            start_at = try Int.from_ascii_str(value.as_bytes()) else {
+                panic("bad start_at")
+            }
+        case line.starts_with("- loop_at:"):
+            let rest = line.substr(10)
+            let value = rest.trim()
+            loop_at = try Int.from_ascii_str(value.as_bytes()) else {
+                panic("bad loop_at")
+            }
+        else:
+        }
+    }
+    if in_block {
+        panic("the last block is never closed")
+    }
+    if bpm <= 0.0 {
+        panic("the song has no bpm")
+    }
+    if table.len < 2 {
+        panic("the song needs a table under ## Stacks: a row of column names and at least one stack")
+    }
+    if column_starts.len == 0 {
+        panic("the song has no patterns under ## Patterns")
+    }
+    -- The table's first row names the columns and is not read. Every other row is one stack.
+    let stacks = table.len - 1
+    if start_at < 0 or start_at >= stacks {
+        panic(f"the song starts at stack {start_at} of {stacks}".build(@local))
+    }
+    if loop_at < 0 or start_at + loop_at >= stacks {
+        panic(f"the song loops {loop_at} stacks after its start, which is past stack {stacks - 1}".build(@local))
+    }
+
+    -- From here on the stacks are laid out as rows. A column is as many tracks wide
+    -- as its widest pattern, and its tracks follow those of the column before.
+    let columns = column_starts.len
+    column_starts.push(patterns.len)
+    let first_tracks = @local.slice.<Int>(columns + 1, 0)
+    for c in 0..columns {
+        let from = column_starts.get(c)
+        let to = column_starts.get(c + 1)
+        mut width = 0
+        for k in from..to {
+            let pattern = patterns.get(k)
+            width = cmp.max(width, pattern.tracks)
+        }
+        first_tracks[c + 1] = first_tracks[c] + width
+    }
+    let song_tracks = first_tracks[columns]
+
+    let empty = Cell(None(), false, None(), None(), None(), None(), None())
+    let grid = List<Cell>.new(4096, @local)
+    mut loop_row = 0
+    -- What a stack starts in each column: a pattern by its place in `patterns`, or
+    -- -1 for none, and the volume the table gives it.
+    let starts = @local.slice.<Int>(columns, -1)
+    let start_volumes = @local.slice.<F32>(columns, 1.0)
+    -- What each column plays, how many of its rows are still to come, and its volume.
+    let playing = @local.slice.<Int>(columns, -1)
+    let rows_left = @local.slice.<Int>(columns, 0)
+    let volumes = @local.slice.<F32>(columns, 1.0)
+    for n in 0..stacks {
+        for c in 0..columns {
+            starts[c] = -1
+            start_volumes[c] = 1.0
+        }
+        mut field = 0
+        let row = table.get(n + 1)
+        for word in row.lsplit(" ") {
+            if word.is_empty() {
+                continue
+            }
+            let token = word.as_bytes()
+            let c = field / 2
+            if c >= columns {
+                panic(f"stack {n}: more than {columns * 2} fields".build(@local))
+            }
+            when {
+            case is_blank(token):
+            case field % 2 == 0:
+                let number = try Int.from_ascii_str(token) else {
+                    panic(f"stack {n}: bad pattern".build(@local))
+                }
+                let from = column_starts.get(c)
+                let to = column_starts.get(c + 1)
+                if number < 0 or from + number >= to {
+                    panic(f"stack {n}: column {c} has no pattern {number}".build(@local))
+                }
+                starts[c] = from + number
+            else:
+                if starts[c] < 0 {
+                    panic(f"stack {n}: column {c} has a volume and no pattern".build(@local))
+                }
+                let percent = try Int.from_ascii_str(token) else {
+                    panic(f"stack {n}: bad volume".build(@local))
+                }
+                start_volumes[c] = percent.to_f32() / 100.0
+            }
+            field += 1
+        }
+        if field != columns * 2 {
+            panic(f"stack {n}: {field} fields instead of {columns * 2}".build(@local))
+        }
+        -- The stacks before `start_at` are read, so that a mistake in them shows, and then left out.
+        if n < start_at {
+            continue
+        }
+
+        if n == start_at + loop_at {
+            loop_row = grid.len / song_tracks
+            -- The song comes back here from its end, where no pattern is playing.
+            -- The first time round has to start the same way.
+            for left, c in rows_left {
+                if left > 0 {
+                    panic(f"stack {n}: the loop starts here, but column {c} has {left} rows left to play".build(@local))
+                }
+            }
+        }
+        for c in 0..columns {
+            if starts[c] >= 0 {
+                if rows_left[c] > 0 {
+                    panic(f"stack {n}, column {c}: the pattern before has {rows_left[c]} rows left to play".build(@local))
+                }
+                let pattern = patterns.get(starts[c])
+                playing[c] = starts[c]
+                rows_left[c] = pattern.rows
+                volumes[c] = start_volumes[c]
+            }
+        }
+        -- The stack lasts until the first pattern playing ends.
+        mut length = 0
+        for left in rows_left {
+            if left > 0 and (length == 0 or left < length) {
+                length = left
+            }
+        }
+        if length == 0 {
+            panic(f"stack {n} plays nothing".build(@local))
+        }
+        for r in 0..length {
+            for c in 0..columns {
+                let column_width = first_tracks[c + 1] - first_tracks[c]
+                for k in 0..column_width {
+                    mut cell = empty
+                    if rows_left[c] == 0 {
+                        -- A column that ended and starts nothing falls silent. Nothing else
+                        -- would release a note it left ringing.
+                        cell.off = r == 0
+                    } else {
+                        let pattern = patterns.get(playing[c])
+                        if k < pattern.tracks {
+                            cell = cells.get(pattern.first + (pattern.rows - rows_left[c]) * pattern.tracks + k)
+                            -- The table's volume for the pattern goes into its cells. A note
+                            -- that names no volume plays at full, so it takes the table's.
+                            match cell.volume {
+                            case None:
+                                if cell.note.is_some() {
+                                    cell.volume = volumes[c]
+                                }
+                            else own:
+                                cell.volume = own * volumes[c]
+                            }
+                        }
+                    }
+                    grid.push(cell)
+                }
+                if rows_left[c] > 0 {
+                    rows_left[c] -= 1
+                }
+            }
+        }
+    }
+    for left, c in rows_left {
+        if left > 0 {
+            panic(f"column {c}: the last pattern has {left} rows left when the song ends".build(@local))
+        }
+    }
+
+    let laid_out = unsafe @a.slice_uninit.<Cell>(grid.len)
+    for k in 0..grid.len {
+        laid_out[k] = grid.get(k)
+    }
+    Song(name, bpm, song_tracks, laid_out, loop_row)
+}
+
+--- Renders a song into samples for `spec`, from its start, looping for ever. ---
+pub nocopy struct SongRenderer {
+    song Song
+    spec sdl.AudioSpec
+    seq &mut Sequencer
+    tick_frames Int
+    -- Where the song is: the row, and the frame within that row.
+    row Int
+    frame Int
+}
+
+--- Set the renderer up at the start of `song`.
+
+    `spec` must be stereo F32. Allocates about 250 KB on `@a`, most of it the
+    memory of the echo and the reverb. ---
+pub fun SongRenderer.new(song Song, spec sdl.AudioSpec, @a Arena) &mut SongRenderer {
+    if spec.channels != 2 or spec.format != sdl.AudioFormat.f32le {
+        panic("a song renders as stereo F32")
+    }
+    let sr = spec.freq.to_int().to_f32()
+    -- A whole number of samples per tick keeps every row exactly on the grid.
+    let tick_frames = (sr * 2.5 / song.bpm).round().to_int_clamped()
+    -- The echo repeats every three rows, a dotted eighth note.
+    let seq = Sequencer.new(song.tracks, sr, ticks_per_row * tick_frames * 3, @a)
+    @a.new(SongRenderer(song, spec, seq, tick_frames, 0, 0))
+}
+
+--- Fill `out` with what comes next, left and right samples in turn.
+
+    After the song's last row it goes on from the row the song loops at, with every
+    held note, echo and reverb as they are. ---
+pub fun SongRenderer.fill(r &mut SongRenderer, out []mut F32) void {
+    let tracks = r.song.tracks
+    mut at = 0
+    for at < out.len {
+        if r.frame % r.tick_frames == 0 {
+            if r.frame == 0 {
+                r.seq.play_row(r.song.cells[r.row * tracks..(r.row + 1) * tracks])
+            }
+            r.seq.tick()
+        }
+        r.seq.frame()
+        out[at] = r.seq.l
+        out[at + 1] = r.seq.r
+        at += 2
+
+        r.frame += 1
+        if r.frame == r.tick_frames * ticks_per_row {
+            r.frame = 0
+            r.row += 1
+        }
+        if r.row * tracks == r.song.cells.len {
+            r.row = r.song.loop_row
+        }
+    }
+}
+
+--- Keeps a fifth of a second of a song queued on an audio stream. ---
+pub nocopy struct SongStreamer {
+    renderer &mut SongRenderer
+    stream sdl.AudioDeviceStream
+    gain F32
+    -- The piece `update` renders and queues at a time: a fiftieth of a second.
+    chunk []mut F32
+    chunk_buf &sdl.AudioBuf
+}
+
+--- Stream what `renderer` renders on `stream`, at `gain` times the song's own level.
+
+    The stream stays the caller's. ---
+pub fun SongStreamer.new(renderer &mut SongRenderer, stream sdl.AudioDeviceStream, gain F32, @a Arena) &mut SongStreamer {
+    let frames = renderer.spec.freq.to_int() / 50
+    let chunk = @a.slice.<F32>(frames * 2, 0.0)
+    let chunk_buf = sdl.AudioBuf.from_samples(renderer.spec, chunk, @a)
+    @a.new(SongStreamer(renderer, stream, gain, chunk, chunk_buf))
+}
+
+--- Keep a fifth of a second of the song queued on the stream. Call once per frame. ---
+pub fun SongStreamer.update(s &mut SongStreamer) void {
+    -- Stereo F32 audio, in bytes.
+    let fifth_of_a_second = s.renderer.spec.freq * 2 * 4 / 5
+    for s.stream.get_queued() < fifth_of_a_second {
+        s.renderer.fill(s.chunk)
+        for i in 0..s.chunk.len {
+            s.chunk[i] *= s.gain
+        }
+        s.stream.play(s.chunk_buf)
+    }
+}
+
+--- Render the song into a 16-bit WAV file at `path`, with its loop played `loops` times. ---
+pub fun Song.write_wav(s Song, spec sdl.AudioSpec, path fs.Path, loops Int = 1) !void {
+    --- Encode interleaved samples as a 16-bit PCM WAV file. ---
+    fun encode_wav(samples []F32, spec sdl.AudioSpec, @a Arena) []U8 {
+        --- Write `value` as four little-endian bytes at `at`. ---
+        fun put_u32(dst []mut U8, at Int, value Int) void {
+            for k in 0..4 {
+                dst[at + k] = (value >> (k * 8)).to_u8_wrapping()
+            }
+        }
+
+        let channels = spec.channels.to_int()
+        let data_len = samples.len * 2
+        let out = @a.slice.<U8>(44 + data_len, 0)
+        _ = out[0..4].set(b"RIFF")
+        put_u32(out, 4, 36 + data_len)
+        _ = out[8..16].set(b"WAVEfmt ")
+        put_u32(out, 16, 16)
+        -- Format 1 is uncompressed PCM.
+        out[20] = 1
+        out[22] = channels.to_u8_wrapping()
+        put_u32(out, 24, spec.freq.to_int())
+        put_u32(out, 28, spec.freq.to_int() * channels * 2)
+        out[32] = (channels * 2).to_u8_wrapping()
+        out[34] = 16
+        _ = out[36..40].set(b"data")
+        put_u32(out, 40, data_len)
+        for x, i in samples {
+            let scaled = (x * 32767.0).round().to_int_clamped()
+            let capped = cmp.min(scaled, 32767)
+            let clamped = cmp.max(capped, -32768)
+            out[44 + i * 2] = clamped.to_u8_wrapping()
+            out[45 + i * 2] = (clamped >> 8).to_u8_wrapping()
+        }
+        out
+    }
+
+    if loops < 1 {
+        panic("a WAV holds the song's loop at least once")
+    }
+    let @local = Arena()
+    let renderer = SongRenderer.new(s, spec, @local)
+    let rows = s.cells.len / s.tracks
+    let frames = (rows + (loops - 1) * (rows - s.loop_row)) * ticks_per_row * renderer.tick_frames
+    let samples = @local.slice.<F32>(frames * 2, 0.0)
+    renderer.fill(samples)
+    let data = encode_wav(samples, spec, @local)
+    try fs.write_file(path, data)
+}
+
+--- One field group of a row: what a single track is told to do there. ---
+struct Cell {
+    -- The note as a MIDI number, where c-4 is 60 and a-4 is 69.
+    note ?Int
+    off Bool
+    -- An index into `instruments`.
+    instrument ?Int
+    -- 1.0 is the instrument at full.
+    volume ?F32
+    cents ?Int
+    arp ?[3]Int
+    -- From -99, hard left, to 99, hard right.
+    pan ?Int
+}
+
+--- The sequencer and mixer: it reads rows, drives one voice per track and mixes
+    them through an echo, a reverb and a soft clip into one stereo frame at a time. ---
+nocopy struct Sequencer {
+    tracks []mut Track
+    dt F32
+    -- How hard the last kick still pushes the ducked instruments down, 1.0 right on the kick.
+    duck F32
+    duck_rate F32
+    delay_l []mut F32
+    delay_r []mut F32
+    delay_at Int
+    delay_low_l F32
+    delay_low_r F32
+    -- What is below about 400 Hz of the sound on its way into the reverb.
+    room_low_l F32
+    room_low_r F32
+    room_low_rate F32
+    combs_l []mut Comb
+    combs_r []mut Comb
+    allpasses_l []mut Allpass
+    allpasses_r []mut Allpass
+    -- What is below about 6 kHz of the mix so far.
+    below_l F32
+    below_r F32
+    air_rate F32
+    -- The frame `frame` produced last.
+    l F32
+    r F32
+}
+
+--- What a track remembers between rows. ---
+struct Track {
+    voice Voice
+    -- Where the note playing sits, from -1.0 (left) to 1.0 (right).
+    pan F32
+    instrument Int
+    midi Int
+    cents Int
+    arp [3]Int
+    arp_on Bool
+    -- Ticks since the note started, which picks the arpeggio step.
+    tick Int
+}
+
+fun Sequencer.new(tracks Int, sr F32, delay_frames Int, @a Arena) &mut Sequencer {
+    let dt = 1.0 / sr
+    let track = Track(Voice.new(dt), 0.0, 0, 0, 0, [0, 0, 0], false, 0)
+
+    -- Comb and allpass lengths with no common factors, so their echoes never line
+    -- up into a flutter. Tuned in samples at 44.1 kHz. The right side is a little
+    -- longer than the left, which makes the room wide.
+    let comb_frames = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617]
+    let allpass_frames = [556, 441, 341, 225]
+    let combs_l = unsafe @a.slice_uninit.<Comb>(comb_frames.len)
+    let combs_r = unsafe @a.slice_uninit.<Comb>(comb_frames.len)
+    for frames, i in comb_frames {
+        let len_l = (frames.to_f32() * sr / 44100.0).to_int_clamped()
+        let len_r = ((frames + 23).to_f32() * sr / 44100.0).to_int_clamped()
+        combs_l[i] = Comb(@a.slice.<F32>(len_l, 0.0), 0, 0.0)
+        combs_r[i] = Comb(@a.slice.<F32>(len_r, 0.0), 0, 0.0)
+    }
+    let allpasses_l = unsafe @a.slice_uninit.<Allpass>(allpass_frames.len)
+    let allpasses_r = unsafe @a.slice_uninit.<Allpass>(allpass_frames.len)
+    for frames, i in allpass_frames {
+        let len_l = (frames.to_f32() * sr / 44100.0).to_int_clamped()
+        let len_r = ((frames + 23).to_f32() * sr / 44100.0).to_int_clamped()
+        allpasses_l[i] = Allpass(@a.slice.<F32>(len_l, 0.0), 0)
+        allpasses_r[i] = Allpass(@a.slice.<F32>(len_r, 0.0), 0)
+    }
+
+    @a.new(Sequencer(
+        tracks=@a.slice.<Track>(tracks, track),
+        dt=dt,
+        duck=0.0,
+        duck_rate=rate(0.16, dt),
+        delay_l=@a.slice.<F32>(delay_frames, 0.0),
+        delay_r=@a.slice.<F32>(delay_frames, 0.0),
+        delay_at=0,
+        delay_low_l=0.0,
+        delay_low_r=0.0,
+        room_low_l=0.0,
+        room_low_r=0.0,
+        room_low_rate=1.0 - (0.0 - two_pi * 400.0 * dt).exp(),
+        combs_l=combs_l,
+        combs_r=combs_r,
+        allpasses_l=allpasses_l,
+        allpasses_r=allpasses_r,
+        below_l=0.0,
+        below_r=0.0,
+        air_rate=1.0 - (0.0 - two_pi * 6000.0 / sr).exp(),
+        l=0.0,
+        r=0.0))
+}
+
+--- Start, change and release notes as one row of cells says. ---
+fun Sequencer.play_row(p &mut Sequencer, cells []Cell) void {
+    for &mut t, i in p.tracks {
+        let cell = cells[i]
+        mut kicked = false
+        match cell.instrument {
+        case None:
+        else instrument:
+            t.instrument = instrument
+        }
+        match cell.note {
+        case None:
+        else midi:
+            let inst = instruments[t.instrument]
+            t.midi = midi
+            t.tick = 0
+            t.cents = 0
+            t.arp_on = false
+            t.pan = inst.pan
+            t.voice.volume = 1.0
+            t.voice.start(inst)
+            kicked = inst.kind == Kind.kick
+        }
+        match cell.volume {
+        case None:
+        else volume:
+            t.voice.volume = volume
+        }
+        if kicked {
+            -- A quiet kick pushes the others down less. It never lifts a push that is still fading.
+            let push = cmp.min(t.voice.volume, F32(1.0))
+            p.duck = cmp.max(p.duck, push)
+        }
+        match cell.cents {
+        case None:
+        else cents:
+            t.cents = cents
+        }
+        match cell.arp {
+        case None:
+        else arp:
+            t.arp = arp
+            t.arp_on = true
+        }
+        match cell.pan {
+        case None:
+        else pan:
+            t.pan = pan.to_f32() / 99.0
+        }
+        if cell.off {
+            t.voice.stage = Stage.release
+        }
+    }
+}
+
+--- Advance the tracker clock by one tick, which moves every arpeggio one step on. ---
+fun Sequencer.tick(p &mut Sequencer) void {
+    --- The frequency in Hz of a MIDI note raised by `cents` hundredths of a semitone. ---
+    fun note_freq(midi Int, cents Int) F32 {
+        let semitones = (midi - 69).to_f32() + cents.to_f32() / 100.0
+        440.0 * F32(2.0).pow(semitones / 12.0)
+    }
+
+    for &mut t in p.tracks {
+        let inst = instruments[t.instrument]
+        mut step = 0
+        t.voice.chord_len = 1
+        if t.arp_on {
+            if inst.chord {
+                for offset, i in t.arp {
+                    t.voice.chord[i] = F32(2.0).pow(offset.to_f32() / 12.0)
+                }
+                t.voice.chord_len = 3
+            } else {
+                step = t.arp[t.tick % 3]
+            }
+        }
+        t.voice.target = note_freq(t.midi + step, t.cents)
+        -- An arpeggio steps and never glides. A voice that just started has a
+        -- frequency of zero, so no pitch to glide from either.
+        if t.arp_on or t.voice.freq == 0.0 {
+            t.voice.freq = t.voice.target
+        }
+        t.tick += 1
+    }
+}
+
+--- Mix one stereo frame of every voice, the echo and the reverb, and finish it, into `l` and `r`. ---
+fun Sequencer.frame(p &mut Sequencer) void {
+    mut dry_l = F32(0.0)
+    mut dry_r = F32(0.0)
+    mut echo = F32(0.0)
+    mut room_l = F32(0.0)
+    mut room_r = F32(0.0)
+    for &mut t in p.tracks {
+        if not t.voice.active {
+            continue
+        }
+        t.voice.step()
+        let inst = instruments[t.instrument]
+        let gain = inst.gain * t.voice.volume * (1.0 - inst.duck * p.duck)
+        -- Pan by turning down the far side.
+        let l = t.voice.l * gain * cmp.min(1.0 - t.pan, F32(1.0))
+        let r = t.voice.r * gain * cmp.min(1.0 + t.pan, F32(1.0))
+        dry_l += l
+        dry_r += r
+        echo += (l + r) * 0.5 * inst.delay
+        room_l += l * inst.reverb
+        room_r += r * inst.reverb
+    }
+    p.duck -= p.duck * p.duck_rate
+
+    -- A ping-pong echo: the sound comes back on the left, then on the right, then
+    -- quieter on the left again. Each pass loses some highs, like a tape echo.
+    let echo_l = p.delay_l[p.delay_at]
+    let echo_r = p.delay_r[p.delay_at]
+    p.delay_low_l += (echo_l - p.delay_low_l) * 0.45
+    p.delay_low_r += (echo_r - p.delay_low_r) * 0.45
+    p.delay_l[p.delay_at] = echo + p.delay_low_r * 0.45
+    p.delay_r[p.delay_at] = p.delay_low_l
+    p.delay_at = (p.delay_at + 1) % p.delay_l.len
+
+    -- The echoes go through the room too, so they sit behind the dry sound.
+    -- Lows stay out of it: down there a room has only a few resonances, and a held
+    -- bass note or chord that lands on one booms on one side.
+    let send_l = room_l + echo_l * 0.3
+    let send_r = room_r + echo_r * 0.3
+    p.room_low_l += (send_l - p.room_low_l) * p.room_low_rate
+    p.room_low_r += (send_r - p.room_low_r) * p.room_low_rate
+    let into_l = send_l - p.room_low_l
+    let into_r = send_r - p.room_low_r
+    mut wet_l = F32(0.0)
+    mut wet_r = F32(0.0)
+    for &mut c in p.combs_l {
+        wet_l += c.step(into_l)
+    }
+    for &mut c in p.combs_r {
+        wet_r += c.step(into_r)
+    }
+    for &mut a in p.allpasses_l {
+        wet_l = a.step(wet_l)
+    }
+    for &mut a in p.allpasses_r {
+        wet_r = a.step(wet_r)
+    }
+
+    -- A held tone rings louder in whichever side's echoes happen to match its
+    -- pitch. Sharing some of each side with the other keeps the room centered.
+    let l = dry_l + echo_l + (wet_l * 0.85 + wet_r * 0.15) * 0.22
+    let r = dry_r + echo_r + (wet_r * 0.85 + wet_l * 0.15) * 0.22
+
+    -- Lift everything above about 6 kHz a little. That is the "air" that makes a
+    -- mix sound open instead of boxed in.
+    p.below_l += (l - p.below_l) * p.air_rate
+    p.below_r += (r - p.below_r) * p.air_rate
+    -- The soft clip glues the mix together and catches the loudest moments.
+    p.l = tanh((l + (l - p.below_l) * air_lift) * master_drive)
+    p.r = tanh((r + (r - p.below_r) * air_lift) * master_drive)
+}
+
+--- A delay line that feeds back into itself, one of the echoes a reverb is made of. ---
+struct Comb {
+    line []mut F32
+    at Int
+    low F32
+}
+
+fun Comb.step(c &mut Comb, x F32) F32 {
+    let out = c.line[c.at]
+    -- Highs die faster than lows, as they do in a real room.
+    c.low = out * 0.6 + c.low * 0.4
+    c.line[c.at] = x + c.low * 0.78
+    c.at = (c.at + 1) % c.line.len
+    out
+}
+
+--- A delay line that smears echoes in time without colouring them. ---
+struct Allpass {
+    line []mut F32
+    at Int
+}
+
+fun Allpass.step(a &mut Allpass, x F32) F32 {
+    let delayed = a.line[a.at]
+    a.line[a.at] = x + delayed * 0.5
+    a.at = (a.at + 1) % a.line.len
+    delayed - x
+}
+
+enum Stage U8 = attack | sustain | release
+
+--- One sounding note and everything its instrument needs to remember between samples. ---
+struct Voice {
+    kind Kind
+    active Bool
+    -- Seconds per sample.
+    dt F32
+    -- Seconds since the note started.
+    t F32
+    -- The pitch that sounds, which glides toward `target`.
+    freq F32
+    target F32
+    -- How much of the way to `target` one sample goes. 1.0 jumps.
+    glide F32
+    volume F32
+    env F32
+    stage Stage
+    attack_rate F32
+    decay_rate F32
+    sustain F32
+    release_rate F32
+    -- Oscillator phases in [0, 1).
+    ph [10]F32
+    -- The state of four filters.
+    ic1 [4]F32
+    ic2 [4]F32
+    -- What `filter` produced last.
+    low F32
+    band F32
+    high F32
+    rng U32
+    -- The FM lead's modulator output, fed back into itself.
+    feedback F32
+    -- Frequency ratios of the chord notes to `freq`.
+    chord [3]F32
+    chord_len Int
+    -- The sample `step` produced last.
+    l F32
+    r F32
+}
+
+fun Voice.new(dt F32) Voice {
+    Voice(
+        kind=Kind.kick,
+        active=false,
+        dt=dt,
+        t=0.0,
+        freq=0.0,
+        target=0.0,
+        glide=1.0,
+        volume=1.0,
+        env=0.0,
+        stage=Stage.attack,
+        attack_rate=1.0,
+        decay_rate=1.0,
+        sustain=1.0,
+        release_rate=1.0,
+        ph=[10 of F32(0.0)],
+        ic1=[4 of F32(0.0)],
+        ic2=[4 of F32(0.0)],
+        low=0.0,
+        band=0.0,
+        high=0.0,
+        rng=0x9E3779B9,
+        feedback=0.0,
+        chord=[3 of F32(1.0)],
+        chord_len=1,
+        l=0.0,
+        r=0.0)
+}
+
+--- Start a note on `inst`. ---
+fun Voice.start(v &mut Voice, inst Instrument) void {
+    -- A voice that keeps playing the same instrument carries its phases, filters
+    -- and level over, so the new note grows out of the old one without a click.
+    -- A drum always starts from silence, like a fresh hit.
+    let carry = v.active and v.kind == inst.kind and not inst.drum
+    if not carry {
+        v.ph = [10 of F32(0.0)]
+        v.ic1 = [4 of F32(0.0)]
+        v.ic2 = [4 of F32(0.0)]
+        v.env = 0.0
+        v.feedback = 0.0
+        v.freq = 0.0
+    }
+    v.kind = inst.kind
+    v.active = true
+    v.t = 0.0
+    v.stage = Stage.attack
+    v.attack_rate = rate(inst.attack, v.dt)
+    v.decay_rate = rate(inst.decay, v.dt)
+    v.sustain = inst.sustain
+    v.release_rate = rate(inst.release, v.dt)
+    v.glide = rate(inst.glide, v.dt)
+}
+
+--- Produce the next sample into `l` and `r`. ---
+fun Voice.step(v &mut Voice) void {
+    v.freq += (v.target - v.freq) * v.glide
+    match v.kind {
+        case Kind.kick: v.kick()
+        case Kind.snare: v.snare()
+        case Kind.clap: v.clap()
+        case Kind.hat_closed: v.hat(0.045)
+        case Kind.hat_open: v.hat(0.25)
+        case Kind.crash: v.crash()
+        case Kind.cowbell: v.cowbell()
+        case Kind.tom: v.tom()
+        case Kind.impact: v.impact()
+        case Kind.bass: v.bass()
+        case Kind.pad: v.pad()
+        case Kind.strings: v.strings()
+        case Kind.pluck: v.pluck()
+        case Kind.lead_pulse: v.lead_pulse()
+        case Kind.lead_fm: v.lead_fm()
+        case Kind.lead_sync: v.lead_sync()
+        case Kind.riser: v.riser()
+        case Kind.lead_soft: v.lead_soft()
+        case Kind.lead_guitar: v.lead_guitar()
+    }
+    v.t += v.dt
+}
+
+--- The 808 kick: a sine that drops in pitch as it starts and then booms on.
+
+    The note sets where the boom sits, a-1 (55 Hz) being a good default. ---
+fun Voice.kick(v &mut Voice) void {
+    let drop = fall(v.t, 0.025)
+    let body = v.sine(0, v.freq * (1.0 + 3.0 * drop))
+    let click = v.noise() * fall(v.t, 0.002)
+    let level = fall(v.t, 0.19)
+    -- Driven hard, the start of the boom flattens into a square, which is the punch.
+    let x = tanh(body * level * 2.6) + click * 0.25
+    v.l = x
+    v.r = x
+    if v.t > 2.0 {
+        v.active = false
+    }
+}
+
+--- A snare built like the drum: a head and the wires under it.
+
+    The note sets the head's pitch, f-3 being a good default. ---
+fun Voice.snare(v &mut Voice) void {
+    -- The stick pushes the head sharp for a few milliseconds.
+    let snap = 1.0 + 0.4 * fall(v.t, 0.008)
+    let head = v.freq * snap
+    -- The corpus is the head's three lowest modes. They are not harmonic, which is
+    -- why it sounds like a drum and not like a note. They die quickly, or they
+    -- would ring on as a low thud after the hit.
+    let mode1 = v.sine(0, head) * fall(v.t, 0.06)
+    let mode2 = v.sine(1, head * 1.59) * fall(v.t, 0.045)
+    let mode3 = v.sine(2, head * 2.14) * fall(v.t, 0.035)
+    let corpus = mode1 + mode2 * 0.6 + mode3 * 0.4
+    let hiss = v.noise()
+    let click = hiss * fall(v.t, 0.0015)
+    v.filter(0, hiss, 2200.0, 0.8)
+    let wires = v.high * fall(v.t, 0.1)
+    -- A short, narrow burst right where the ear is most sensitive makes it cut.
+    v.filter(1, hiss, 4500.0, 2.5)
+    let crack = v.band * fall(v.t, 0.03)
+    -- The drum and the noise are overdriven apart, so neither pushes the other down.
+    let drum = tanh(corpus * 0.9 * 1.6)
+    let top = tanh((wires * 0.9 + crack * 3.0) * 1.4)
+    let x = drum * 0.7 + top * 1.1 + click * 0.5
+    v.l = x
+    v.r = x
+    if v.t > 1.5 {
+        v.active = false
+    }
+}
+
+--- The 808 clap: filtered noise that flutters three times, like several hands
+    not quite together, and then rings out, with a bright layer on top. ---
+fun Voice.clap(v &mut Voice) void {
+    let hiss = v.noise()
+    let tune = v.freq / middle_c
+    v.filter(0, hiss, 1400.0 * tune, 1.6)
+    let body = v.band
+    -- The top layer has no resonance of its own. A second ringing band next to
+    -- the body's beats against it and makes the clap jitter.
+    v.filter(1, hiss, 4200.0 * tune, 0.7)
+    let top = v.high
+    let level = if v.t < 0.03 {
+        let since_flutter = v.t - (v.t / 0.01).floor() * 0.01
+        fall(since_flutter, 0.003)
+    } else {
+        fall(v.t - 0.03, 0.09)
+    }
+    let x = (body * 1.6 + top * 0.7) * level
+    v.l = x
+    v.r = x
+    if v.t > 1.5 {
+        v.active = false
+    }
+}
+
+--- The 808 hi-hat: six clashing square waves with their low end filtered away,
+    under a layer of bright noise for the sizzle. `ring` is how long it sounds,
+    short for closed and long for open. ---
+fun Voice.hat(v &mut Voice, ring F32) void {
+    let tune = v.freq / middle_c
+    mut metal = F32(0.0)
+    for partial, i in metal_partials {
+        metal += v.square(i, partial * tune)
+    }
+    -- Cutting below 3.5 kHz keeps the metallic body. A resonant bump there gives
+    -- the hat the bite that carries it through a full mix.
+    v.filter(0, metal / 6.0, 3500.0, 1.6)
+    let clang = v.high
+    -- The "tss": plain noise from 7 kHz up, which the squares alone are too
+    -- tonal to give.
+    let hiss = v.noise()
+    v.filter(1, hiss, 7000.0, 1.2)
+    let sizzle = v.high
+    let x = (clang * 1.5 + sizzle * 0.9) * fall(v.t, ring)
+    v.l = x
+    v.r = x
+    if v.t > ring * 8.0 {
+        v.active = false
+    }
+}
+
+--- A crash cymbal: the hi-hat's metal plus noise, left to ring for a second. ---
+fun Voice.crash(v &mut Voice) void {
+    let tune = v.freq / middle_c
+    mut metal = F32(0.0)
+    for partial, i in metal_partials {
+        metal += v.square(i, partial * tune)
+    }
+    let hiss = v.noise()
+    v.filter(0, metal / 6.0 + hiss * 0.6, 4500.0, 0.8)
+    let x = v.high * fall(v.t, 0.7) * 1.4
+    v.l = x
+    v.r = x
+    if v.t > 5.0 {
+        v.active = false
+    }
+}
+
+--- The 808 cowbell: two square waves a clashing fifth apart through a narrow filter. ---
+fun Voice.cowbell(v &mut Voice) void {
+    let tune = v.freq / middle_c
+    let lo = v.square(0, 540.0 * tune)
+    let hi = v.square(1, 800.0 * tune)
+    v.filter(0, lo + hi, 2640.0 * tune, 2.5)
+    -- A hard knock, then a much quieter ring.
+    let level = fall(v.t, 0.02) * 0.6 + fall(v.t, 0.2) * 0.4
+    let x = v.band * level
+    v.l = x
+    v.r = x
+    if v.t > 2.0 {
+        v.active = false
+    }
+}
+
+--- The 808 tom: a sine at the note's pitch that drops a little as it starts. ---
+fun Voice.tom(v &mut Voice) void {
+    let drop = fall(v.t, 0.05)
+    let body = v.sine(0, v.freq * (1.0 + 0.6 * drop)) * fall(v.t, 0.22)
+    let stick = v.noise() * fall(v.t, 0.004)
+    let x = tanh(body * 1.6) + stick * 0.2
+    v.l = x
+    v.r = x
+    if v.t > 2.0 {
+        v.active = false
+    }
+}
+
+--- An industrial metal hit: an FM clang with clashing overtones, a low thud
+    under it and a burst of noise on top, all overdriven. ---
+fun Voice.impact(v &mut Voice) void {
+    let modulator = v.sine(1, v.freq * 2.76)
+    let carrier = v.phase(0, v.freq)
+    let index = 6.0 * fall(v.t, 0.25)
+    let clang = (two_pi * carrier + index * modulator).sin()
+    let thud = v.sine(2, v.freq * 0.5)
+    let hiss = v.noise()
+    v.filter(0, hiss, 3000.0, 0.8)
+    let burst = v.low * fall(v.t, 0.08)
+    let x = tanh(((clang * 0.6 + thud * 0.6) * fall(v.t, 0.5) + burst * 0.8) * 2.5)
+    v.l = x
+    v.r = x
+    if v.t > 4.0 {
+        v.active = false
+    }
+}
+
+--- A snarling bass: two detuned saws and a square through a filter that snaps
+    shut after each note, then overdriven. ---
+fun Voice.bass(v &mut Voice) void {
+    let level = v.envelope()
+    let saw = v.saw(0, v.freq)
+    let detuned = v.saw(1, v.freq * 1.008)
+    let square = v.pulse(2, v.freq, 0.5)
+    let cutoff = 200.0 + 3000.0 * fall(v.t, 0.11)
+    v.filter(0, saw * 0.5 + detuned * 0.4 + square * 0.6, cutoff, 2.2)
+    let x = tanh(v.low * 2.2) * level
+    v.l = x
+    v.r = x
+}
+
+--- A wide, soft pad: every chord note is a pair of detuned saws, one on each
+    side, behind a filter that slowly opens and closes. ---
+fun Voice.pad(v &mut Voice) void {
+    let level = v.envelope()
+    mut l = F32(0.0)
+    mut r = F32(0.0)
+    for n in 0..v.chord_len {
+        let freq = v.freq * v.chord[n]
+        l += v.saw(n * 2, freq * 0.996)
+        r += v.saw(n * 2 + 1, freq * 1.004)
+    }
+    let cutoff = 1100.0 + 500.0 * (two_pi * 0.13 * v.t).sin()
+    v.filter(0, l, cutoff, 0.8)
+    let low_l = v.low
+    v.filter(1, r, cutoff, 0.8)
+    let low_r = v.low
+    v.l = (low_l * 0.9 + low_r * 0.1) * level * 0.5
+    v.r = (low_r * 0.9 + low_l * 0.1) * level * 0.5
+}
+
+--- A string ensemble in the Amiga style: pulse waves whose width keeps moving,
+    with a vibrato that sets in after the note has started. ---
+fun Voice.strings(v &mut Voice) void {
+    let level = v.envelope()
+    let onset = cmp.min(v.t / 0.4, F32(1.0))
+    let vibrato = 1.0 + 0.004 * onset * (two_pi * 5.5 * v.t).sin()
+    mut l = F32(0.0)
+    mut r = F32(0.0)
+    for n in 0..v.chord_len {
+        let freq = v.freq * v.chord[n] * vibrato
+        let width_l = 0.5 + 0.35 * (two_pi * 0.7 * v.t + n.to_f32()).sin()
+        let width_r = 0.5 + 0.35 * (two_pi * 0.9 * v.t + n.to_f32() * 2.0).sin()
+        l += v.pulse(n * 2, freq, width_l)
+        r += v.pulse(n * 2 + 1, freq * 1.005, width_r)
+    }
+    v.filter(0, l, 4200.0, 0.7)
+    let low_l = v.low
+    v.filter(1, r, 4200.0, 0.7)
+    let low_r = v.low
+    v.l = (low_l * 0.9 + low_r * 0.1) * level * 0.5
+    v.r = (low_r * 0.9 + low_l * 0.1) * level * 0.5
+}
+
+--- A short, bright pluck for fast arpeggios: a narrow pulse behind a filter that
+    snaps shut. ---
+fun Voice.pluck(v &mut Voice) void {
+    let level = v.envelope()
+    let pulse = v.pulse(0, v.freq, 0.25)
+    let shimmer = v.saw(1, v.freq * 2.003)
+    let cutoff = 500.0 + 7000.0 * fall(v.t, 0.06)
+    v.filter(0, pulse + shimmer * 0.4, cutoff, 1.6)
+    let x = v.low * level
+    v.l = x
+    v.r = x
+}
+
+--- The singing lead of an Amiga game: a pulse whose width sweeps back and forth,
+    a detuned saw on each side and a quiet square an octave below, with a vibrato
+    that sets in on held notes. ---
+fun Voice.lead_pulse(v &mut Voice) void {
+    let level = v.envelope()
+    let onset = cmp.min(v.t / 0.3, F32(1.0))
+    let freq = v.freq * (1.0 + 0.007 * onset * (two_pi * 6.0 * v.t).sin())
+    let width = 0.5 + 0.33 * (two_pi * 2.3 * v.t).sin()
+    let pulse = v.pulse(0, freq, width)
+    let sharp = v.saw(1, freq * 1.009)
+    let flat = v.saw(2, freq * 0.991)
+    let sub = v.pulse(3, freq * 0.5, 0.5)
+    let center = pulse + sub * 0.25
+    let cutoff = 1800.0 + 5200.0 * level
+    v.filter(0, center + sharp * 0.6, cutoff, 1.3)
+    v.l = v.low * level * 0.7
+    v.filter(1, center + flat * 0.6, cutoff, 1.3)
+    v.r = v.low * level * 0.7
+}
+
+--- A metallic FM scream: one sine bends the phase of another, hardest right
+    after the note starts, and bends itself too, which roughens it into a growl. ---
+fun Voice.lead_fm(v &mut Voice) void {
+    let level = v.envelope()
+    let onset = cmp.min(v.t / 0.3, F32(1.0))
+    let freq = v.freq * (1.0 + 0.008 * onset * (two_pi * 5.5 * v.t).sin())
+    let modulator_phase = v.phase(1, freq * 2.0)
+    let modulator = (two_pi * modulator_phase + v.feedback * 1.2).sin()
+    v.feedback = modulator
+    let carrier = two_pi * v.phase(0, freq)
+    -- High notes get less bending, or their overtones would climb past what the
+    -- sample rate can hold and fold back as noise.
+    let key_scale = cmp.min(500.0 / freq, F32(1.0))
+    let index = (1.5 + 6.0 * fall(v.t, 0.3)) * key_scale
+    -- A slightly different amount of bending on each side spreads it in stereo.
+    let l = (carrier + index * modulator).sin()
+    let r = (carrier + index * 1.2 * modulator).sin()
+    v.l = tanh(l * 1.8) * level
+    v.r = tanh(r * 1.8) * level
+}
+
+--- A hard-sync lead: a saw that is forced to restart with every cycle of the
+    note while its own pitch sweeps down, the classic tearing scream. ---
+fun Voice.lead_sync(v &mut Voice) void {
+    let level = v.envelope()
+    let onset = cmp.min(v.t / 0.3, F32(1.0))
+    let freq = v.freq * (1.0 + 0.008 * onset * (two_pi * 6.5 * v.t).sin())
+    let ratio = 1.5 + 2.5 * fall(v.t, 0.35) + 0.4 * (two_pi * 0.4 * v.t).sin()
+    -- The restarts are hard edges at arbitrary moments, which alias badly. Running
+    -- the pair at four times the sample rate and averaging pushes most of that out.
+    let step = freq * v.dt / 4.0
+    mut saw = F32(0.0)
+    for sub in 0..4 {
+        v.ph[0] += step
+        v.ph[1] += step * ratio
+        if v.ph[0] >= 1.0 {
+            v.ph[0] -= 1.0
+            -- The master wrapped, so the slave restarts from where the master is.
+            v.ph[1] = v.ph[0] * ratio
+        }
+        v.ph[1] -= v.ph[1].floor()
+        saw += 2.0 * v.ph[1] - 1.0
+    }
+    let body = v.pulse(2, freq * 0.5, 0.5)
+    v.filter(0, saw / 4.0 + body * 0.4, 7000.0, 0.9)
+    let x = v.low * level * 0.8
+    v.l = x
+    v.r = x
+}
+
+--- A soft, singing lead, somewhere between an ocarina and a theremin: a triangle
+    wave with a little detuned saw for warmth, a slow vibrato on held notes and a
+    short slide into each note. ---
+fun Voice.lead_soft(v &mut Voice) void {
+    let level = v.envelope()
+    let onset = cmp.min(v.t / 0.25, F32(1.0))
+    let freq = v.freq * (1.0 + 0.006 * onset * (two_pi * 5.2 * v.t).sin())
+    let p = v.phase(0, freq)
+    let triangle = 4.0 * (p - 0.5).abs() - 1.0
+    let warmth = v.saw(1, freq * 1.004)
+    let octave = v.sine(2, freq * 2.0)
+    v.filter(0, triangle + warmth * 0.3 + octave * 0.2, 2200.0 + 2200.0 * level, 0.9)
+    let x = v.low * level
+    v.l = x
+    v.r = x
+}
+
+--- A screaming lead guitar: a power chord of raw sawtooths into a high-gain amp.
+
+    The amp has a treble booster, two clipping stages with a filter between them
+    and a speaker cabinet with a piercing peak. A held note grows a scream on
+    top, like a guitar feeding back. ---
+fun Voice.lead_guitar(v &mut Voice) void {
+    let level = v.envelope()
+    let onset = cmp.min(v.t / 0.2, F32(1.0))
+    let vibrato = (two_pi * 5.8 * v.t).sin()
+    -- Two slow sines that never line up make the pitch wander without a pattern.
+    let wander = (two_pi * 7.3 * v.t).sin() * (two_pi * 3.1 * v.t + 1.0).sin()
+    let freq = v.freq * (1.0 + 0.013 * onset * vibrato + 0.005 * wander)
+    let string = v.saw(0, freq)
+    let sharp = v.saw(1, freq * 1.006)
+    let flat = v.saw(2, freq * 0.994)
+    let body = v.saw(3, freq * 0.5)
+    let deep = v.saw(7, freq * 0.25)
+    -- A fifth above and a fifth below. Distorted together with the root they
+    -- grind against it, which is the dirt of a power chord.
+    let fifth = v.saw(4, freq * 1.498)
+    let low_fifth = v.saw(6, freq * 0.749)
+    -- An octave and a twelfth above. Their overtones reach far up and stay in
+    -- tune with the note, which is what lets the guitar cut without hissing.
+    let octave = v.saw(8, freq * 2.0)
+    let twelfth = v.saw(9, freq * 3.0)
+    let strings = string + sharp * 0.7 + flat * 0.7 + body * 0.9 + deep * 0.3 + fifth * 0.6 + low_fifth * 0.4 +
+        octave * 0.6 + twelfth * 0.45
+    -- The scream is a sine that bends its own phase, harder the longer the note is
+    -- held.
+    let held = cmp.min(v.t / 0.5, F32(1.0))
+    let scream_phase = v.phase(5, freq * 2.0)
+    let scream = (two_pi * scream_phase + (0.6 + 1.8 * held) * v.feedback).sin()
+    v.feedback = scream
+    let input = (strings * 0.5 + scream * 0.5 * held) * level
+
+    -- The treble booster lifts the highs before the amp, so the amp tears at the
+    -- edges of the wave instead of fattening its middle.
+    v.filter(0, input, 900.0, 0.7)
+    let boosted = input + v.high * 0.6
+    -- Both stages round the wave off instead of cutting it flat. A flat cut makes
+    -- overtones beyond what the sample rate can hold, and those come back as
+    -- hiss. The first stage is lopsided, which is harsher than an even clip.
+    let stage1 = tanh(boosted * 8.0 + 0.35) - 0.336
+    -- The filter between the stages gives the second one something new to clip.
+    v.filter(2, stage1, 4500.0, 1.0)
+    let dirt = tanh(v.low * 4.0)
+
+    -- The cabinet has a strong peak at 3.2 kHz, where the ear is most sensitive.
+    -- That is presence. A good part of what lies above the peak is let through
+    -- too, for the edge on top.
+    v.filter(1, dirt, 3200.0, 3.0)
+    let cabinet = v.low * 0.7 + v.band * 1.2 + v.high * 0.6
+    -- Nothing below 200 Hz, which also takes out the offset the lopsided clipping leaves.
+    v.filter(3, cabinet, 200.0, 0.7)
+    let x = v.high * level
+    v.l = x
+    v.r = x
+}
+
+--- A build-up: noise through a narrow filter that climbs for three seconds while
+    it gets louder. Release it where the drop lands. ---
+fun Voice.riser(v &mut Voice) void {
+    let level = v.envelope()
+    let swell = cmp.min(v.t / 3.4, F32(1.0))
+    let sweep = 250.0 * F32(2.0).pow(v.t * 1.6)
+    let cutoff = cmp.min(sweep, F32(12000.0))
+    let hiss = v.noise()
+    v.filter(0, hiss, cutoff, 3.0)
+    let x = v.band * swell * swell * level * 2.0
+    v.l = x
+    v.r = x
+}
+
+--- Advance the attack, decay, sustain and release of a held note by one sample
+    and return its level. ---
+fun Voice.envelope(v &mut Voice) F32 {
+    match v.stage {
+    case Stage.attack:
+        -- Aim past full level, or the attack would creep up and never arrive.
+        v.env += (1.3 - v.env) * v.attack_rate
+        if v.env >= 1.0 {
+            v.env = 1.0
+            v.stage = Stage.sustain
+        }
+    case Stage.sustain:
+        v.env += (v.sustain - v.env) * v.decay_rate
+    case Stage.release:
+        v.env -= v.env * v.release_rate
+        if v.env < 0.0005 {
+            v.active = false
+        }
+    }
+    v.env
+}
+
+--- Advance oscillator `i` by one sample at `freq` Hz and return its phase in [0, 1). ---
+fun Voice.phase(v &mut Voice, i Int, freq F32) F32 {
+    let p = v.ph[i] + freq * v.dt
+    let wrapped = p - p.floor()
+    v.ph[i] = wrapped
+    wrapped
+}
+
+fun Voice.sine(v &mut Voice, i Int, freq F32) F32 {
+    let p = v.phase(i, freq)
+    (two_pi * p).sin()
+}
+
+--- A sawtooth with its edge rounded off so it does not alias. ---
+fun Voice.saw(v &mut Voice, i Int, freq F32) F32 {
+    let p = v.phase(i, freq)
+    2.0 * p - 1.0 - poly_blep(p, freq * v.dt)
+}
+
+--- A pulse wave that is high for `width` of its cycle, with both edges rounded
+    off so it does not alias.
+
+    A pulse that is not half high and half low sits off-center. That offset is
+    taken out, or it would shove the whole mix to one side of zero. ---
+fun Voice.pulse(v &mut Voice, i Int, freq F32, width F32) F32 {
+    let p = v.phase(i, freq)
+    let step = freq * v.dt
+    let since_fall = p - width
+    let naive = if p < width { F32(1.0) } else { F32(-1.0) }
+    let offset = 2.0 * width - 1.0
+    naive - offset + poly_blep(p, step) - poly_blep(since_fall - since_fall.floor(), step)
+}
+
+--- A square wave with hard edges, cheap and harsh, for the metal of the cymbals. ---
+fun Voice.square(v &mut Voice, i Int, freq F32) F32 {
+    let p = v.phase(i, freq)
+    if p < 0.5 { 1.0 } else { -1.0 }
+}
+
+--- White noise in [-1, 1). ---
+fun Voice.noise(v &mut Voice) F32 {
+    v.rng ^= v.rng << 13
+    v.rng ^= v.rng >> 17
+    v.rng ^= v.rng << 5
+    -- The top 24 bits fit an F32 exactly. Dividing by 2^23 maps them to [0, 2).
+    (v.rng >> 8).to_int().to_f32() * (1.0 / 8388608.0) - 1.0
+}
+
+--- Run `x` through filter `slot` and leave the result in `low`, `band` and `high`.
+
+    A state-variable filter gives all three at once. `q` is the resonance: 0.707
+    is flat and higher values ring at the cutoff. ---
+fun Voice.filter(v &mut Voice, slot Int, x F32, cutoff F32, q F32) void {
+    -- The tangent below goes to infinity at half the sample rate.
+    let safe = cmp.min(cutoff, 0.45 / v.dt)
+    let g = (pi * safe * v.dt).tan()
+    let k = 1.0 / q
+    let a1 = 1.0 / (1.0 + g * (g + k))
+    let a2 = g * a1
+    let a3 = g * a2
+    let v3 = x - v.ic2[slot]
+    let v1 = a1 * v.ic1[slot] + a2 * v3
+    let v2 = v.ic2[slot] + a2 * v.ic1[slot] + a3 * v3
+    v.ic1[slot] = 2.0 * v1 - v.ic1[slot]
+    v.ic2[slot] = 2.0 * v2 - v.ic2[slot]
+    v.low = v2
+    v.band = k * v1
+    v.high = x - k * v1 - v2
+}
+
+--- Return the correction that rounds off a waveform's jump at phase 0 (PolyBLEP).
+
+    `t` is the phase in [0, 1) and `step` how far it advances per sample. A hard
+    edge carries overtones above half the sample rate, which fold back as the
+    out-of-tune fizz of a cheap synth. ---
+fun poly_blep(t F32, step F32) F32 {
+    if t < step {
+        let x = t / step
+        return x + x - x * x - 1.0
+    }
+    if t > 1.0 - step {
+        let x = (t - 1.0) / step
+        return x * x + x + x + 1.0
+    }
+    0.0
+}
+
+--- The level of something that started at 1.0 and has died away for `t` seconds,
+    falling to about a third every `seconds`. ---
+fun fall(t F32, seconds F32) F32 {
+    (0.0 - t / seconds).exp()
+}
+
+--- How much of the way to its target a value moves per sample, so that it gets
+    most of the way there in `seconds`. Zero seconds jumps there at once. ---
+fun rate(seconds F32, dt F32) F32 {
+    if seconds <= 0.0 {
+        return 1.0
+    }
+    1.0 - (0.0 - dt / seconds).exp()
+}
+
+--- Squash `x` smoothly into (-1, 1), the soft clipping of an overdriven amp. ---
+fun tanh(x F32) F32 {
+    -- Built from an exp that only ever shrinks, so it cannot overflow.
+    let e = (0.0 - 2.0 * x.abs()).exp()
+    let y = (1.0 - e) / (1.0 + e)
+    if x < 0.0 { 0.0 - y } else { y }
+}
+
+--- Play the song file after `--song` in a loop, or write it to the file after `--wav`.
+
+    `--loops` says how many times the WAV plays the loop. Without it, once. ---
+fun main() !void {
+    let @static = Arena()
+    let spec = sdl.AudioSpec(sdl.AudioFormat.f32le, 2, 48000)
+    mut file ?Str = None()
+    mut wav ?Str = None()
+    mut loops = 1
+    let args = os.args()
+    for arg, i in args {
+        if arg == "--song" and i + 1 < args.len {
+            file = args[i + 1]
+        }
+        if arg == "--wav" and i + 1 < args.len {
+            wav = args[i + 1]
+        }
+        if arg == "--loops" and i + 1 < args.len {
+            loops = try Int.from_ascii_str(args[i + 1].as_bytes()) else {
+                io.println("--loops takes a number.")
+                return void
+            }
+        }
+    }
+    if loops < 1 {
+        io.println("--loops is at least 1.")
+        return void
+    }
+    let name = try file else {
+        io.println("Name a song file with --song.")
+        return void
+    }
+    let song_path = fs.Path.from_str(name)
+    let song = try Song.load(song_path, @static)
+
+    match wav {
+    case None:
+    else path:
+        try song.write_wav(spec, fs.Path.from_str(path), loops)
+        return void
+    }
+
+    try sdl.init(sdl.InitFlags.audio.tag)
+    defer { sdl.quit() }
+    let stream = try sdl.AudioDeviceStream.open(spec)
+    defer { stream.destroy() }
+    let renderer = SongRenderer.new(song, spec, @static)
+    let streamer = SongStreamer.new(renderer, stream, 1.0, @static)
+    io.println("Playing. Stop with ctrl-c.")
+    for {
+        streamer.update()
+        time.sleep(time.millisecond.times(20))
+    }
+}

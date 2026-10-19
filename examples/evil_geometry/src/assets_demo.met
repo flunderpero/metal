@@ -1,0 +1,256 @@
+--- A playground showing every sprite, with a button per sound and one per song. ---
+
+use local.sdl
+use local.font
+use local.math
+use local.audio
+use local.assets
+use local.music
+use local.sprite.Sprites
+use local.sprite.Sprite
+use colors = local.sprite
+use pi = std.math.pi
+use std.fs
+use std.io
+use std.list.List
+
+struct Tile {
+    name Str
+    sprite Sprite
+    angle F32
+}
+
+struct Button {
+    name Str
+    sound &sdl.AudioBuf
+}
+
+let text_space F32 = 0.5
+
+let button_top F32 = 180.0
+let button_w F32 = 320.0
+let button_h F32 = 60.0
+let button_gap F32 = 30.0
+let button_text_scale F32 = 15.0
+let button_count = 5
+
+-- The row of song buttons under the sounds.
+let song_button_top F32 = 260.0
+let song_button_w F32 = 560.0
+-- The same as in the game, so the music can be judged against the sounds.
+let music_gain F32 = 0.7
+-- How long a clicked button stays lit, in milliseconds.
+let button_flash_ms = 150
+
+let columns = 6
+let cell_w F32 = 300.0
+let cell_h F32 = 240.0
+let grid_top F32 = 350.0
+let sprite_size F32 = 120.0
+let label_scale F32 = 12.0
+
+let bg = sdl.FColor(0.08, 0.01, 0.15, 1.0)
+
+--- Show the playground until the window closes or escape is pressed. ---
+pub fun run(screen_size math.IPoint, audio_ &mut audio.Audio, assets_ &assets.Assets, r sdl.Renderer) !void {
+    let @local = Arena()
+    let sp = Sprites.new(@local)
+    let tiles = [
+        Tile("TRIANGLE", sp.triangle, 0.0),
+        Tile("RECTANGLE", sp.rectangle, 0.0),
+        Tile("STAR", sp.star, 0.0),
+        Tile("SUN", sp.sun, 0.0),
+        Tile("HEALTH BAR", sp.health_bar, 0.0),
+        Tile("WALL", sp.wall, 0.0),
+        Tile("CANNON BASE", sp.cannon_base, 0.0),
+        Tile("CANNON TURRET", sp.cannon_turret, 0.0),
+        Tile("CANNON SHOT", sp.cannon_shot, 0.0),
+        Tile("GUNNER BASE", sp.fast_gunner_base, 0.0),
+        Tile("GUNNER TURRET", sp.fast_gunner_turret, 0.0),
+        Tile("GUNNER SHOT", sp.fast_gunner_shot, 0.0),
+        Tile("MISSILE BASE", sp.missile_base, 0.0),
+        Tile("MISSILE TURRET", sp.missile_turret, 0.0),
+        Tile("MISSILE SHOT", sp.missile_shot, 0.0),
+        Tile("LASER BASE", sp.laser_base, 0.0),
+        Tile("LASER TURRET", sp.laser_turret, 0.0),
+        -- The beam is far longer than a tile. Last in the grid and pointing down, it
+        -- runs off the bottom edge instead of across the other tiles.
+        Tile("LASER SHOT", sp.laser_shot, pi.to_f32()),
+    ]
+    let buttons = [
+        Button("ENEMY DEATH", assets_.enemy_death),
+        Button("CANNON SHOT", assets_.cannon_shot),
+        Button("GUNNER SHOT", assets_.fast_gunner_shot),
+        Button("LASER SHOT", assets_.laser_shot),
+        Button("MISSILE SHOT", assets_.missile_shot),
+    ]
+    let src_dir = fs.Path.from_str("src")
+    mut entries = try fs.read_dir(src_dir, @local)
+    defer { entries.close() }
+    let found = List<fs.Path>.new(8, @local)
+    for entry in entries {
+        let file = try entry
+        let name = file.name.as_bytes()
+        if name.starts_with(b"music_") and name.ends_with(b".md") {
+            let path = src_dir.join(file.name, @local)
+            found.push(path)
+        }
+    }
+    let song_files = found.as_slice()
+    -- A directory lists its files in no particular order.
+    song_files.sort_in_place(fs.Path.cmp)
+    let song_list = unsafe @local.slice_uninit.<music.Song>(song_files.len)
+    for path, i in song_files {
+        song_list[i] = try music.Song.load(path, @local)
+    }
+    let music_stream = try sdl.AudioDeviceStream.open(audio_.spec)
+    defer { music_stream.destroy() }
+    -- The song that plays, and its place in `song_list`.
+    mut playing ?&mut music.SongStreamer = None()
+    mut playing_song = -1
+    let screen_w = screen_size.x.to_f32()
+    let grid_left = (screen_w - columns.to_f32() * cell_w) * 0.5
+    mut pressed ?Int = None()
+    mut pressed_at = 0
+
+    for {
+        let @loop = Arena()
+        for {
+            let ev = try sdl.poll_event(r, @loop) else { break }
+            match ev {
+            case sdl.QuitEvent:
+                return void
+            case sdl.KeyEvent ev:
+                if ev.key == 27 {
+                    return void
+                }
+            case sdl.MouseButtonEvent ev:
+                io.println(ev)
+                if ev.down and ev.button == sdl.MouseButton.left {
+                    for b, i in buttons {
+                        let rect = button_rect(i, screen_w)
+                        let hit = ev.x >= rect.x and ev.x < rect.x + rect.w and
+                            ev.y >= rect.y and ev.y < rect.y + rect.h
+                        if hit {
+                            pressed = i
+                            pressed_at = sdl.ticks()
+                            io.println(f"TMPDEBUG hit button {i}")
+                            try audio_.play(b.sound) else {
+                                io.println("TMPDEBUG play failed")
+                                continue
+                            }
+                        }
+                    }
+                    for i in 0..song_list.len {
+                        let rect = song_rect(i, song_list.len, screen_w)
+                        let hit = ev.x >= rect.x and ev.x < rect.x + rect.w and
+                            ev.y >= rect.y and ev.y < rect.y + rect.h
+                        if hit {
+                            -- A song's button stops it if it plays. Otherwise it
+                            -- takes over from whichever song does.
+                            let was_playing = playing_song == i
+                            playing = None()
+                            playing_song = -1
+                            if not was_playing {
+                                let renderer = music.SongRenderer.new(song_list[i], audio_.spec, @local)
+                                playing = music.SongStreamer.new(renderer, music_stream, music_gain, @local)
+                                playing_song = i
+                            }
+                        }
+                    }
+                }
+            else:
+            }
+        }
+        audio_.update()
+        match playing {
+        case None:
+        else m:
+            m.update()
+        }
+
+        r.set_draw_color_float(bg)
+        r.clear()
+
+        let title = "WELCOME TO THE ASSET ZOO!"
+        let title_w = text_width(title, 40.0)
+        r.set_draw_color_float(colors.pink.shade(1.5))
+        font.write(math.Point((screen_w - title_w) * 0.5, 50.0), title, r, stroke_width=0.3, scale=40.0, space=text_space)
+        let sub = "PLEASE DO NOT FEED THE TRIANGLES. PRESS A BUTTON TO MAKE THEM SCREAM."
+        let sub_w = text_width(sub, 15.0)
+        r.set_draw_color_float(colors.sky.shade(1.5))
+        font.write(math.Point((screen_w - sub_w) * 0.5, 120.0), sub, r, stroke_width=0.2, scale=15.0, space=text_space)
+
+        let now = sdl.ticks()
+        for b, i in buttons {
+            let rect = button_rect(i, screen_w)
+            let lit = match pressed {
+                case None: false
+                else p: p == i and now - pressed_at < button_flash_ms
+            }
+            if lit {
+                r.set_blend_mode(sdl.BlendMode.blend)
+                r.set_draw_color_float(colors.pink.shade(colors.darker))
+                r.fill_rect(rect)
+            }
+            r.set_draw_color_float(colors.pink.shade(colors.dark))
+            r.rect(rect)
+            let text_w = text_width(b.name, button_text_scale)
+            let text_pos = math.Point(
+                rect.x + (rect.w - text_w) * 0.5,
+                rect.y + (rect.h - button_text_scale) * 0.5)
+            r.set_draw_color_float(colors.pink.shade(1.5))
+            font.write(text_pos, b.name, r, stroke_width=0.25, scale=button_text_scale, space=text_space)
+        }
+
+        for song, i in song_list {
+            let rect = song_rect(i, song_list.len, screen_w)
+            -- A song's button stays lit for as long as it plays.
+            if playing_song == i {
+                r.set_blend_mode(sdl.BlendMode.blend)
+                r.set_draw_color_float(colors.sky.shade(colors.darker))
+                r.fill_rect(rect)
+            }
+            r.set_draw_color_float(colors.sky.shade(colors.dark))
+            r.rect(rect)
+            let text_w = text_width(song.name, button_text_scale)
+            let text_pos = math.Point(
+                rect.x + (rect.w - text_w) * 0.5,
+                rect.y + (rect.h - button_text_scale) * 0.5)
+            r.set_draw_color_float(colors.sky.shade(1.5))
+            font.write(text_pos, song.name, r, stroke_width=0.25, scale=button_text_scale, space=text_space)
+        }
+
+        for t, i in tiles {
+            let x = grid_left + (i % columns).to_f32() * cell_w
+            let y = grid_top + (i / columns).to_f32() * cell_h
+            let label_w = text_width(t.name, label_scale)
+            r.set_draw_color_float(colors.blue.shade(1.5))
+            font.write(math.Point(x + (cell_w - label_w) * 0.5, y + 10.0), t.name, r, stroke_width=0.25, scale=label_scale, space=text_space)
+            let pos = math.Point(x + (cell_w - sprite_size) * 0.5, y + 60.0)
+            t.sprite.draw(r, pos, sprite_size, t.angle)
+        }
+        r.present()
+    }
+    panic("unreachable")
+}
+
+--- The screen rectangle of the `i`th sound button, the row centered horizontally. ---
+fun button_rect(i Int, screen_w F32) sdl.FRect {
+    let row_w = button_count.to_f32() * button_w + (button_count - 1).to_f32() * button_gap
+    let left = (screen_w - row_w) * 0.5
+    sdl.FRect(left + i.to_f32() * (button_w + button_gap), button_top, button_w, button_h)
+}
+
+--- The screen rectangle of the `i`th of `count` song buttons, the row centered horizontally. ---
+fun song_rect(i Int, count Int, screen_w F32) sdl.FRect {
+    let row_w = count.to_f32() * song_button_w + (count - 1).to_f32() * button_gap
+    let left = (screen_w - row_w) * 0.5
+    sdl.FRect(left + i.to_f32() * (song_button_w + button_gap), song_button_top, song_button_w, button_h)
+}
+
+--- The width `font.write` covers when drawing `s` at `scale`. ---
+fun text_width(s Str, scale F32) F32 {
+    let advance = scale + text_space * scale
+    s.runes_len().to_f32() * advance - text_space * scale
+}

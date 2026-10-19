@@ -231,8 +231,8 @@ const maxDepth = 8
 // Check every function of the program and return the diagnostics.
 func Analyze(prog *mir.Program) base.Diagnostics {
 	a := &analysis{
-		graphs:   map[*mir.Fun]*graph{},
-		regions:  0,
+		graphs:      map[*mir.Fun]*graph{},
+		regions:     0,
 		reported:    map[reportKey]bool{},
 		diags:       nil,
 		allocations: map[mir.Expr]*allocation{},

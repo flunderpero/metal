@@ -23,6 +23,14 @@ sdl3:
 run *args: sdl3
     {{metallc}} run {{flags}} --timing src/main.met {{args}}
 
+# Show every sprite, click one to hear its sound.
+assets-demo: sdl3
+    {{metallc}} run {{flags}} src/main.met --assets-demo
+
+# Play a song file in a loop, e.g. `just play slow_dance`. `--wav out.wav` writes it to a file instead.
+play song="soundtrack" *args: sdl3
+    {{metallc}} run {{flags}} src/music.met --song src/{{song}}.md {{args}}
+
 build: sdl3
     {{metallc}} build {{flags}} -o main src/main.met
 

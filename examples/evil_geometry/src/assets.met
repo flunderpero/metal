@@ -1,29 +1,106 @@
 use std.fs
 use local.sdl
+use local.audio
+use local.math
+
+let two_pi F32 = 6.28318531
 
 pub nocopy struct Assets {
-    pub laser &sdl.AudioBuf
+    pub fast_gunner_shot &sdl.AudioBuf
+    pub cannon_shot &sdl.AudioBuf
+    pub laser_shot &sdl.AudioBuf
+    pub missile_shot &sdl.AudioBuf
+    pub enemy_death &sdl.AudioBuf
     pub crt_band sdl.Texture
     pub crt_overlay sdl.Texture
 }
 
-pub fun Assets.load_all(r sdl.Renderer, audio_spec sdl.AudioSpec, @a Arena) !&Assets {
-    let load_audio = fun[@a, audio_spec](p fs.Path) !&sdl.AudioBuf {
-        let @local = Arena()
-        let src = try sdl.AudioBuf.load_wav(p, @local)
-        let converted = try src.convert(audio_spec, @a)
-        src.destroy()
-        converted
-    }
+pub fun Assets.load_all(r sdl.Renderer, screen_size math.IPoint, audio_spec sdl.AudioSpec, @a Arena) !&Assets {
     @a.new(Assets(
-        laser=try load_audio(fs.Path.new(b"assets/audio/laser.wav")),
-        crt_overlay=try sdl.Texture.load_bmp(fs.Path.new(b"assets/image/crt_overlay.bmp"), r),
-        crt_band=try sdl.Texture.load_bmp(fs.Path.new(b"assets/image/crt_band.bmp"), r)
+        fast_gunner_shot=audio.fast_gunner_shot(audio_spec, @a),
+        cannon_shot=audio.cannon_shot(audio_spec, @a),
+        laser_shot=audio.laser_shot(audio_spec, @a),
+        missile_shot=audio.missile_shot(audio_spec, @a),
+        enemy_death=audio.enemy_death(audio_spec, @a),
+        crt_overlay=try gen_overlay(screen_size, r),
+        crt_band=try gen_band(r)
     ))
 }
 
 pub fun Assets.destroy(a &Assets) void {
-    a.laser.destroy()
     a.crt_band.destroy()
     a.crt_overlay.destroy()
 }
+
+--- Build the CRT overlay mask: vignette * scanline * phosphor triad. ---
+fun gen_overlay(screen_size math.IPoint, r sdl.Renderer) !sdl.Texture {
+    let scanline_period F32 = 12.0   -- pixels between scanline peaks
+    let scanline_depth F32 = 0.10    -- how far the gaps darken (0 = off, 1 = black)
+    let mask_period Int = 6          -- pixels per R-G-B phosphor triad
+    let mask_depth F32 = 0.04        -- how far the unlit phosphors dim
+    let vignette_strength F32 = 0.30 -- corner darkening (0 = flat, 1 = black corners)
+
+    let @local = Arena()
+    let w = screen_size.x
+    let h = screen_size.y
+    mut buf = unsafe @local.slice_uninit.<U8>(w * h * 4)
+    let mc = mask_period / 3
+    let mask_cell = if mc < 1 { 1 } else { mc }
+    for y in 0..h {
+        let scan = 1.0 - scanline_depth * (0.5 - 0.5 * ((y.to_f32() / scanline_period) * two_pi).cos())
+        let ny = (y.to_f32() / h.to_f32()) * 2.0 - 1.0
+        for x in 0..w {
+            let nx = (x.to_f32() / w.to_f32()) * 2.0 - 1.0
+            let vig = 1.0 - vignette_strength * (nx * nx + ny * ny) * 0.5
+            let base = clamp01(vig * scan)
+            let dim = base * (1.0 - mask_depth)
+            let chan = (x / mask_cell) % 3
+            let i = (y * w + x) * 4
+            buf[i] = u8_of(if chan == 0 { base } else { dim })
+            buf[i + 1] = u8_of(if chan == 1 { base } else { dim })
+            buf[i + 2] = u8_of(if chan == 2 { base } else { dim })
+            buf[i + 3] = 255
+        }
+    }
+    sdl.Texture.from_pixels(r, w.to_i32_clamped(), h.to_i32_clamped(), buf)
+}
+
+--- Build the additive rolling sweep band: a vertical brightness pulse. ---
+fun gen_band(r sdl.Renderer) !sdl.Texture {
+    let band_w Int = 4
+    let band_h Int = 256
+    let band_peak F32 = 0.13 -- brightest point, as a fraction down the band
+    let band_head F32 = 0.13 -- rising-edge length above the peak
+    let band_tail F32 = 0.60 -- fading-tail length below the peak
+
+    fun smoothstep(x F32) F32 {
+        x * x * (3.0 - 2.0 * x)
+    }
+    let @local = Arena()
+    let w = band_w
+    let h = band_h
+    mut buf = unsafe @local.slice_uninit.<U8>(w * h * 4)
+    for y in 0..h {
+        let t = y.to_f32() / (h - 1).to_f32()
+        let d = t - band_peak
+        let n = if d < 0.0 { (0.0 - d) / band_head } else { d / band_tail }
+        let g = u8_of(smoothstep(clamp01(1.0 - n)))
+        for x in 0..w {
+            let i = (y * w + x) * 4
+            buf[i] = g
+            buf[i + 1] = g
+            buf[i + 2] = g
+            buf[i + 3] = 255
+        }
+    }
+    sdl.Texture.from_pixels(r, w.to_i32_clamped(), h.to_i32_clamped(), buf)
+}
+
+fun clamp01(v F32) F32 {
+    if v < 0.0 { 0.0 } else { if v > 1.0 { 1.0 } else { v } }
+}
+
+fun u8_of(v F32) U8 {
+    (clamp01(v) * 255.0 + 0.5).to_int_clamped().to_u8_wrapping()
+}
+

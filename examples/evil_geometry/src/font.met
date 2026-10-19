@@ -1,0 +1,694 @@
+use local.math
+use local.sdl
+
+let overhang F32 = 0.08
+
+let chars_vecs = [
+    -- A
+    bm"
+    . . c . . . d . .
+    b . . . . . . . e
+    . . . . . . . . .
+    g . . . . . . .Hf
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    A . . . . . . . i
+    ",
+    -- B
+    bm"
+    Al. . . . . b . .
+    . . . . . . . . c
+    . . . . . . . . d
+    f . . . . . eG. .
+    . . . . . . . . h
+    . . . . . . . . .
+    . . . . . . . . i
+    k . . . . . j . .
+    ",
+    -- C
+    bm"
+    . . b . . . . . A
+    c . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    d . . . . . . . .
+    . . e . . . . . g
+    ",
+    -- D
+    bm"
+    b . . . . . c . .
+    . . . . . . . . d
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . e
+    Ag. . . . . f . .
+    ",
+    -- E
+    bm"
+    . . c . . . . . d
+    b . . . . . . . .
+    . . . . . . . . .
+    E . . . . . f . .
+    . . . . . . . . .
+    . . . . . . . . .
+    AG. . . . . . . .
+    . . h . . . . . i
+    ",
+    -- F
+    bm"
+    . . c . . . . . d
+    b . . . . . . . .
+    . . . . . . . . .
+    E . . . . . f . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    A . . . . . . . .
+    ",
+    -- G
+    bm"
+    . . b . . . . . A
+    c . . . . . . . .
+    . . . . . . . . .
+    . . . i . . . . h
+    . . . . . . . . .
+    . . . . . . . . .
+    d . . . . . . . .
+    . . e . . . . . g
+    ",
+    -- H
+    bm"
+    b . . . . . . . C
+    . . . . . . . . .
+    . . . . . . . . .
+    H . . . . . . . i
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    A . . . . . . . d
+    ",
+    -- I
+    bm"
+    . A . . C . . b .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . e . . dF. . g .
+    ",
+    -- J
+    bm"
+    . . . . . . . A .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . b .
+    . d . . . c . . .
+    ",
+    -- K
+    bm"
+    A . . . . . . . f
+    . . . . . . . . e
+    . . . . . . . . .
+    C . . . . . dG. .
+    . . . . . . . . .
+    . . . . . . . . h
+    . . . . . . . . .
+    b . . . . . . . i
+    ",
+    -- L
+    bm"
+    A . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    b . . . . . . . .
+    . . c . . . . . d
+    ",
+    -- M
+    bm"
+    b . . . . . . . d
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . c . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    A . . . . . . . e
+    ",
+    -- N
+    bm"
+    b . . . . . . . D
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . c
+    . . . . . . . . .
+    . . . . . . . . .
+    A . . . . . . . e
+    ",
+    -- O
+    bm"
+    . . Ai. . . b . .
+    h . . . . . . . c
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    g . . . . . . . d
+    . . f . . . e . .
+    ",
+    -- P
+    bm"
+    b . . . . . c . .
+    . . . . . . . . d
+    . . . . . . . . e
+    g . . . . . f . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    A . . . . . . . .
+    ",
+    -- Q
+    bm"
+    . . Ai. . . b . .
+    h . . . . . . . c
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . J . . . .
+    g . . . . . . . d
+    . . f . . . e . k
+    ",
+    -- R
+    bm"
+    b . . . . . c . .
+    . . . . . . . . d
+    . . . . . . . . e
+    g . . . . . fH. .
+    . . . . . . . . .
+    . . . . . . . . i
+    . . . . . . . . .
+    A . . . . . . . j
+    ",
+    -- S
+    bm"
+    . . b . . . . . A
+    c . . . . . . . .
+    d . . . . . . . .
+    . . e . . . f . .
+    . . . . . . . . g
+    . . . . . . . . .
+    . . . . . . . . h
+    j . . . . . i . .
+    ",
+    -- T
+    bm"
+    A . . . C . . . b
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . d . . . .
+    ",
+    -- U
+    bm"
+    A . . . . . . . f
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    b . . . . . . . e
+    . . c . . . d . .
+    ",
+    -- V
+    bm"
+    A . . . . . . . e
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    b . . . . . . . d
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . c . . . .
+    ",
+    -- W
+    bm"
+    A . . . . . . . g
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    b . . . d . . . f
+    . . . . . . . . .
+    . . . . . . . . .
+    . . c . . . e . .
+    ",
+    -- X
+    bm"
+    A . . . . . . . E
+    . . . . . . . . .
+    b . . . . . . . f
+    . . . . . . . . .
+    . . . . . . . . .
+    g . . . . . . . c
+    . . . . . . . . .
+    h . . . . . . . d
+    ",
+    -- Y
+    bm"
+    A . . . . . . . E
+    . . . . . . . . .
+    b . . . . . . . f
+    . . . . . . . . .
+    . . . . cg. . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . d . . . .
+    ",
+    -- Z
+    bm"
+    A . . . . . . . b
+    . . . . . . . . .
+    . . . . . . . . c
+    . . . . . . . . .
+    . . . . . . . . .
+    d . . . . . . . .
+    . . . . . . . . .
+    e . . . . . . . f
+    ",
+    -- 0
+    bm"
+    . . Ai. . . b . .
+    h . . . . . . .cJ
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    gk. . . . . . . d
+    . . f . . . e . .
+    ",
+    -- 1
+    bm"
+    . . . . b . . . .
+    . . . . . . . . .
+    . A . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . D . . c . . e .
+    ",
+    -- 2
+    bm"
+    A . . . . . b . .
+    . . . . . . . . c
+    . . . . . . . . d
+    . . f . . . e . .
+    g . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    h . . . . . . . i
+    ",
+    -- 3
+    bm"
+    A . . . . . b . .
+    . . . . . . . . c
+    . . . . . . . . d
+    . . f . . . eG. .
+    . . . . . . . . h
+    . . . . . . . . .
+    . . . . . . . . i
+    k . . . . . j . .
+    ",
+    -- 4
+    bm"
+    . . . . . . b . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    c . . . . . . . d
+    . . . . . . . . .
+    . . . . . . A . .
+    ",
+    -- 5
+    bm"
+    b . . . . . . . A
+    . . . . . . . . .
+    . . . . . . . . .
+    c . . . . . d . .
+    . . . . . . . . e
+    . . . . . . . . .
+    . . . . . . . . f
+    h . . . . . g . .
+    ",
+    -- 6
+    bm"
+    . . b . . . . . A
+    c . . . . . . . .
+    . . . . . . . . .
+    j . . . . . i . .
+    . . . . . . . . h
+    . . . . . . . . .
+    d . . . . . . . g
+    . . e . . . f . .
+    ",
+    -- 7
+    bm"
+    A . . . . . . . b
+    . . . . . . . . .
+    . . . . . . . . c
+    . . . . . . . . .
+    . . . . d . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . e . . . .
+    ",
+    -- 8
+    bm"
+    . . Aq. . . b . .
+    p . . . . . . . c
+    o . . . . . . . d
+    . . fN. . . em. .
+    g . . . . . . . l
+    . . . . . . . . .
+    h . . . . . . . k
+    . . i . . . j . .
+    ",
+    -- 9
+    bm"
+    . . f . . . e . .
+    g . . . . . . . d
+    . . . . . . . . .
+    h . . . . . . . .
+    . . i . . . . . j
+    . . . . . . . . .
+    . . . . . . . . c
+    A . . . . . b . .
+    ",
+    -- +
+    bm"
+    . . . . . . . . .
+    . . . . A . . . .
+    . . . . . . . . .
+    . C . . . . . d .
+    . . . . . . . . .
+    . . . . b . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    ",
+    -- -
+    bm"
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . A . . . . . b .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    ",
+    -- *
+    bm"
+    . . . . A . . . .
+    . C . . . . . f .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . E . . . . . d .
+    . . . . b . . . .
+    . . . . . . . . .
+    ",
+    -- ?
+    bm"
+    . . c . . . d . .
+    b . . . . . . . e
+    A . . . . . . . f
+    . . . . h . g . .
+    . . . . i . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . Jk. . . .
+    ",
+    -- !
+    bm"
+    . . . . A . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . b . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . Cd. . . .
+    ",
+    -- .
+    bm"
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . Ab. . . .
+    ",
+    -- ,
+    bm"
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . A . . . .
+    . . . . b . . . .
+    . . c . . . . . .
+    ",
+    -- ~ heart. The outline gives the diagonal edges, the rows fill it.
+    bm"
+    . c b . . . j i .
+    d . . . . . . . h
+    . L . . Ak. . m .
+    e N . . . . . o g
+    . . P . . . q . .
+    . . . R . s . . .
+    . . . . . . . . .
+    . . . . f . . . .
+    ",
+    -- @ filled circle. The outline gives the diagonal edges, the rows fill it.
+    bm"
+    . . Ai. . . b . .
+    . . J . . . k . .
+    h L . . . . . m c
+    . N . . . . . o .
+    . P . . . . . q .
+    g R . . . . . s d
+    . . T . . . u . .
+    . . f . . . e . .
+    ",
+    -- :
+    bm"
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . Ab. . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . . . . . .
+    . . . . Cd. . . .
+    ",
+
+]
+
+let chars = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+-*?!.,~@"
+
+--- Draw `s` with its top-left corner at `pos`, or its top-right corner when `align_right`.
+
+    `stroke_width` and `space` are factors of `scale`, not pixel values. ---
+pub fun write(pos math.Point, s Str, r sdl.Renderer, stroke_width F32=0.1, scale F32=20.0, space F32=0.1, align_right Bool = false) void {
+    let advance = scale + space * scale
+    mut pos = pos
+    if align_right {
+        -- The last glyph's trailing space is not part of the text.
+        pos.x -= s.runes_len().to_f32() * advance - space * scale
+    }
+    for c in s.iter() {
+        write_char(pos, c, r, stroke_width, scale)
+        pos.x += advance
+    }
+
+}
+
+--- `stroke_width` is a factor of `scale`, not a pixel value. ---
+pub fun write_char(pos math.Point, c Rune, r sdl.Renderer, stroke_width F32=0.1, scale F32=20.0) void {
+    let idx = try glyph_index(c) else { return void }
+    let g = parse_glyph(chars_vecs[idx])
+    r.set_blend_mode(sdl.BlendMode.add)
+    draw_glyph(r, g, pos, scale, stroke_width * scale)
+}
+
+--- The index into `chars_vecs` for the glyph drawing `c`, if the font defines one. ---
+fun glyph_index(c Rune) ?Int {
+    for i in 0..chars.len {
+        if chars[i].to_u32() == c.to_u32() {
+            return i
+        }
+    }
+    None()
+}
+
+--- A glyph's vertices, in path order (`A` down the alphabet), normalized to
+    fill 0..1 on both axes.
+
+    `is_start[i]` means vertex `i` begins a new
+    subpath: nothing is drawn between it and vertex `i - 1`. ---
+struct GlyphPath {
+    points [26]math.Point
+    is_start [26]Bool
+    count Int
+}
+
+--- Parse a glyph's source grid into a `GlyphPath`.
+
+    Lowercase letters connect
+    to the previous vertex in alphabetical order; uppercase letters start a
+    new subpath. Two letters glued together with no space between them (e.g.
+    `dF`) land on the same vertex slot. ---
+fun parse_glyph(grid []U8) GlyphPath {
+    --- `A`/`a` through `Z`/`z` mapped to 0..26, case-insensitively. ---
+    fun letter_index(b U8) Int {
+        if b >= 'a' { (b - 'a').to_int() } else { (b - 'A').to_int() }
+    }
+
+    mut cell_col = [26 of F32(0.0)]
+    mut cell_row = [26 of F32(0.0)]
+    mut present = [26 of false]
+    mut cell_is_start = [26 of false]
+
+    mut col = 0
+    mut row = 0
+    mut token_started = false
+    mut prev_letter = false
+    -- A cell holds at most 2 glued letters (e.g. `dF`); a 3rd letter with no
+    -- separator (e.g. the `g` in `dFg`) starts the next cell.
+    mut letters_in_cell = 0
+    -- The grid's own width/height (from the first row's column count and the
+    -- total row count), not each glyph's own used-cell bounding box: a glyph
+    -- deliberately narrower than the grid (e.g. `I`) should keep its margin
+    -- instead of being stretched to fill 0..1.
+    mut cols = 0
+    mut row0_done = false
+    for b in grid {
+        when b {
+        case '\n':
+            if not row0_done {
+                cols = col + 1
+                row0_done = true
+            }
+            row += 1
+            col = 0
+            token_started = false
+            prev_letter = false
+            letters_in_cell = 0
+        case ' ':
+            if token_started { col += 1 }
+            token_started = false
+            prev_letter = false
+            letters_in_cell = 0
+        case '.':
+            if token_started { col += 1 }
+            token_started = true
+            prev_letter = false
+            letters_in_cell = 0
+        else:
+            if token_started and (not prev_letter or letters_in_cell >= 2) {
+                col += 1
+                letters_in_cell = 0
+            }
+            let li = letter_index(b)
+            cell_col[li] = col.to_f32()
+            cell_row[li] = row.to_f32()
+            present[li] = true
+            cell_is_start[li] = b <= 'Z'
+            token_started = true
+            prev_letter = true
+            letters_in_cell += 1
+        }
+    }
+    if not row0_done { cols = col + 1 }
+    let rows = row + 1
+    let span_x = if cols > 1 { (cols - 1).to_f32() } else { F32(1.0) }
+    let span_y = if rows > 1 { (rows - 1).to_f32() } else { F32(1.0) }
+
+    mut points = [26 of math.Point(0.0, 0.0)]
+    mut is_start = [26 of false]
+    mut count = 0
+    for k in 0..26 {
+        if not present[k] { continue }
+        let nx = cell_col[k] / span_x
+        let ny = cell_row[k] / span_y
+        points[count] = math.Point(nx, ny)
+        is_start[count] = cell_is_start[k]
+        count += 1
+    }
+    GlyphPath(points, is_start, count)
+}
+
+--- Draw `g`, placed at `pos` and sized `scale`, as straight strokes between
+    its consecutive vertices. ---
+fun draw_glyph(r sdl.Renderer, g GlyphPath, pos math.Point, scale F32, stroke_width F32) void {
+    for i in 1..g.count {
+        if g.is_start[i] { continue }
+        let p0 = math.Point(pos.x + g.points[i - 1].x * scale, pos.y + g.points[i - 1].y * scale)
+        let p1 = math.Point(pos.x + g.points[i].x * scale, pos.y + g.points[i].y * scale)
+        let straight = p0.x == p1.x or p0.y == p1.y
+        let ext = if straight { stroke_width * 0.5 } else { overhang * scale }
+        draw_stroke(r, p0, p1, stroke_width, ext)
+    }
+}
+
+--- A solid rectangle from `p0` to `p1`, `stroke_width` wide, extended by
+    `ext` at each end.
+
+    Diagonal strokes read heavier than horizontal/vertical ones at the same
+    width, so the width is thinned slightly toward 45 degrees to stay
+    optically even. ---
+fun draw_stroke(r sdl.Renderer, p0 math.Point, p1 math.Point, stroke_width F32, ext F32) void {
+    let dx = p1.x - p0.x
+    let dy = p1.y - p0.y
+    let len = (dx * dx + dy * dy).sqrt()
+    -- A zero-length stroke is a dot: any direction gives the same square.
+    let ux = if len == F32(0.0) { F32(1.0) } else { dx / len }
+    let uy = if len == F32(0.0) { F32(0.0) } else { dy / len }
+    let angle = dy.atan2(dx)
+    let diag = (angle * 2.0).sin().abs()
+    let hw = stroke_width * (1.0 - 0.15 * diag) * 0.5
+    let ox = 0.0 - uy * hw
+    let oy = ux * hw
+    let ex0 = math.Point(p0.x - ux * ext, p0.y - uy * ext)
+    let ex1 = math.Point(p1.x + ux * ext, p1.y + uy * ext)
+    let color = r.get_draw_color_float()
+    let tc = sdl.FPoint(0.0, 0.0)
+    let a = sdl.FPoint(ex0.x + ox, ex0.y + oy)
+    let b = sdl.FPoint(ex0.x - ox, ex0.y - oy)
+    let c = sdl.FPoint(ex1.x - ox, ex1.y - oy)
+    let d = sdl.FPoint(ex1.x + ox, ex1.y + oy)
+    let tris = [
+        sdl.Vertex(a, color, tc), sdl.Vertex(b, color, tc), sdl.Vertex(c, color, tc),
+        sdl.Vertex(a, color, tc), sdl.Vertex(c, color, tc), sdl.Vertex(d, color, tc),
+    ]
+    r.geometry(tris[..])
+}

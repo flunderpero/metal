@@ -42,34 +42,10 @@ pub fun Grid.is_outside(g &Grid, pos math.IPoint) Bool {
     pos.x < 0 or pos.y < 0 or pos.x >= g.size.x or pos.y >= g.size.y
 }
 
-pub fun Grid.has_towers_in_rect(g &Grid, tl math.IPoint, br math.IPoint) Bool {
-    mut y1 = tl.y
-    mut y2 = br.y
-    if y1 > y2 {
-        let t = y2
-        y2 = y1
-        y1 = t
-    }
-    mut x1 = tl.x
-    mut x2 = br.x
-    if x1 > x2 {
-        let t = x2
-        x2 = x1
-        x1 = t
-    }
-    for y in y1..=y2 {
-        for x in x1..=x2 {
-            if g.tiles[y * g.size.x + x] == TileKind.tower {
-                return true
-            }
-        }
-    }
-    false
-}
+--- Test the straight segment between the tile centers `a` and `b` instead of 
+    their whole bounding box:
 
---- A drop-in replacement for `has_towers_in_rect` that tests the straight
-    segment between the tile centers `a` and `b` instead of their whole bounding
-    box: a boxed tower only blocks when its perpendicular distance to the line
+    A boxed tower only blocks when its perpendicular distance to the line
     is under `los_clearance`, so towers off in the corners no longer veto a
     clear diagonal. ---
 pub fun Grid.has_towers_on_segment(g &Grid, a math.IPoint, b math.IPoint) Bool {
@@ -87,16 +63,13 @@ pub fun Grid.has_towers_on_segment(g &Grid, a math.IPoint, b math.IPoint) Bool {
         x2 = x1
         x1 = t
     }
-    let dx = b.x - a.x
-    let dy = b.y - a.y
-    let max_cross_sq = los_clearance * los_clearance * (dx * dx + dy * dy).to_f32()
+    let seg = math.Vec2((b.x - a.x).to_f32(), (b.y - a.y).to_f32())
+    let max_cross_sq = los_clearance * los_clearance * seg.len_sq()
     for y in y1..=y2 {
         for x in x1..=x2 {
             if g.tiles[y * g.size.x + x] != TileKind.tower { continue }
-            -- `cross` is twice the signed area of triangle (a, b, tower), which
-            -- equals |segment| times the tower's perpendicular distance to it.
-            let cross = dx * (y - a.y) - dy * (x - a.x)
-            if (cross * cross).to_f32() < max_cross_sq { return true }
+            let cross = seg.cross(math.Vec2((x - a.x).to_f32(), (y - a.y).to_f32()))
+            if cross * cross < max_cross_sq { return true }
         }
     }
     false

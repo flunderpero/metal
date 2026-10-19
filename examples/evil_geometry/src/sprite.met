@@ -4,9 +4,9 @@ use stdmath = std.math
 
 -- Brightness levels for FColer.shade(), as a fraction of the base luminance.
 pub let light F32 = 1.0
-pub let dark F32 = 0.5
-pub let darker F32 = 0.22
-pub let darkest F32 = 0.1
+pub let dark F32 = 0.55
+pub let darker F32 = 0.18
+pub let darkest F32 = 0.05
 
 --- Outline thickness, in box units. ---
 let stroke_width F32 = 0.075
@@ -38,7 +38,13 @@ pub struct Sprites {
 }
 
 pub fun Sprites.new(@a Arena) Sprites {
-    let base = Sprite.new([rect(0.85, 0.85, gray.shade(darkest), gray.shade(darker))][..], @a)
+    let base = Sprite.new([
+        rect(0.85, 0.85, gray.shade(dark), gray.shade(darkest)),
+        circle(6, gray.shade(light), gray.shade(darkest)).scale(0.12).offset(-0.7, -0.7),
+        circle(6, gray.shade(light), gray.shade(darkest)).scale(0.12).offset(0.7, -0.7),
+        circle(6, gray.shade(light), gray.shade(darkest)).scale(0.12).offset(-0.7, 0.7),
+        circle(6, gray.shade(light), gray.shade(darkest)).scale(0.12).offset(0.7, 0.7),
+    ][..], @a)
     Sprites(
         health_bar = Sprite.new([
             rect(1.0, 0.10, red.shade(darker), red.shade(darkest)).offset(0.0, -1.0)
@@ -55,37 +61,63 @@ pub fun Sprites.new(@a Arena) Sprites {
             rect(0.05, 0.5, teal.shade(light), teal.shade(light)).scale(1.0).offset(0.20, 0.0),
             rect(0.05, 0.5, teal.shade(light), teal.shade(light)).scale(1.0).offset(-0.20, 0.0),
         ][..], @a),
-        laser_shot  = Sprite.new([star(8, 0.5, yellow.shade(light), yellow.shade(dark)).scale(0.3)][..], @a),
-        missile_shot  = Sprite.new([star(8, 0.5, yellow.shade(light), yellow.shade(dark)).scale(0.3)][..], @a),
+        laser_shot = Sprite.new([
+            -- core beam
+            rect(0.20, 100.0, white.opacity(0.5), sky.shade(light).opacity(0.5)).offset(0.0, -100.0),
+            -- "halo": wider, dim, additive so it only brightens what it crosses.
+            rect(
+                0.35,
+                100.0,
+                sky.shade(light).opacity(0.35),
+                sky.shade(light).opacity(0.35)
+            ).offset(0.0, -100.0).blend(sdl.BlendMode.add),
+        ][..], @a),
+
+        -- Missile: a warhead nose over a fuselage, swept tail fins, and an additive
+        -- exhaust flame, all pointing forward (-y).
+        missile_shot = Sprite.new([
+            -- Exhaust flame, additive so it only brightens the dark field behind the tail.
+            circle(3, orange.shade(light).opacity(0.6), orange.shade(light).opacity(0.6))
+                .scale(0.22).rotate(stdmath.pi.to_f32()).offset(0.0, 0.5).blend(sdl.BlendMode.add),
+            circle(3, yellow.shade(light).opacity(0.85), yellow.shade(light).opacity(0.85))
+                .scale(0.12).rotate(stdmath.pi.to_f32()).offset(0.0, 0.42).blend(sdl.BlendMode.add),
+            -- Fins solid (fill == stroke) so the outline inset never eats the thin blades.
+            rect(0.045, 0.15, red.shade(dark), red.shade(dark)).rotate(-0.45).offset(-0.13, 0.24),
+            rect(0.045, 0.15, red.shade(dark), red.shade(dark)).rotate(0.45).offset(0.13, 0.24),
+            rect(0.13, 0.30, gray.shade(light), slate.shade(darkest)).scale_stroke(0.5).offset(0.0, 0.04),
+            rect(0.13, 0.03, slate.shade(darker), slate.shade(darker)).offset(0.0, -0.14),
+            circle(3, red.shade(light), red.shade(darker)).scale(0.15).scale_stroke(0.5).offset(0.0, -0.32),
+        ][..], @a),
 
         -- Cannon: a hub and a single barrel.
         cannon_base = base,
         cannon_turret = Sprite.new([
-            circle(15, blue.shade(dark), blue.shade(darkest)).scale(0.6),
-            rect(0.5, 1.2, blue.shade(light), blue.shade(darkest)).scale(0.4).offset(0.0, -0.35),
-            rect(0.5, 0.4, slate.shade(darkest), blue.shade(light)).scale(0.4).offset(0.0, -0.75),
-            circle(15, blue.shade(darker), blue.shade(light)).scale(0.3),
+            circle(15, teal.shade(dark), teal.shade(darkest)).scale(0.6),
+            rect(0.5, 1.2, teal.shade(light), teal.shade(darkest)).scale(0.4).offset(0.0, -0.35),
+            rect(0.5, 0.4, slate.shade(darkest), teal.shade(light)).scale(0.4).offset(0.0, -0.75),
+            circle(15, teal.shade(darkest), teal.shade(light)).scale(0.3),
         ][..], @a).scale(1.35, 1.35, unsafe @a.slice_uninit.<Shape>(16)),
 
         -- Fast gunner: twin barrels.
         fast_gunner_base = base,
         fast_gunner_turret = Sprite.new([
-            circle(6, teal.shade(dark), teal.shade(darkest)).scale(0.65),
-            rect(0.3, 1.2, teal.shade(light), teal.shade(darkest)).scale(0.4).offset(-0.20, -0.35),
-            rect(0.3, 1.2, teal.shade(light), teal.shade(darkest)).scale(0.4).offset(0.20, -0.35),
-            rect(0.3, 0.4, slate.shade(darkest), teal.shade(light)).scale(0.4).offset(-0.20, -0.75),
-            rect(0.3, 0.4, slate.shade(darkest), teal.shade(light)).scale(0.4).offset(0.20, -0.75),
-            circle(6, teal.shade(darkest), teal.shade(light)).scale(0.35),
+            circle(6, pink.shade(dark), pink.shade(darkest)).scale(0.65),
+            rect(0.3, 1.2, pink.shade(light), pink.shade(darkest)).scale(0.4).offset(-0.20, -0.35),
+            rect(0.3, 1.2, pink.shade(light), pink.shade(darkest)).scale(0.4).offset(0.20, -0.35),
+            rect(0.3, 0.4, slate.shade(darkest), pink.shade(light)).scale(0.4).offset(-0.20, -0.75),
+            rect(0.3, 0.4, slate.shade(darkest), pink.shade(light)).scale(0.4).offset(0.20, -0.75),
+            circle(6, pink.shade(darker), pink.shade(light)).scale(0.35),
         ][..], @a).scale(1.35, 1.35, unsafe @a.slice_uninit.<Shape>(16)),
 
-        -- Laser: a stack of tapering rings, like a coil.
-        laser_base = base,
+        -- Laser: a square emitter mount and a coil turret.
+        laser_base=base,
         laser_turret = Sprite.new([
-            rect(1.0, 1.0, orange.shade(light), orange.shade(darker)).scale(0.45),
-            circle(10, gray.shade(light), orange.shade(dark)).scale(0.35),
-            circle(10, gray.shade(light), orange.shade(dark)).scale(0.35).offset(0.0, -0.20),
-            circle(10, gray.shade(light), orange.shade(dark)).scale(0.35).offset(0.0, -0.40),
-            circle(10, gray.shade(light), orange.shade(dark)).scale(0.35).offset(0.0, -0.60),
+            -- rect(0.8, 0.8, sky.shade(darkest), sky.shade(darkest)).scale(0.5),
+            circle(10, sky.shade(dark), sky.shade(darker)).scale(0.36).scale_stroke(1.5).offset(0.0, 0.18),
+            circle(10, sky.shade(dark), sky.shade(darker)).scale(0.36).scale_stroke(1.5),
+            circle(10, sky.shade(dark), sky.shade(darker)).scale(0.36).scale_stroke(1.5).offset(0.0, -0.18),
+            circle(10, sky.shade(dark), sky.shade(darker)).scale(0.36).scale_stroke(1.5).offset(0.0, -0.36),
+            circle(10, white.opacity(0.9), sky.shade(light)).blend(sdl.BlendMode.add).scale(0.36).offset(0.0, -0.54),
         ][..], @a).scale(1.35, 1.35, unsafe @a.slice_uninit.<Shape>(16)),
 
         -- Missile: a heavier twin barrel with thick round caps.
@@ -115,6 +147,7 @@ pub struct Shape {
     stroke sdl.FColor
     weight F32
     boxy Bool   -- true: the outline insets straight along the axes (rectangles)
+    blend_mode sdl.BlendMode
 }
 
 --- A sprite is one or more shapes, drawn on top of each other. ---
@@ -137,7 +170,7 @@ pub fun Sprite.scale(sp Sprite, fx F32, fy F32, buf []mut Shape) Sprite {
         for j in 0..s.count {
             pts[j] = [s.points[j][0] * fx, s.points[j][1] * fy]
         }
-        buf[k] = Shape(pts, s.count, s.scale_, [s.offset_[0] * fx, s.offset_[1] * fy], s.fill, s.stroke, s.weight, s.boxy)
+        buf[k] = Shape(pts, s.count, s.scale_, [s.offset_[0] * fx, s.offset_[1] * fy], s.fill, s.stroke, s.weight, s.boxy, s.blend_mode)
     }
     Sprite(buf[0..sp.shapes.len])
 }
@@ -151,9 +184,13 @@ pub fun Sprite.draw(s Sprite, r sdl.Renderer, pos math.Point, size F32, angle F3
     for s in s.shapes {
         -- The full shape in the stroke color, then the fill pulled in by the
         -- shape's stroke weight, leaving a uniform outline.
+        r.set_blend_mode(s.blend_mode)
         fan(r, s, center, radius, cos, sin, s.stroke, 0.0)
         fan(r, s, center, radius, cos, sin, s.fill, s.weight)
     }
+    -- The draw blend mode is shared renderer state, so reset it or a shape's mode
+    -- leaks into whatever is drawn next.
+    r.set_blend_mode(sdl.BlendMode.blend)
 }
 
 -- The factories below fill the virtual [-1, 1] box. Resize and place a shape
@@ -166,7 +203,7 @@ fun circle(sides Int, fill sdl.FColor, stroke sdl.FColor) Shape {
         let a = k.to_f32() * step
         pts[k] = [a.sin(), 0.0 - a.cos()]
     }
-    Shape(pts, sides, 1.0, [0.0, 0.0], fill, stroke, stroke_width, false)
+    Shape(pts, sides, 1.0, [0.0, 0.0], fill, stroke, stroke_width, false, sdl.BlendMode.blend)
 }
 
 --- A star shape with `spikes` points.
@@ -181,7 +218,7 @@ fun star(spikes Int, inner F32, fill sdl.FColor, stroke sdl.FColor) Shape {
         let radius = if k % 2 == 0 { F32(1.0) } else { inner }
         pts[k] = [a.sin() * radius, 0.0 - a.cos() * radius]
     }
-    Shape(pts, count, 1.0, [0.0, 0.0], fill, stroke, stroke_width, false)
+    Shape(pts, count, 1.0, [0.0, 0.0], fill, stroke, stroke_width, false, sdl.BlendMode.blend)
 }
 
 --- A rectangle reaching `w`/`h` from the center, so 1.0 fills the box edge. ---
@@ -191,17 +228,17 @@ fun rect(w F32, h F32, fill sdl.FColor, stroke sdl.FColor) Shape {
     pts[1] = [w, 0.0 - h]
     pts[2] = [w, h]
     pts[3] = [0.0 - w, h]
-    Shape(pts, 4, 1.0, [0.0, 0.0], fill, stroke, stroke_width, true)
+    Shape(pts, 4, 1.0, [0.0, 0.0], fill, stroke, stroke_width, true, sdl.BlendMode.blend)
 }
 
 --- A copy of the shape with its size multiplied by `f`. ---
 fun Shape.scale(s Shape, f F32) Shape {
-    Shape(s.points, s.count, s.scale_ * f, s.offset_, s.fill, s.stroke, s.weight, s.boxy)
+    Shape(s.points, s.count, s.scale_ * f, s.offset_, s.fill, s.stroke, s.weight, s.boxy, s.blend_mode)
 }
 
 --- A copy of the shape shifted by `x`, `y` within the sprite. ---
 fun Shape.offset(s Shape, x F32, y F32) Shape {
-    Shape(s.points, s.count, s.scale_, [s.offset_[0] + x, s.offset_[1] + y], s.fill, s.stroke, s.weight, s.boxy)
+    Shape(s.points, s.count, s.scale_, [s.offset_[0] + x, s.offset_[1] + y], s.fill, s.stroke, s.weight, s.boxy, s.blend_mode)
 }
 
 --- A copy of the shape with its points turned by `angle` radians. ---
@@ -214,12 +251,18 @@ fun Shape.rotate(s Shape, angle F32) Shape {
         let y = s.points[k][1]
         pts[k] = [x * cos - y * sin, x * sin + y * cos]
     }
-    Shape(pts, s.count, s.scale_, s.offset_, s.fill, s.stroke, s.weight, s.boxy)
+    Shape(pts, s.count, s.scale_, s.offset_, s.fill, s.stroke, s.weight, s.boxy, s.blend_mode)
 }
 
 --- A copy of the shape with its outline weight multiplied by `f`. ---
 fun Shape.scale_stroke(s Shape, f F32) Shape {
-    Shape(s.points, s.count, s.scale_, s.offset_, s.fill, s.stroke, s.weight * f, s.boxy)
+    Shape(s.points, s.count, s.scale_, s.offset_, s.fill, s.stroke, s.weight * f, s.boxy, s.blend_mode)
+}
+
+--- A copy of the shape drawn with blend mode `b`, e.g. `add` to brighten what is
+    under it instead of covering it. ---
+fun Shape.blend(s Shape, b sdl.BlendMode) Shape {
+    Shape(s.points, s.count, s.scale_, s.offset_, s.fill, s.stroke, s.weight, s.boxy, b)
 }
 
 --- Fill one shape with `color`, pulled in from the edge by `width`.
@@ -287,6 +330,7 @@ fun fan(r sdl.Renderer, s Shape, center sdl.FPoint, radius F32, cos F32, sin F32
 -- pub let slate = sdl.FColor(0.340, 0.370, 0.460, 1.000)
 
 -- Poppy palette, bright base hues. Darken with shade(hue, level).
+pub let white = sdl.FColor(1.0, 1.0, 1.0, 1.000)
 pub let red = sdl.FColor(0.990, 0.324, 0.349, 1.000)
 pub let orange = sdl.FColor(0.987, 0.484, 0.228, 1.000)
 pub let yellow = sdl.FColor(0.987, 0.753, 0.228, 1.000)

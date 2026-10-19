@@ -1,0 +1,21 @@
+use std.test
+use local.math
+
+fun main() void {
+    let @local = Arena()
+    let suite = test.Suite.new("math", @local)
+
+    suite.test("PRNG", fun() !void {
+        mut sut = math.PRNG.new(1)
+
+        try test.eq(U32(270369), sut.next_u32())
+        try test.eq(U32(67634689), sut.next_u32())
+
+        -- Check F32 with the same seed.
+        sut = math.PRNG.new(1)
+        try test.eq(F32(6.29425048828125e-05), sut.next_f32())
+        try test.eq(F32(0.015747427940368652), sut.next_f32())
+    })
+
+    _ = suite.run()
+}

@@ -1,16 +1,19 @@
 use local.grid
 use local.sim
 use local.math
+use local.music
+use std.fs
 
 pub shape Level {
     pub fun Level.update(l &mut Level) void
     pub fun Level.sim(l &Level) &mut sim.Sim
+    pub fun Level.song(l &Level, @a Arena) !music.Song
 }
 
 struct Wave {
     kind sim.EnemyKind
     speed F32
-    health Int
+    health F32
     num Int
     spawn_at math.IPoint
     spawn_rate Int
@@ -26,54 +29,30 @@ pub struct Level1 {
 
 pub fun Level1.new(@a Arena) &mut Level1 {
     let walls = [
-        b". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .",
-        b". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .",
-        b". . w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w . .",
-        b"w w w . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . w . .",
-        b". . . . . . . . . . . . . . . . . . . . . . . . . . . . w . . w . w . .",
-        b". . . . . . . . c . f . l . m . . . . . . . . . . . . w . . w . . w . .",
-        b". . . . . . . . . . . . . . . . . . . . . . . . . . w . . w . . . w . .",
-        b"w w w w w w w w w w w w w w w w w w w w w w w w w w . . . . . . . w . .",
-        b". . w . . . . . . . . . w . . . . . . . . . . . . . . . . . . . . w . .",
-        b". . w . . . . . . . . . w . . . . . . . . . . . . . . . . . . . . w . .",
-        b". . w . . . . . . . . . w . . . . . . . . . . . . . . . . . . . . w . .",
-        b". . w . . . . . . . . . w . w w w w w w w w w w w w w w w w w w w w . .",
-        b". . w . . . . . . . . . w . w . . . . . . w . . . . . . . . . . . w . .",
-        b". . w . . . . . . . . . . . w . . w . . . w . . . . . . . . . . . w . .",
-        b". . w . . . . . . w w w w w w . . w . . . w . . . . . . . . . . . w . .",
-        b". . w . . . . . . . . . . . w . . w . . . w . . . . . . . . . . . w . .",
-        b". . w . . . . . . . . . . . w . . w . . . w . . . . . w . . . . . w . .",
-        b". . w . . . . . . . . . . . . . . w . . . w . . . . . w . . . . . w . .",
-        b". . w . . . . . . . . . . . . . . w . . . . . . . . . w . . . . . w . .",
-        b". . w w w w w w w w w w w w w w w w w w w w w w w w w w . . . w w w . .",
-        b". . . . . . . . . . . . . . . . . . . . . . . . . . . w . . . . . w . .",
-        b". . . . . . . . . . . . . . . . . . . . . . . . . . . w . . . E . w . .",
+        b". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .",
+        b". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .",
+        b". . w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w . .",
+        b"w w w . . . . . . . . . . . m . . . . . . . . . . . . . . . . . . . . w . .",
+        b". . . . . . . . . . f . . . . . . . . . . . . . . . . . . . w . . w . w . .",
+        b". . . . . . . . c . . . . . . . . . . . . . . . . . . . . w . . w . . w . .",
+        b". . . . . . . . . . . . l . . . . . . . . . . . . . . . w . . w . . . w . .",
+        b"w w w w w w w w w w w w w w w w w w w w w w w w w w w w . . . . . . . w . .",
+        b". . w . . . . . . . . . w . . . . . . . . . . . . . . . . . . . . . . w . .",
+        b". . w . . . . . . . . . w . . . . . . . . . . . . . . . . . . . . . . w . .",
+        b". . w . . . . . . . . . w . . . . . . . . . . . . . . . . . . . . . . w . .",
+        b". . w . . . . . . . . . w . w w w w w c c c w w w w w w w w w w w w w w . .",
+        b". . w . . . . . . . . . w . w . . . . . . w . . . . . . . . . . . . . w . .",
+        b". . w . . . . . . . . . . . w . . m . . . f . . . . . . . . . . . . . w . .",
+        b". . w . . . . . . w w w w w w . . m . . . f . . . . . . . . . . . . . w . .",
+        b". . w . . . . . . . . . . . w . . m . . . f . . . . . . . . . . . . . w . .",
+        b". . w . . . . . . . . . . . w . . w . . . w . . . . . w . . . . . . . w . .",
+        b". . w . . . . . . . . . . . . . . w . . . w . . . . . w . . . . . . . w . .",
+        b". . w . . . . . . . . . . . . . . w . . . . . . . . . w . . . . . . . w . .",
+        b". . w w w w w w c c c w w w w w w w w w w w w w w w w w . . . . . w w w . .",
+        b". . . . . . . . . . . . . . . . . . . . . . . . . . . w . . . . . . . w . .",
+        b". . . . . . . . . . . . . . . . . . . . . . . . . . . w . . . . . E . w . .",
     ][..]
-    let walls1 = [
-        b". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .",
-        b". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .",
-        b". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .",
-        b". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .",
-        b". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .",
-        b". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .",
-        b". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .",
-        b". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .",
-        b". . . . . . . . . . . . . . w . . . . . . . . . . . . . . . . . . . . .",
-        b". . . . . . . . . . . . . . w . . . . . . . . . . . . . . . . . . . . .",
-        b". . . . . . . . . . . . . . w . . . . . . . . . . . . . . . . . . . . .",
-        b". . . . . . . . . . . . . . w . . . . . . . . . . . . . . . . . . . . .",
-        b". . . . . . . . . . . . . . w . . . . . . . . . . . . . . . . . . . . .",
-        b". . . . . . . . . . . . . . w . . . . . . . . . . . . . . . . . . . . .",
-        b". . . . . . . . . . . . . . w . . . . . . . . . . . . . . . . . . . . .",
-        b". . . . . . . . . . . . . . w . . . . . . . . . . . . . . . . . . . . .",
-        b". . . . . . . . . . . . . . w . . . . . . . . . . . . . . . . . . . . .",
-        b". . . . . . . . . . . . . . w . . . . . . . . . . . . . . . . . . . . .",
-        b". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .",
-        b". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .",
-        b". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .",
-        b". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . E . . . .",
-    ][..]
-    let grid_ = grid.Grid.new(math.IPoint(36, 22), @a)
+    let grid_ = grid.Grid.new(math.IPoint((walls[0].len + 1) / 2, walls.len), @a)
     let sim_ = sim.Sim.new(grid_, @a)
     try fill_grid(sim_, walls) else e {
         panic(f"grid setup failed: {e.debug_name}".build(@a))
@@ -87,31 +66,31 @@ pub fun Level1.new(@a Arena) &mut Level1 {
         Wave(
             sim.EnemyKind.triangle,
             speed=0.6 * f,
-            health=60,
-            num=20,
-            spawn_at=e1,
-            spawn_rate=(40.to_f32() * 1.0/f).to_int_clamped()),
-        Wave(
-            sim.EnemyKind.sun,
-            speed=1.0 * f,
-            health=50,
-            num=20,
-            spawn_at=e1,
-            spawn_rate=(20.to_f32() * 1.0/f).to_int_clamped()),
-        Wave(
-            sim.EnemyKind.star,
-            speed=0.8 * f,
-            health=40,
-            num=20,
+            health=120.0,
+            num=25,
             spawn_at=e1,
             spawn_rate=(30.to_f32() * 1.0/f).to_int_clamped()),
         Wave(
-            sim.EnemyKind.rectangle,
-            speed=0.4 * f,
-            health=100,
-            num=20,
+            sim.EnemyKind.sun,
+            speed=1.0 * f,
+            health=100.0,
+            num=25,
             spawn_at=e1,
-            spawn_rate=(50.to_f32() * 1.0/f).to_int_clamped()),
+            spawn_rate=(15.to_f32() * 1.0/f).to_int_clamped()),
+        Wave(
+            sim.EnemyKind.star,
+            speed=0.8 * f,
+            health=80.0,
+            num=25,
+            spawn_at=e1,
+            spawn_rate=(20.to_f32() * 1.0/f).to_int_clamped()),
+        Wave(
+            sim.EnemyKind.rectangle,
+            speed=0.2 * f,
+            health=500.0,
+            num=25,
+            spawn_at=e1,
+            spawn_rate=(80.to_f32() * 1.0/f).to_int_clamped()),
     ]
     let waves_slice = unsafe @a.slice_uninit.<Wave>(waves.len)
     _ = waves_slice.set(waves[..])
@@ -126,6 +105,11 @@ pub fun Level1.new(@a Arena) &mut Level1 {
 
 pub fun Level1.sim(l &Level1) &mut sim.Sim {
     l.sim_
+}
+
+pub fun Level1.song(l &Level1, @a Arena) !music.Song {
+    let path = fs.Path.from_str("src/music_slow.md")
+    music.Song.load(path, @a)
 }
 
 pub fun Level1.update(l &mut Level1) void {
@@ -149,14 +133,14 @@ fun fill_grid(s &mut sim.Sim, grid [][]U8) !void {
     for row, y in grid {
         for col, x in row {
             let pos = math.IPoint(x/2, y)
-            when {
-            case col == '.' or col == ' ': continue
-            case col == 'w': _ = try s.add_tower(sim.TowerKind.wall, pos)
-            case col == 'c': _ = try s.add_tower(sim.TowerKind.cannon, pos)
-            case col == 'f': _ = try s.add_tower(sim.TowerKind.fast_gunner, pos)
-            case col == 'l': _ = try s.add_tower(sim.TowerKind.laser, pos)
-            case col == 'm': _ = try s.add_tower(sim.TowerKind.missile, pos)
-            case col == 'E': try s.add_exit(pos)
+            when col {
+            case '.' or ' ': continue
+            case 'w': _ = try s.add_tower(sim.TowerKind.wall, pos)
+            case 'c': _ = try s.add_tower(sim.TowerKind.cannon, pos)
+            case 'f': _ = try s.add_tower(sim.TowerKind.fast_gunner, pos)
+            case 'l': _ = try s.add_tower(sim.TowerKind.laser, pos)
+            case 'm': _ = try s.add_tower(sim.TowerKind.missile, pos)
+            case 'E': try s.add_exit(pos)
             else: 
                 let @local = Arena()
                 panic(f"unknown tile: {col} at {x}/{y}".build(@local))

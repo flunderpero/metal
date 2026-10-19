@@ -4,6 +4,10 @@
 .llvm
 /dist
 /metallc/internal/backend/cgoflags_*.go
+/doc/probes
+/doc/probes2
+/doc/design-review.md
+/doc/design-review-2.md
 /lib/builtin
 /examples/*.o
 /examples/*.h

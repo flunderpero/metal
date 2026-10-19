@@ -1,46 +1,687 @@
 use local.sdl
-use local.assets
+use local.math
+use local.types.FixedSized
+use std.list.List
+use std.cmp
+use std.ffi
+use pi = std.math.pi
+use tau = std.math.tau
 
 pub enum AudioErr Err = all_streams_busy
 
+enum FilterMode U8 = lowpass | bandpass | highpass
+
 pub struct AudioStream {
     stream sdl.AudioDeviceStream
-    busy Bool
+    -- The address of the AudioBuf that is being played.
+    playing_buf_ptr ?U64
 }
 
 pub nocopy struct Audio {
+    pub spec sdl.AudioSpec
     streams []mut AudioStream
 }
 
+--- Open `num_streams` playback streams so several sounds can overlap. ---
 pub fun Audio.new(spec sdl.AudioSpec, num_streams Int, @a Arena) !&mut Audio {
     let streams = unsafe @a.slice_uninit.<AudioStream>(num_streams)
     for i in 0..streams.len {
-        streams[i] = AudioStream(try sdl.AudioDeviceStream.open(spec), false)
+        streams[i] = AudioStream(try sdl.AudioDeviceStream.open(spec), None())
     }
-    @a.new(Audio(streams))
+    @a.new(Audio(spec, streams))
 }
 
+--- Play `buf` on the first free stream, or return `all_streams_busy`.
+
+    The gain of all streams playing the same `AudioBuf` will be set
+    so that they do not increase in total loudness. ---
 pub fun Audio.play(a &mut Audio, buf &sdl.AudioBuf) !void {
+    mut same = FixedSized<sdl.AudioDeviceStream>.new()
+    mut played = false
+    let buf_ptr = ffi.ref_ptr(buf).as_u64()
     for &mut s in a.streams {
-        if not s.busy {
-            s.busy = true
-            s.stream.play(buf)
-            return void
+        match s.playing_buf_ptr {
+        case None:
+            if not played {
+                s.playing_buf_ptr = buf_ptr
+                s.stream.play(buf)
+                played = true
+                same.push(s.stream)
+            }
+        else playing_buf_ptr:
+            if playing_buf_ptr == buf_ptr {
+                same.push(s.stream)
+            }
         }
     }
-    return AudioErr.all_streams_busy
+    let gain F32 = 1.0 / same.len.to_f32().sqrt()
+    for s in same.as_slice() {
+        s.set_gain(gain)
+    }
+    if not played {
+        return AudioErr.all_streams_busy
+    }
 }
 
+--- Close every playback stream. ---
 pub fun Audio.destroy(a &Audio) void {
     for s in a.streams {
         s.stream.destroy()
     }
 }
 
+--- Free streams whose sound has finished.
+
+    Call once per frame. ---
 pub fun Audio.update(a &mut Audio) void {
     for &mut s in a.streams {
         if s.stream.get_queued() == 0 {
-            s.busy = false
+            s.playing_buf_ptr = None()
         }
     }
+}
+
+pub fun enemy_death(spec sdl.AudioSpec, @a Arena) &sdl.AudioBuf {
+    let crack = Sample.new(0.05, spec, @a)
+        .white_noise()
+        .filter(FilterMode.bandpass, from=5000.0, to=1400.0, q=1.2)
+        .envelope(attack=0.0004, decay=0.01)
+    -- The film tearing, short and high so the pop stays light.
+    let film = Sample.new(0.06, spec, @a)
+        .white_noise(seed=3)
+        .filter(FilterMode.highpass, from=3000.0, to=1800.0, q=0.9)
+        .envelope(attack=0.0005, decay=0.012)
+    let body = Sample.new(0.09, spec, @a)
+        .sine_sweep(from=320.0, to=820.0)
+        .envelope(attack=0.003, decay=0.025)
+    let bloop = Sample.new(0.06, spec, @a)
+        .sine_sweep(from=650.0, to=1700.0)
+        .envelope(attack=0.002, decay=0.015)
+    let bloop2 = Sample.new(0.05, spec, @a)
+        .sine_sweep(from=1100.0, to=2600.0)
+        .envelope(attack=0.002, decay=0.013)
+    let bloop3 = Sample.new(0.04, spec, @a)
+        .sine_sweep(from=1700.0, to=3400.0)
+        .envelope(attack=0.002, decay=0.01)
+    Sample.new(0.4, spec, @a)
+        .mix(body, volume=0.45)
+        .mix(bloop, volume=0.6)
+        .mix(film, volume=0.5)
+        .mix(crack, volume=0.6)
+        .mix(bloop2, volume=0.45, at=0.045)
+        .mix(bloop3, volume=0.35, at=0.08)
+        .normalize(target=1.0)
+        .saturate(drive=2.0)
+        .reverb(time=0.35, damp=0.5, mix=0.3)
+        .mix_bass(volume=0.28)
+        .fade(in_=0.0, out=0.1)
+        .normalize_loudness()
+        .to_audio_buf(@a)
+}
+
+pub fun cannon_shot(spec sdl.AudioSpec, @a Arena) &sdl.AudioBuf {
+    let crack = Sample.new(0.03, spec, @a)
+        .white_noise()
+        .filter(FilterMode.highpass, from=2500.0, to=1500.0)
+        .envelope(attack=0.0003, decay=0.006)
+    let blast = Sample.new(0.6, spec, @a)
+        .white_noise(seed=5)
+        .filter(FilterMode.lowpass, from=4000.0, to=150.0, q=0.8)
+        .envelope(attack=0.001, decay=0.12)
+    -- Dense low crackle instead of smooth noise, so the tail rolls and stutters.
+    let rumble = Sample.new(1.0, spec, @a)
+        .crackle(density=500.0, seed=9)
+        .filter(FilterMode.lowpass, from=700.0, to=120.0, q=0.9)
+        .envelope(attack=0.02, decay=0.3)
+    let debris = Sample.new(0.6, spec, @a)
+        .crackle(density=60.0, seed=13)
+        .filter(FilterMode.bandpass, from=3000.0, to=900.0, q=1.5)
+        .envelope(attack=0.001, decay=0.15)
+    Sample.new(1.2, spec, @a)
+        .mix(blast, volume=1.2)
+        .mix(rumble, volume=1.0, at=0.01)
+        .mix(crack, volume=0.5)
+        .mix(debris, volume=0.6, at=0.02)
+        .normalize(target=1.0)
+        .saturate(drive=3.5)
+        .reverb(time=1.0, damp=0.6, mix=0.4)
+        .mix_bass(volume=0.28)
+        .fade(in_=0.0, out=0.3)
+        .normalize_loudness()
+        .to_audio_buf(@a)
+}
+
+pub fun fast_gunner_shot(spec sdl.AudioSpec, @a Arena) &sdl.AudioBuf {
+    let crack = Sample.new(0.03, spec, @a)
+        .white_noise()
+        .filter(FilterMode.bandpass, from=4000.0, to=1800.0, q=1.0)
+        .envelope(attack=0.0003, decay=0.007)
+    let blast = Sample.new(0.12, spec, @a)
+        .white_noise(seed=7)
+        .filter(FilterMode.lowpass, from=5000.0, to=500.0, q=0.9)
+        .envelope(attack=0.001, decay=0.025)
+    let pew = Sample.new(0.12, spec, @a)
+        .sweep(from=2000.0, to=300.0)
+        .filter(FilterMode.lowpass, from=6000.0, to=900.0, q=2.0)
+        .envelope(attack=0.002, decay=0.03)
+    Sample.new(0.4, spec, @a)
+        .mix(pew, volume=0.5)
+        .mix(blast, volume=0.8)
+        .mix(crack, volume=0.6)
+        .normalize(target=1.0)
+        .saturate(drive=2.5)
+        .reverb(time=0.4, damp=0.5, mix=0.25)
+        .mix_bass(volume=0.28)
+        .fade(in_=0.0, out=0.1)
+        .normalize_loudness()
+        .to_audio_buf(@a)
+}
+
+pub fun laser_shot(spec sdl.AudioSpec, @a Arena) &sdl.AudioBuf {
+    let dur F32 = 0.8
+    let sizzle = Sample.new(dur, spec, @a)
+        .crackle(density=3000.0)
+        .filter(FilterMode.highpass, from=3500.0, to=2800.0, q=0.9)
+        .fade(in_=0.01, out=0.15)
+    -- Sparse fat pops on top of the fine sizzle, like fat spitting in a pan.
+    let pops = Sample.new(dur, spec, @a)
+        .crackle(density=90.0, seed=7)
+        .filter(FilterMode.bandpass, from=1400.0, to=1100.0, q=2.0)
+        .fade(in_=0.01, out=0.15)
+    let hiss = Sample.new(dur, spec, @a)
+        .white_noise(seed=3)
+        .filter(FilterMode.bandpass, from=6000.0, to=5000.0, q=0.8)
+        .fade(in_=0.01, out=0.15)
+    -- Detuned pair beating against each other, a faint electric bed under the fry.
+    let hum = Sample.new(dur, spec, @a)
+        .sweep(from=120.0, to=118.0)
+        .filter(FilterMode.lowpass, from=600.0, to=500.0, q=1.2)
+        .tremolo(freq=70.0, depth=0.6)
+        .fade(in_=0.01, out=0.15)
+    let hum2 = Sample.new(dur, spec, @a)
+        .sweep(from=120.8, to=118.5)
+        .filter(FilterMode.lowpass, from=600.0, to=500.0, q=1.2)
+        .fade(in_=0.01, out=0.15)
+    Sample.new(dur + 0.2, spec, @a)
+        .mix(sizzle, volume=1.0)
+        .mix(pops, volume=0.8)
+        .mix(hiss, volume=0.15)
+        .mix(hum, volume=0.12)
+        .mix(hum2, volume=0.1)
+        .normalize(target=1.0)
+        .saturate(drive=1.5)
+        .reverb(time=0.4, damp=0.4, mix=0.15)
+        .mix_bass(volume=0.28)
+        .fade(in_=0.0, out=0.15)
+        .normalize_loudness()
+        .to_audio_buf(@a)
+}
+
+pub fun missile_shot(spec sdl.AudioSpec, @a Arena) &sdl.AudioBuf {
+    -- How long the motor takes to catch, and how long the missile takes to fly off.
+    let swell F32 = 0.2
+    let recede F32 = 0.6
+    let crack = Sample.new(0.03, spec, @a)
+        .white_noise(seed=19)
+        .filter(FilterMode.highpass, from=2500.0, to=1500.0)
+        .envelope(attack=0.0003, decay=0.006)
+    -- The whoosh is one gesture in two halves, crossfaded at the peak: pitch and
+    -- volume rise together as the motor catches, then fall as the missile leaves.
+    let whoosh_up = Sample.new(swell + 0.04, spec, @a)
+        .white_noise(seed=11)
+        .filter(FilterMode.bandpass, from=450.0, to=4500.0, q=3.0)
+        .fade(in_=swell, out=0.04)
+    let whoosh_down = Sample.new(recede, spec, @a)
+        .white_noise(seed=13)
+        .filter(FilterMode.bandpass, from=4500.0, to=900.0, q=3.0)
+        .fade(in_=0.04, out=recede - 0.1)
+    -- A wide low body under the whoosh. Saturating low noise gives it grit, and
+    -- filtering it again afterwards keeps that grit dark.
+    let body = Sample.new(swell + recede, spec, @a)
+        .white_noise(seed=53)
+        .filter(FilterMode.lowpass, from=320.0, to=130.0, q=0.8)
+        .normalize(target=1.0)
+        .saturate(drive=3.0)
+        .filter(FilterMode.lowpass, from=1000.0, to=450.0, q=0.7)
+        .fade(in_=swell, out=recede - 0.1)
+    let exhaust = Sample.new(swell + recede, spec, @a)
+        .crackle(density=2500.0, seed=29)
+        .filter(FilterMode.highpass, from=3500.0, to=2800.0, q=0.9)
+        .fade(in_=swell, out=recede - 0.1)
+    Sample.new(swell + recede + 0.3, spec, @a)
+        .mix(crack, volume=0.5)
+        .mix(whoosh_up, volume=0.75)
+        .mix(whoosh_down, volume=0.75, at=swell)
+        .mix(body, volume=0.8)
+        .mix(exhaust, volume=0.3)
+        .normalize(target=1.0)
+        .saturate(drive=2.5)
+        .reverb(time=0.6, damp=0.6, mix=0.3)
+        .mix_bass(volume=0.28)
+        .fade(in_=0.0, out=0.25)
+        .normalize_loudness()
+        .to_audio_buf(@a)
+}
+
+--- Mix in the dry kick under every sound, at `volume`. ---
+fun Sample.mix_bass(s &mut Sample, volume F32) &mut Sample {
+    let @local = Arena()
+    let body = Sample.new(0.4, s.spec, @local)
+        .sine_sweep(from=160.0, to=48.0, drop=0.025)
+        .envelope(attack=0.0005, decay=0.07)
+    -- The beater hitting the head, which is what makes a kick read as a kick.
+    let click = Sample.new(0.02, s.spec, @local)
+        .white_noise(seed=47)
+        .filter(FilterMode.highpass, from=3000.0, to=3000.0)
+        .envelope(attack=0.0002, decay=0.0025)
+    let grit = Sample.new(0.1, s.spec, @local)
+        .crackle(density=1200.0, seed=43)
+        .filter(FilterMode.lowpass, from=900.0, to=200.0, q=1.0)
+        .normalize(target=1.0)
+        .envelope(attack=0.0005, decay=0.015)
+    -- Driven lightly so only the loud start crunches and the tail stays a clean,
+    -- toneless sine.
+    let kick = Sample.new(0.4, s.spec, @local)
+        .mix(body, volume=1.0)
+        .mix(click, volume=0.3)
+        .mix(grit, volume=0.4)
+        .normalize(target=1.0)
+        .saturate(drive=2.0)
+    s.mix(kick, volume=volume)
+}
+
+nocopy struct Sample {
+    spec sdl.AudioSpec
+    buf []mut F32
+}
+
+fun Sample.new(duration F32, spec sdl.AudioSpec, @a Arena) Sample {
+    let channels = spec.channels.to_int()
+    let samples = (duration * spec.freq.to_int().to_f32()).ceil().to_int_clamped()
+    let buf = @a.slice.<F32>(samples * channels, 0.0)
+    Sample(spec, buf)
+}
+
+--- Fill the buffer with full-spectrum white noise in the range [-1, 1). ---
+fun Sample.white_noise(s &mut Sample, seed U32 = 1) &mut Sample {
+    mut rng = math.PRNG.new(seed)
+    for i in 0..s.buf.len {
+        s.buf[i] = rng.next_f32() * 2.0 - 1.0
+    }
+    s
+}
+
+--- Fill the buffer with random clicks, about `density` per second in each channel.
+
+    Most clicks are tiny and a few are big, so filtered it crackles like frying fat
+    rather than hissing evenly like `white_noise`. ---
+fun Sample.crackle(s &mut Sample, density F32 = 200.0, seed U32 = 1) &mut Sample {
+    mut rng = math.PRNG.new(seed)
+    let chance = density / s.spec.freq.to_int().to_f32()
+    for i in 0..s.buf.len {
+        s.buf[i] = if rng.next_f32() < chance {
+            let v = rng.next_f32() * 2.0 - 1.0
+            v * v * v
+        } else {
+            0.0
+        }
+    }
+    s
+}
+
+--- Fill the buffer with a pure sine tone. ---
+fun Sample.sine(s &mut Sample, freq F32 = 440.0) &mut Sample {
+    let channels = s.spec.channels.to_int()
+    let frames = s.buf.len / channels
+    let sr = s.spec.freq.to_int().to_f32()
+    for o in 0..frames {
+        let v = (tau.to_f32() * freq * o.to_f32() / sr).sin()
+        for c in 0..channels {
+            s.buf[o * channels + c] = v
+        }
+    }
+    s
+}
+
+--- Sawtooth whose pitch glides exponentially from `from` to `to` Hz across the
+    whole sample.
+
+    A wider gap between `from` and `to` glides more dramatically. Equal values hold a
+    steady tone, and a `from` below `to` rises like a charge-up instead of falling
+    like a pew. Both must be greater than zero. ---
+fun Sample.sweep(s &mut Sample, from F32 = 1800.0, to F32 = 220.0) &mut Sample {
+    if from <= 0.0 or to <= 0.0 {
+        panic("`from` and `to` must be > 0.0")
+    }
+    let channels = s.spec.channels.to_int()
+    let frames = s.buf.len / channels
+    let sr = s.spec.freq.to_int().to_f32()
+    let ratio = to / from
+    mut phase = F32(0.0)
+    for o in 0..frames {
+        let freq = from * ratio.pow(o.to_f32() / frames.to_f32())
+        -- Accumulate phase so the instantaneous frequency stays correct as it glides.
+        let dt = freq / sr
+        phase += dt
+        phase -= phase.floor()
+        mut v = 2.0 * phase - 1.0
+        -- Round off the jump at the wrap (PolyBLEP). A hard edge carries harmonics
+        -- above Nyquist that fold back as the inharmonic fizz of a cheap synth.
+        if phase < dt {
+            let x = phase / dt
+            v -= x + x - x * x - 1.0
+        } else {
+            if phase > 1.0 - dt {
+                let x = (phase - 1.0) / dt
+                v -= x * x + x + x + 1.0
+            }
+        }
+        for c in 0..channels {
+            s.buf[o * channels + c] = v
+        }
+    }
+    s
+}
+
+--- Sine whose pitch glides exponentially from `from` to `to` Hz across the whole
+    sample, like `sweep` but a pure tone instead of a buzzy sawtooth.
+
+    A rising glide (`from` below `to`) gives the bubbly "bloop" of a pop. A `drop`
+    above zero instead falls toward `to` with that time constant in seconds and then
+    holds there, the fast pitch drop of a kick drum. Both frequencies must be greater
+    than zero. ---
+fun Sample.sine_sweep(s &mut Sample, from F32 = 440.0, to F32 = 880.0, drop F32 = 0.0) &mut Sample {
+    if from <= 0.0 or to <= 0.0 {
+        panic("`from` and `to` must be > 0.0")
+    }
+    let channels = s.spec.channels.to_int()
+    let frames = s.buf.len / channels
+    let sr = s.spec.freq.to_int().to_f32()
+    let ratio = to / from
+    mut phase = F32(0.0)
+    for o in 0..frames {
+        let freq = if drop > 0.0 {
+            to + (from - to) * (0.0 - o.to_f32() / sr / drop).exp()
+        } else {
+            from * ratio.pow(o.to_f32() / frames.to_f32())
+        }
+        phase += freq / sr
+        let v = (tau.to_f32() * phase).sin()
+        for c in 0..channels {
+            s.buf[o * channels + c] = v
+        }
+    }
+    s
+}
+
+--- Mix `o` in at `volume`, starting `at` seconds into this buffer.
+
+    Source samples past this buffer's end are dropped. ---
+fun Sample.mix(s &mut Sample, o &Sample, volume F32, at F32 = 0.0) &mut Sample {
+    let channels = s.spec.channels.to_int()
+    let sr = s.spec.freq.to_int().to_f32()
+    let start = (at * sr).to_int_clamped() * channels
+    for i in 0..o.buf.len {
+        let d = start + i
+        if d >= s.buf.len {
+            break
+        }
+        s.buf[d] = s.buf[d] + o.buf[i] * volume
+    }
+    s
+}
+
+--- Scale the whole buffer so its loudest sample sits exactly at `target`, up or down.
+
+    A `target` of 1.0 is the loudest before clipping and 0.9 leaves a little headroom. ---
+fun Sample.normalize(s &mut Sample, target F32 = 0.9) &mut Sample {
+    let max = try s.buf.max() else { return s }
+    let min = try s.buf.min() else { return s }
+    let peak = cmp.max(max.abs(), min.abs())
+    if peak == 0.0 {
+        return s
+    }
+    let f = target / peak
+    for _, i in s.buf {
+        s.buf[i] *= f
+    }
+    s
+}
+
+--- Scale the buffer so its loudest 50 ms is as loud as `target` to the ear.
+
+    Loudness is the RMS after weighting roughly like hearing does, where bass under
+    100 Hz barely counts and presence above 1.5 kHz counts extra. Sounds levelled to
+    the same `target` play equally loud whatever their pitch or length. ---
+fun Sample.normalize_loudness(s &mut Sample, target F32 = 0.1) &mut Sample {
+    let @local = Arena()
+    let channels = s.spec.channels.to_int()
+    let frames = s.buf.len / channels
+    let sr = s.spec.freq.to_int().to_f32()
+    let low_cut_buf = @local.slice.<F32>(s.buf.len, 0.0)
+    _ = low_cut_buf.set(s.buf)
+    mut low_cut = Sample(s.spec, low_cut_buf)
+    _ = low_cut.filter(FilterMode.highpass, from=100.0, to=100.0, q=0.5)
+    let presence_buf = @local.slice.<F32>(s.buf.len, 0.0)
+    _ = presence_buf.set(s.buf)
+    mut presence = Sample(s.spec, presence_buf)
+    _ = presence.filter(FilterMode.highpass, from=1500.0, to=1500.0)
+    let window = (0.05 * sr).to_int_clamped()
+    mut loudest = F32(0.0)
+    mut start = 0
+    for start + window <= frames {
+        mut sum = F32(0.0)
+        for o in start..start + window {
+            for c in 0..channels {
+                let i = o * channels + c
+                -- Adding 0.585 of the highs lifts them by 4 dB.
+                let w = low_cut.buf[i] + 0.585 * presence.buf[i]
+                sum += w * w
+            }
+        }
+        let rms = (sum / (window * channels).to_f32()).sqrt()
+        loudest = cmp.max(loudest, rms)
+        start += window / 4
+    }
+    if loudest == 0.0 {
+        return s
+    }
+    let f = target / loudest
+    for _, i in s.buf {
+        s.buf[i] *= f
+    }
+    s
+}
+
+--- Shape amplitude over time: a linear fade-in over `attack`, then an exponential
+    decay with time constant `decay`, both in seconds.
+
+    The decay only approaches zero and never reaches it, so a `decay` close to the
+    sample's duration leaves the tail still audible when the buffer ends, which
+    clicks. Keep it well under the duration for a clean finish. ---
+fun Sample.envelope(s &mut Sample, attack F32 = 0.005, decay F32 = 0.1) &mut Sample {
+    let channels = s.spec.channels.to_int()
+    let frames = s.buf.len / channels
+    let sr = s.spec.freq.to_int().to_f32()
+    for o in 0..frames {
+        let t = o.to_f32() / sr
+        let gain = if t < attack {
+            t / attack
+        } else {
+            (0.0 - (t - attack) / decay).exp()
+        }
+        for c in 0..channels {
+            s.buf[o * channels + c] *= gain
+        }
+    }
+    s
+}
+
+--- Modulate amplitude with a sine at `freq` Hz, `depth` in [0, 1] setting how deep
+    the dips go.
+
+    A fast `freq` gives a buzzy, electric flutter. ---
+fun Sample.tremolo(s &mut Sample, freq F32 = 60.0, depth F32 = 0.8) &mut Sample {
+    let channels = s.spec.channels.to_int()
+    let frames = s.buf.len / channels
+    let sr = s.spec.freq.to_int().to_f32()
+    for o in 0..frames {
+        let m = (tau.to_f32() * freq * o.to_f32() / sr).sin()
+        let gain = 1.0 - depth + depth * (0.5 + 0.5 * m)
+        for c in 0..channels {
+            s.buf[o * channels + c] *= gain
+        }
+    }
+    s
+}
+
+--- Linear fade-in over the first `in_` seconds and fade-out over the last `out`
+    seconds, full volume in between.
+
+    For sustained sounds that should hold steady rather than decay away like `envelope`. ---
+fun Sample.fade(s &mut Sample, in_ F32 = 0.01, out F32 = 0.05) &mut Sample {
+    let channels = s.spec.channels.to_int()
+    let frames = s.buf.len / channels
+    let sr = s.spec.freq.to_int().to_f32()
+    let end = frames.to_f32() / sr
+    for o in 0..frames {
+        let t = o.to_f32() / sr
+        let gain_in = if in_ > 0.0 { cmp.min(t / in_, F32(1.0)) } else { F32(1.0) }
+        let gain_out = if out > 0.0 { cmp.min((end - t) / out, F32(1.0)) } else { F32(1.0) }
+        let gain = cmp.min(gain_in, gain_out)
+        for c in 0..channels {
+            s.buf[o * channels + c] *= gain
+        }
+    }
+    s
+}
+
+--- Filter through a resonant state-variable filter whose cutoff glides
+    exponentially from `from` to `to` Hz across the whole sample.
+
+    `q` sets the resonance. 0.707 is flat, higher rings at the cutoff like a
+    hollow tube. Filtered noise is what makes blasts, hiss and roars sound
+    physical instead of like static. Both frequencies must be greater than zero. ---
+fun Sample.filter(s &mut Sample, mode FilterMode, from F32, to F32, q F32 = 0.707) &mut Sample {
+    if from <= 0.0 or to <= 0.0 {
+        panic("`from` and `to` must be > 0.0")
+    }
+    let channels = s.spec.channels.to_int()
+    let frames = s.buf.len / channels
+    let sr = s.spec.freq.to_int().to_f32()
+    let ratio = to / from
+    let k = 1.0 / q
+    for c in 0..channels {
+        mut ic1 = F32(0.0)
+        mut ic2 = F32(0.0)
+        for o in 0..frames {
+            let freq = from * ratio.pow(o.to_f32() / frames.to_f32())
+            -- The prewarp below goes to infinity at Nyquist.
+            let fc = cmp.min(freq, sr * 0.45)
+            let g = (pi.to_f32() * fc / sr).tan()
+            let a1 = 1.0 / (1.0 + g * (g + k))
+            let a2 = g * a1
+            let a3 = g * a2
+            let i = o * channels + c
+            let v0 = s.buf[i]
+            let v3 = v0 - ic2
+            let v1 = a1 * ic1 + a2 * v3
+            let v2 = ic2 + a2 * ic1 + a3 * v3
+            ic1 = 2.0 * v1 - ic1
+            ic2 = 2.0 * v2 - ic2
+            s.buf[i] = match mode {
+                case FilterMode.lowpass: v2
+                case FilterMode.bandpass: k * v1
+                case FilterMode.highpass: v0 - k * v1 - v2
+            }
+        }
+    }
+    s
+}
+
+--- Soft-clip through tanh after boosting by `drive`, rounding off peaks and adding
+    the harmonics of an overdriven speaker.
+
+    Expects a buffer peaking around 1.0, so normalize first. A `drive` of 1.0 barely
+    colours the sound and 4.0 is gritty. ---
+fun Sample.saturate(s &mut Sample, drive F32 = 2.0) &mut Sample {
+    for i in 0..s.buf.len {
+        let x = s.buf[i] * drive
+        -- tanh built from a decaying exp, which cannot overflow for large inputs.
+        let e = (0.0 - 2.0 * x.abs()).exp()
+        let y = (1.0 - e) / (1.0 + e)
+        s.buf[i] = if x < 0.0 { 0.0 - y } else { y }
+    }
+    s
+}
+
+--- Add the reverb tail of a small room.
+
+    `time` is the seconds the tail takes to fall by 60 dB, `damp` in [0, 1) how much
+    faster highs die than lows, and `mix` the tail's loudness relative to the dry
+    sound. The tail only rings within the buffer, so leave room after the dry sound
+    and fade out the end. ---
+fun Sample.reverb(s &mut Sample, time F32 = 0.5, damp F32 = 0.4, mix F32 = 0.3) &mut Sample {
+    let @local = Arena()
+    let channels = s.spec.channels.to_int()
+    let frames = s.buf.len / channels
+    let sr = s.spec.freq.to_int().to_f32()
+    let wet = @local.slice.<F32>(s.buf.len, 0.0)
+    for c in 0..channels {
+        -- Different delays per channel decorrelate left from right, which makes the room wide.
+        let spread = c * 23
+        -- Parallel combs with lengths that share no factors, so their echoes never line
+        -- up into a flutter. Tuned in samples at 44.1 kHz.
+        for d in [1116, 1188, 1277, 1356, 1422, 1491] {
+            let len = ((d + spread).to_f32() * sr / 44100.0).to_int_clamped()
+            let line = @local.slice.<F32>(len, 0.0)
+            let feedback = F32(10.0).pow(-3.0 * len.to_f32() / sr / time)
+            mut low = F32(0.0)
+            mut at = 0
+            for o in 0..frames {
+                let i = o * channels + c
+                let out = line[at]
+                low = out * (1.0 - damp) + low * damp
+                line[at] = s.buf[i] + low * feedback
+                wet[i] += out
+                at = (at + 1) % len
+            }
+        }
+        -- Series allpasses smear the comb echoes into a dense wash.
+        for d in [556, 441] {
+            let len = ((d + spread).to_f32() * sr / 44100.0).to_int_clamped()
+            let line = @local.slice.<F32>(len, 0.0)
+            mut at = 0
+            for o in 0..frames {
+                let i = o * channels + c
+                let delayed = line[at]
+                let x = wet[i]
+                wet[i] = delayed - x
+                line[at] = x + delayed * 0.5
+                at = (at + 1) % len
+            }
+        }
+    }
+    mut dry_energy = F32(0.0)
+    mut wet_energy = F32(0.0)
+    for i in 0..s.buf.len {
+        dry_energy += s.buf[i] * s.buf[i]
+        wet_energy += wet[i] * wet[i]
+    }
+    if wet_energy == 0.0 {
+        return s
+    }
+    let gain = mix * (dry_energy / wet_energy).sqrt()
+    for i in 0..s.buf.len {
+        s.buf[i] += wet[i] * gain
+    }
+    s
+}
+
+--- Wrap the finished buffer as a playable AudioBuf.
+
+    `@a`: arena for the AudioBuf. It borrows this sample's buffer instead of
+        copying, so both `@a` and the sample must outlive it. ---
+fun Sample.to_audio_buf(s &Sample, @a Arena) &sdl.AudioBuf {
+    sdl.AudioBuf.from_samples(s.spec, s.buf, @a)
 }

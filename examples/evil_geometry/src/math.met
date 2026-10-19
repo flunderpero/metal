@@ -1,5 +1,35 @@
 use tau = std.math.tau
 
+pub let pi F32 = 3.14159265
+pub let two_pi F32 = 6.28318531
+
+pub nocopy struct PRNG {
+    state U32
+}
+
+pub fun PRNG.new(seed U32) PRNG {
+    if seed == 0 {
+        panic("`seed` must be > 0")
+    }
+    let l = PRNG(seed)
+    l
+}
+
+pub fun PRNG.next_u32(r &mut PRNG) U32 {
+    r.state ^= r.state << 13
+    r.state ^= r.state >> 17
+    r.state ^= r.state << 5
+    r.state
+}
+
+--- Return the next prng value as a F32 between 0.0 and 1.0 (excluding). ---
+pub fun PRNG.next_f32(r &mut PRNG) F32 {
+    let v = r.next_u32()
+    -- Ignore the bottom 8 bits because F32 only has 24 bit mantissa.
+    -- Then normalize to [0, 1) by dividing by 2^24.
+    (v >> 8).to_int().to_f32() * (1.0 / 16777216.0)
+}
+
 pub struct Point {
     pub x F32
     pub y F32
@@ -73,6 +103,14 @@ pub fun Vec2.scale(f Vec2, s F32) Vec2 {
 
 pub fun Vec2.dot(f Vec2, o Vec2) F32 {
     f.x * o.x + f.y * o.y
+}
+
+--- 2D cross product, `f.x*o.y - f.y*o.x`.
+
+    With `f` a unit vector its magnitude is `o`'s perpendicular distance
+    from the line along `f`. ---
+pub fun Vec2.cross(f Vec2, o Vec2) F32 {
+    f.x * o.y - f.y * o.x
 }
 
 pub fun Vec2.len_sq(f Vec2) F32 {

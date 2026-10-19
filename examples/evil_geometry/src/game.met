@@ -4,14 +4,19 @@ use local.audio
 use local.assets
 use local.sim
 use local.level
+use local.music
 use local.painter
 use local.math
 use local.sdl
+use local.types.FixedSized
 use std.io
 use std.cmp
 use std.time
 
 pub enum GameResult U8 = user_quit | demo_ended
+
+-- The music is rendered far louder than a single sound effect, so it plays turned down.
+let music_gain F32 = 0.7
 
 pub nocopy struct Game<L level.Level> {
     level &mut L
@@ -34,6 +39,12 @@ pub fun Game.run(
     let sim_ = level_.sim()
     let painter = try painter.Painter.new(screen_size, sim_.grid.size, sim_, assets_, renderer, @local)
     mut g = Game(level_, sim_, audio_, assets_, renderer, painter)
+
+    let song = try level_.song(@local)
+    let music_stream = try sdl.AudioDeviceStream.open(audio_.spec)
+    defer { music_stream.destroy() }
+    let song_renderer = music.SongRenderer.new(song, audio_.spec, @local)
+    let song_streamer = music.SongStreamer.new(song_renderer, music_stream, music_gain, @local)
 
     -- Setup simulation <=> FPS synchronization.
     let freq = sdl.performance_frequency()
@@ -69,28 +80,58 @@ pub fun Game.run(
         -- Update the simulation.
         for acc >= step { 
             level_.update()
-            sim_.update()
+            let events = sim_.update()
+            g.handle_sim_events(events)
             acc -= step
         }
 
         -- Update audio and render.
         audio_.update()
+        song_streamer.update()
         g.painter.paint()
         g.renderer.present()
     }
     panic("unreachable")
 }
 
+fun Game.handle_sim_events(g &mut Game, events []sim.SimEvent) void {
+    for ev in events {
+        match ev {
+        case sim.TowerAddedEvent ev:
+        case sim.EnemyAddedEvent ev:
+        case sim.ShotAddedEvent ev:
+            match ev.shot.kind {
+            case sim.TowerKind.wall:
+            case sim.TowerKind.cannon:
+                try g.audio.play(g.assets.cannon_shot) else { return void }
+            case sim.TowerKind.fast_gunner:
+                try g.audio.play(g.assets.fast_gunner_shot) else { return void }
+            case sim.TowerKind.laser:
+                try g.audio.play(g.assets.laser_shot) else { return void }
+            case sim.TowerKind.missile:
+                try g.audio.play(g.assets.missile_shot) else { return void }
+            }
+        case sim.EnemyDiedEvent ev:
+            try g.audio.play(g.assets.enemy_death) else { return void }
+        case sim.EnemyEscapedEvent:
+        }
+    }
+
+}
+
 fun Game.handle_events(g &mut Game, @loop Arena) !Bool {
     for {
         let ev = try sdl.poll_event(g.renderer, @loop) else { return true }
         match ev {
+        case sdl.QuitEvent:
+            return false
         case sdl.KeyEvent ev:
-            when {
-            case ev.key == 27:
+            when ev.key {
+            case 27:
                 return false
-            case ev.key == 32 and ev.down:
-                try g.audio.play(g.assets.laser)
+            case 32 if ev.down:
+                try g.audio.play(g.assets.fast_gunner_shot)
+            else:
             }
             io.println(ev)
         else:
