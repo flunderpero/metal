@@ -2063,6 +2063,12 @@ func (c *Checker) isPlaceMutable(e hir.Expr) (isPlace bool, mut bool) {
 // non-place slice subject still indexes mutably, the write goes through the
 // returned header. A subject the index check already reported on counts as
 // mutable, so one mistake yields one message.
+//
+// todo: A `[]mut T` field read through an immutable `&` is not reference-typed
+// itself, so the `&` is forgotten and the element is writable. Passing such a
+// field on as a `[]mut T` argument is not checked at all. The reference's
+// immutability should reach every place read through it. See
+// .tmp/findings/f111.
 func (c *Checker) isIndexMutable(e *hir.Index) (isPlace bool, mut bool) {
 	t := c.info.Types[e.Subject]
 	var throughRef *types.RefType

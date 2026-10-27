@@ -741,7 +741,8 @@ func buildComptimeEnv(targetTriple string, opts CompileOpts) comptime.Env {
 // triples, or the host OS with the chosen architecture for native. arch is the
 // --arch value ("" = host, "x86_64", "aarch64").
 func buildTargetTriple(target gen.Target, arch, macosVersion string) (string, error) {
-	switch target { //nolint:exhaustive
+	//nolint:exhaustive
+	switch target {
 	case gen.TargetWasm32:
 		return "wasm32-unknown-unknown", nil
 	case gen.TargetWasm64:

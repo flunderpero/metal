@@ -107,13 +107,13 @@ func (r *stdRunner) Run(t *testing.T, assert base.Assert, tc mdtest.TestCase) ma
 		}
 		// A diagnostic in a module file carries the temp project dir; strip
 		// it so expectations are stable.
-		results["error"] = redactPreludeLoc(strings.ReplaceAll(err.Error(), projectDir+string(filepath.Separator), ""))
+		results["error"] = redactLibLoc(strings.ReplaceAll(err.Error(), projectDir+string(filepath.Separator), ""))
 		return results
 	}
 	assert.Equal(true, err == nil, "compile/run failed: %s", err)
 	if _, wantPanic := tc.Want["panic"]; wantPanic {
 		assert.Equal(true, exitCode != 0, "expected a panic exit code, got 0")
-		results["panic"] = redactPreludeLoc(output)
+		results["panic"] = redactLibLoc(output)
 		return results
 	}
 	assert.Equal(0, exitCode, "unexpected exit code, output:\n%s", output)
@@ -121,10 +121,12 @@ func (r *stdRunner) Run(t *testing.T, assert base.Assert, tc mdtest.TestCase) ma
 	return results
 }
 
-// A prelude.met line:col in panic/error output is brittle: it shifts whenever
-// the prelude does. Redact it so a test can assert the message, not the line.
-var preludeLocRe = regexp.MustCompile(`prelude\.met:\d+:\d+`)
+// A line:col in prelude.met or a std module in panic/error output is brittle:
+// it shifts whenever that file does. Redact it, together with the include path
+// a std module is found through, so a test can assert the message, not the
+// line.
+var libLocRe = regexp.MustCompile(`(?:\.\./)*(?:lib/)?(prelude|std/\w+)\.met:\d+:\d+`)
 
-func redactPreludeLoc(s string) string {
-	return preludeLocRe.ReplaceAllString(s, "prelude.met:<ignored in test>")
+func redactLibLoc(s string) string {
+	return libLocRe.ReplaceAllString(s, "$1.met:<ignored in test>")
 }

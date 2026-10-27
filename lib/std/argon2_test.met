@@ -1,6 +1,7 @@
 use std.test
 use std.argon2
 use std.fmt
+use std.crypto
 
 fun main() void {
     let @local = Arena()
@@ -10,11 +11,18 @@ fun main() void {
     -- input: a secret and associated data as well.
     suite.test("happy path", fun() {
         let @local = Arena()
-        let cfg = argon2.Argon2id.new_ext(3, 32, 4, [8 of U8(3)][..], [12 of U8(4)][..])
-        let tag = cfg.hash.<32>([32 of U8(1)][..], [16 of U8(2)][..], @local)
+        mut password = crypto.Secret<32>.new()
+        defer { password.close() }
+        _ = try password.write([32 of U8(1)][..])
+        mut secret = crypto.Secret<8>.new()
+        defer { secret.close() }
+        _ = try secret.write([8 of U8(3)][..])
+        let sut = argon2.Argon2id.new_with_ad(3, 32, 4, [12 of U8(4)][..])
+        mut tag = sut.hash_with_secret.<32, 32, 8>(&password, [16 of U8(2)][..], &secret, @local)
+        defer { tag.close() }
         try test.eq(
             "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659",
-            fmt.to_str(tag, @local))
+            fmt.hex_str(tag.as_bytes(), @local))
     })
 
     -- Computed with the reference implementation, which the argon2-cffi
@@ -22,19 +30,29 @@ fun main() void {
     -- lengths other than 32.
     suite.test("reference vectors", fun() {
         let @local = Arena()
+        mut password = crypto.Secret<8>.new()
+        defer { password.close() }
+        _ = try password.write(b"password")
+        let empty = crypto.Secret<0>.new()
         let one_lane = argon2.Argon2id.new(2, 64, 1)
+        mut key1 = one_lane.hash.<32, 8>(&password, b"somesalt", @local)
+        defer { key1.close() }
         try test.eq(
             "16a1a498734609dd01456da406de9f3d9da93e6c86c300a12fc1465214ce4922",
-            fmt.to_str(one_lane.hash.<32>(b"password", b"somesalt", @local), @local))
+            fmt.hex_str(key1.as_bytes(), @local))
         let four_lanes = argon2.Argon2id.new(3, 32, 4)
+        mut key2 = four_lanes.hash.<24, 8>(&password, b"somesalt", @local)
+        defer { key2.close() }
         try test.eq(
             "f8d96de1f345ce16c2f7730e627d2c4ddbc901944a558c7f",
-            fmt.to_str(four_lanes.hash.<24>(b"password", b"somesalt", @local), @local))
+            fmt.hex_str(key2.as_bytes(), @local))
         let two_lanes = argon2.Argon2id.new(1, 16, 2)
+        mut key3 = two_lanes.hash.<64, 0>(&empty, b"saltsalt", @local)
+        defer { key3.close() }
         try test.eq(
             "a3e05e8a67f134ee4e70e43aef66201de65c133a50fbc15ab96ff0efca811aa5\
             56291371d865bac224e5a8bb3a5ef6dee8d43bd85fe93ba1914a89b0e2320825",
-            fmt.to_str(two_lanes.hash.<64>(b"", b"saltsalt", @local), @local))
+            fmt.hex_str(key3.as_bytes(), @local))
     })
     _ = suite.run()
 }

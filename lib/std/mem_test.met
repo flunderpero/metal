@@ -128,4 +128,20 @@ fun main() void {
         try test.eq(40, sum)
     })
     _ = pool_suite.run()
+
+    let wipe_suite = test.Suite.new("wipe", @local)
+    wipe_suite.test("happy path", fun() {
+        mut words = [U32(0xdead_beef), 0xcafe_babe, 0x1234_5678, 0x9abc_def0]
+        unsafe mem.wipe(words[..])
+        try test.eq([4 of U32(0)][..], words[..])
+        mut bytes = [U8(1), 2, 3]
+        unsafe mem.wipe(bytes[..])
+        try test.eq([3 of U8(0)][..], bytes[..])
+    })
+    wipe_suite.test("empty slice", fun() {
+        mut words = [U64(7)]
+        unsafe mem.wipe(words[0..0])
+        try test.eq(U64(7), words[0])
+    })
+    _ = wipe_suite.run()
 }

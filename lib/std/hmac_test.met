@@ -2,18 +2,28 @@ use std.test
 use std.hmac
 use std.sha
 use std.fmt
+use std.crypto
 
 fun main() void {
     let @local = Arena()
 
     let suite = test.Suite.new("hmac256", @local)
+    -- The longest key in the vectors below is 131 bytes.
     let hmac256hex = fun[@local](key []U8, data []U8) Str {
-        fmt.to_str(hmac.hmac256.<sha.SHA256>(key, data), @local)
+        mut secret = crypto.Secret<131>.new()
+        defer { secret.close() }
+        _ = try secret.write(key) else { panic("the key does not fit") }
+        let mac = hmac.hmac256.<sha.SHA256, 131>(&secret, data)
+        fmt.to_str(mac, @local)
     }
 
     suite.test("happy path", fun() {
         let @local = Arena()
-        mut sut = hmac.HMAC256<sha.SHA256>.new("Jefe".as_bytes())
+        mut jefe = crypto.Secret<4>.new()
+        defer { jefe.close() }
+        _ = try jefe.write("Jefe".as_bytes())
+        mut sut = hmac.HMAC256<sha.SHA256>.new(&jefe)
+        defer { sut.close() }
         sut.update("what do ya want for nothing?".as_bytes())
         try test.eq("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843", fmt.to_str(sut.digest(), @local))
     })
@@ -55,6 +65,18 @@ fun main() void {
         try test.eq(
             "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad",
             hmac256hex(empty, empty))
+    })
+
+    -- After `close()` the outer pad, which is key-equivalent, is zero. The
+    -- inner hasher is closed too, which its own suite pins.
+    suite.test("close wipes the key", fun() {
+        mut jefe = crypto.Secret<4>.new()
+        defer { jefe.close() }
+        _ = try jefe.write("Jefe".as_bytes())
+        mut sut = hmac.HMAC256<sha.SHA256>.new(&jefe)
+        sut.update("what do ya want for nothing?".as_bytes())
+        sut.close()
+        try test.eq([64 of U8(0)][..], sut.opad[..])
     })
 
     _ = suite.run()

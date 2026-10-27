@@ -1,3 +1,6 @@
+use std.ffi
+use std.ffi.PtrMut
+
 pub enum PoolErr Err = exhausted
 
 --- A fixed sized memory pool. 
@@ -121,3 +124,23 @@ pub fun PoolIterHandle.get(ph PoolIterHandle) noescape &mut T {
 pub fun PoolIterHandle.to_handle(ph PoolIterHandle) PoolHandle<T> {
     PoolHandle(ph.pool, ph.index, ph.pool.slot_gen[ph.index])
 }
+
+--- Fill the whole memory the slice occupies with zeros.
+    
+    It is guaranteed that the compiler will not eliminate the writes
+    during optimization.
+
+    It is unsafe because zero is not a valid value of every type: wiping
+    a slice of references leaves null references behind. Only use it on
+    number or boolean slices.
+
+    todo: Once we have a Number constraint we can constraint this
+          function to only scalar slices over numeric values, and it
+          stops being unsafe. ---
+pub unsafe fun wipe<T>(s []mut T) void {
+    let bytes = unsafe ffi.slice_ptr_mut(s).cast_ptr.<U8>()
+    -- The volatile flag is what keeps the optimizer from dropping the writes.
+    unsafe memset(bytes, 0, s.len * ffi.sizeof.<T>(), true)
+}
+
+extern("llvm.memset.p0.i64") fun memset(dst PtrMut<U8>, value U8, n Int, volatile Bool) void

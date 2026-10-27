@@ -14,11 +14,16 @@ fun main() void {
         let @local = Arena()
         mut out = [32 of U8(0)]
         mut h = sha.SHA256.new()
+        defer { h.close() }
         h.update("abc".as_bytes())
         try test.eq(
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
             f"{h.digest()}".build(@local))
-
+        mut key = h.digest_as_key()
+        defer { key.close() }
+        try test.eq(
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            fmt.hex_str(key.as_bytes(), @local))
     })
 
     sha256_suite.test("digest eq", fun() {
@@ -63,6 +68,7 @@ fun main() void {
         let want = fmt.to_str(sha.sha256(data), @local)
         for chunk_size in [Int(1), 7, 64][..] {
             mut h = sha.SHA256.new()
+            defer { h.close() }
             h.update("".as_bytes())
             mut rest = data[0..data.len]
             for rest.len > 0 {
@@ -77,6 +83,7 @@ fun main() void {
     sha256_suite.test("digest does not disturb the stream", fun[sha256hex]() {
         let @local = Arena()
         mut h = sha.SHA256.new()
+        defer { h.close() }
         h.update("hello ".as_bytes())
         try test.eq(sha256hex("hello "), fmt.to_str(h.digest(), @local))
         h.update("world".as_bytes())
@@ -88,6 +95,18 @@ fun main() void {
         try test.eq(
             "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0",
             sha256hex("a".repeat(1000000, @local)))
+    })
+
+    -- After `close()` every field the hasher has is zero, so neither the
+    -- state nor the buffered input can be read out of a dead hasher.
+    sha256_suite.test("close wipes the state", fun() {
+        mut h = sha.SHA256.new()
+        h.update("abc".as_bytes())
+        h.close()
+        try test.eq([8 of U32(0)][..], h.h[..])
+        try test.eq([64 of U8(0)][..], h.buf[..])
+        try test.eq(0, h.buf_len)
+        try test.eq(U64(0), h.total)
     })
 
     _ = sha256_suite.run()

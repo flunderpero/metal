@@ -944,3 +944,166 @@ test.met:5:29: method holder.Holder<Int>.secret is not public
                                 ^^^^^^
     }
 ```
+
+## Crypto
+
+`close()` wipes a key or a secret and everything built from one. Using the value
+afterwards would quietly run with an all-zero key or an empty password, which
+nobody would notice, so it panics instead.
+
+**A cipher used after close panics**
+
+A closed cipher would otherwise encrypt under the all-zero key, which everyone
+knows.
+
+```metall
+use std.crypto
+use std.chacha20poly1305
+
+fun main() void {
+    mut key = crypto.Key<32>.new([32 of U8(7)][..])
+    defer { key.close() }
+    mut cipher = chacha20poly1305.ChaCha20Poly1305.new(&key)
+    cipher.close()
+    mut out = [21 of U8(0)]
+    _ = cipher.encrypt([12 of U8(0)], [], "hello".as_bytes(), out[..])
+}
+```
+
+```panic
+std/crypto.met:<ignored in test>: key: used after close
+```
+
+**A cipher with a 192-bit nonce used after close panics**
+
+```metall
+use std.crypto
+use std.chacha20poly1305
+
+fun main() void {
+    mut key = crypto.Key<32>.new([32 of U8(7)][..])
+    defer { key.close() }
+    mut cipher = chacha20poly1305.XChaCha20Poly1305.new(&key)
+    cipher.close()
+    mut out = [21 of U8(0)]
+    _ = cipher.encrypt([24 of U8(0)], [], "hello".as_bytes(), out[..])
+}
+```
+
+```panic
+std/crypto.met:<ignored in test>: key: used after close
+```
+
+**A secret used after close panics**
+
+A closed secret is empty, so a MAC keyed with it would quietly run with the
+empty key.
+
+```metall
+use std.crypto
+use std.hmac
+use std.sha
+
+fun main() void {
+    mut secret = crypto.Secret<4>.new()
+    _ = try secret.write("Jefe".as_bytes()) else { panic("the key does not fit") }
+    secret.close()
+    mut mac = hmac.HMAC256<sha.SHA256>.new(&secret)
+    defer { mac.close() }
+}
+```
+
+```panic
+std/crypto.met:<ignored in test>: secret: used after close
+```
+
+**A stream used after close panics**
+
+The keystream of a closed stream starts with a block of zeros, which would pass
+the plaintext through unchanged.
+
+```metall
+use std.crypto
+use std.chacha
+
+fun main() void {
+    mut key = crypto.Key<32>.new([32 of U8(7)][..])
+    defer { key.close() }
+    mut stream = chacha.ChaCha20.new(&key, [12 of U8(0)])
+    stream.close()
+    mut data = [U8(1), 2, 3]
+    stream.xor(data[..])
+}
+```
+
+```panic
+std/chacha.met:<ignored in test>: chacha20: used after close
+```
+
+**An authenticator used after close panics**
+
+A closed authenticator holds the all-zero key, under which anyone can compute
+the tag.
+
+```metall
+use std.crypto
+use std.poly1305
+
+fun main() void {
+    mut key = crypto.Key<32>.new([32 of U8(7)][..])
+    defer { key.close() }
+    mut p = poly1305.Poly1305.new(&key)
+    p.close()
+    p.update("hello".as_bytes())
+}
+```
+
+```panic
+std/poly1305.met:<ignored in test>: poly1305: used after close
+```
+
+**A MAC used after close panics**
+
+A closed MAC holds an all-zero state, so its tags would no longer depend on the
+key. The panic comes from the hasher inside it.
+
+```metall
+use std.crypto
+use std.hmac
+use std.sha
+
+fun main() void {
+    mut secret = crypto.Secret<4>.new()
+    defer { secret.close() }
+    _ = try secret.write("Jefe".as_bytes()) else { panic("the key does not fit") }
+    mut mac = hmac.HMAC256<sha.SHA256>.new(&secret)
+    mac.close()
+    mac.update("hello".as_bytes())
+}
+```
+
+```panic
+std/sha.met:<ignored in test>: sha256: used after close
+```
+
+**A keyed hasher used after close panics**
+
+For a keyed hasher an all-zero state means a MAC anyone can compute.
+
+```metall
+use std.crypto
+use std.blake2
+
+fun main() void {
+    mut key = crypto.Secret<4>.new()
+    defer { key.close() }
+    _ = try key.write("Jefe".as_bytes()) else { panic("the key does not fit") }
+    mut b = blake2.Blake2b<32>.new_keyed(&key)
+    b.close()
+    _ = b.digest()
+}
+```
+
+```panic
+std/blake2.met:<ignored in test>: blake2b: used after close
+```

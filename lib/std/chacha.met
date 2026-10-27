@@ -1,3 +1,6 @@
+use std.mem
+use std.crypto.Key
+
 --- A ChaCha20 stream cipher (RFC 8439).
 
     The stream is the same in both directions: `xor` encrypts plaintext and
@@ -7,8 +10,11 @@
 
     A key and nonce pair must never be used for two messages. Both messages
     would be XORed with the same stream, and XORing the two ciphertexts then
-    reveals the XOR of the plaintexts. ---
-pub struct ChaCha20 {
+    reveals the XOR of the plaintexts.
+
+    The state holds the key. Call `close()` when done with the stream, best
+    with `defer`, to wipe it. ---
+pub nocopy struct ChaCha20 {
     -- The RFC's 4x4 matrix: four constants, eight key words, the block
     -- counter at 12 and three nonce words after it. Every block is the
     -- rounds run over a copy of this, then the counter goes up by one.
@@ -18,6 +24,10 @@ pub struct ChaCha20 {
     -- How many bytes of `block` have been used. 64 means a fresh block is
     -- needed before the next byte.
     block_pos Int
+    -- Set by `close()`. The state is zeros then, and the keystream of an
+    -- all-zero state starts with a block of zeros that passes the plaintext
+    -- through unchanged, so using the stream panics instead.
+    closed Bool
 }
 
 --- Apply the cipher stream to the given data.
@@ -25,6 +35,9 @@ pub struct ChaCha20 {
     Any number of calls of any size, the stream continues where the last
     call stopped. ---
 pub fun ChaCha20.xor(c &mut ChaCha20, data []mut U8) void {
+    if c.closed {
+        panic("chacha20: used after close")
+    }
     mut data = data
     for data.len > 0 {
         if c.block_pos == 64 {
@@ -42,32 +55,42 @@ pub fun ChaCha20.xor(c &mut ChaCha20, data []mut U8) void {
     }
 }
 
-pub fun ChaCha20.new(key [32]U8, nonce [12]U8) ChaCha20 {
+pub fun ChaCha20.new(key &Key<32>, nonce [12]U8) ChaCha20 {
     -- The state's last four words are the counter followed by the nonce,
     -- and the counter starts at zero.
     mut tail = [16 of U8(0)]
     _ = tail[4..].set(nonce[..])
     let state = init_state(key, tail)
-    ChaCha20(state, [64 of U8(0)], 64)
+    ChaCha20(state, [64 of U8(0)], 64, false)
 }
 
 --- Create a XChaCha20 cipher with a 192-bit nonce.
 
     A nonce of this size makes random nonces safe: after 2^64 messages under
     one key the chance that two of them shared a nonce is about 2^-65. ---
-pub fun ChaCha20.new_x(key [32]U8, nonce [24]U8) ChaCha20 {
+pub fun ChaCha20.new_x(key &Key<32>, nonce [24]U8) ChaCha20 {
     -- HChaCha20 folds the first 16 nonce bytes into the key. The remaining 8
     -- bytes become the tail of a regular 12-byte nonce.
     mut tail = [16 of U8(0)]
     _ = tail[8..].set(nonce[16..])
-    let subkey = hchacha20(key, nonce[0..16])
-    let state = init_state(subkey, tail)
-    ChaCha20(state, [64 of U8(0)], 64)
+    mut subkey = hchacha20(key, nonce[0..16])
+    defer { subkey.close() }
+    let state = init_state(&subkey, tail)
+    ChaCha20(state, [64 of U8(0)], 64, false)
+}
+
+--- Wipe the key and the keystream, rendering the stream unusable. ---
+pub fun ChaCha20.close(c &mut ChaCha20) void {
+    unsafe mem.wipe(c.state[..])
+    unsafe mem.wipe(c.block[..])
+    c.block_pos = 64
+    c.closed = true
 }
 
 --- Generate the keystream for the current counter and advance it. ---
 fun ChaCha20.next_block(c &mut ChaCha20) void {
     mut x = c.state
+    defer { unsafe mem.wipe(x[..]) }
     rounds(&mut x)
     -- Adding the input state back in is what makes the block one-way. The
     -- rounds alone are invertible, so without this step the key could be
@@ -90,8 +113,9 @@ fun ChaCha20.next_block(c &mut ChaCha20) void {
     This is a ChaCha20 block with the nonce in place of counter and nonce,
     without the final addition of the input state, and with only the first
     and last row of the result kept. ---
-fun hchacha20(key [32]U8, nonce []U8) [32]U8 {
+fun hchacha20(key &Key<32>, nonce []U8) Key<32> {
     mut x = init_state(key, [16 of U8(0)])
+    defer { unsafe mem.wipe(x[..]) }
     for i in 0..4 {
         x[12 + i] = nonce[4 * i].to_u32() |
             nonce[4 * i + 1].to_u32() << 8 |
@@ -100,6 +124,7 @@ fun hchacha20(key [32]U8, nonce []U8) [32]U8 {
     }
     rounds(&mut x)
     mut out = [32 of U8(0)]
+    defer { unsafe mem.wipe(out[..]) }
     for i in 0..4 {
         out[4 * i] = x[i].to_u8_wrapping()
         out[4 * i + 1] = (x[i] >> 8).to_u8_wrapping()
@@ -110,11 +135,12 @@ fun hchacha20(key [32]U8, nonce []U8) [32]U8 {
         out[16 + 4 * i + 2] = (x[12 + i] >> 16).to_u8_wrapping()
         out[16 + 4 * i + 3] = (x[12 + i] >> 24).to_u8_wrapping()
     }
-    out
+    Key<32>.new(out[..])
 }
 
 --- Lay out the 16-word state: constants, key, then the 16-byte tail. ---
-fun init_state(key [32]U8, tail [16]U8) [16]U32 {
+fun init_state(key &Key<32>, tail [16]U8) [16]U32 {
+    let key = key.as_bytes()
     mut s = unsafe [16 uninit U32]
     -- The ASCII of "expand 32-byte k", read as four little-endian words.
     s[0] = 0x6170_7865

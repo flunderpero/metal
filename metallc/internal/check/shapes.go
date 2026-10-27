@@ -280,6 +280,11 @@ func (c *Checker) satisfiesFun( //nolint:gocognit,funlen // linear per-rule chec
 	// receiver is what the reference has to give. A `&Sut` cannot serve a
 	// `&mut Sut` receiver, exactly as it cannot where the method is called on
 	// the type itself.
+	//
+	// todo: This only guards a `&T` type argument. An immutable value binding
+	// of a plain `T` still dispatches to a `&mut` member when the shape fun
+	// is spelled by value, so a generic function mutates a parameter it
+	// holds immutably. See .tmp/findings/f109.
 	if argRef, argIsRef := arg.Kind.(types.RefType); argIsRef && !argRef.Mut {
 		want := base.Cast[types.FunType](expected.Kind)
 		if len(want.Params) > 0 {
@@ -424,6 +429,11 @@ func (c *Checker) isGenericMemberProviding(member *hir.Fun, expected *types.Type
 	// Binding is deliberately permissive about the ref and mut differences a
 	// call site smooths over, so the substituted signature still has to
 	// provide what the shape demands.
+	//
+	// todo: The receiver mode should probably match exactly instead: a shape
+	// fun spelled `(h Hash)` is satisfied by a `&Hash` and even a `&mut Hash`
+	// member today, so the contract stops saying what implementations do.
+	// See .tmp/findings/f110.
 	return c.isShapeSignatureProviding(expected, c.reg.Substitute(c.info.Funs[member], bindings))
 }
 

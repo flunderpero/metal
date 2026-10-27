@@ -1,4 +1,4 @@
-use std.digest.Digest
+use std.crypto.Digest
 use std.ffi
 
 pub enum AeadErr Err = bad_tag

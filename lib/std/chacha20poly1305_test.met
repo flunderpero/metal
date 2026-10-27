@@ -3,6 +3,7 @@ use std.aead
 use std.chacha
 use std.chacha20poly1305
 use std.fmt
+use std.crypto
 
 fun main() void {
     let @local = Arena()
@@ -30,7 +31,10 @@ fun main() void {
     suite.test("happy path (chacha20-poly1305)", fun[key_x80_to_x9f, aad, sunscreen]() {
         let @local = Arena()
         let nonce = [U8(0x07), 0x00, 0x00, 0x00, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47]
-        let sut = chacha20poly1305.ChaCha20Poly1305.new(key_x80_to_x9f)
+        mut key = crypto.Key<32>.new(key_x80_to_x9f[..])
+        defer { key.close() }
+        mut sut = chacha20poly1305.ChaCha20Poly1305.new(&key)
+        defer { sut.close() }
         let out = aead.make_encrypt_buf(&sut, sunscreen.len, @local)
         let ciphertext = sut.encrypt(nonce, aad[..], sunscreen, out)
         try test.eq(
@@ -52,7 +56,10 @@ fun main() void {
             U8(0x40), 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47,
             0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f,
             0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57]
-        let sut = chacha20poly1305.XChaCha20Poly1305.new(key_x80_to_x9f)
+        mut key = crypto.Key<32>.new(key_x80_to_x9f[..])
+        defer { key.close() }
+        mut sut = chacha20poly1305.XChaCha20Poly1305.new(&key)
+        defer { sut.close() }
         let out = aead.make_encrypt_buf(&sut, sunscreen.len, @local)
         let ciphertext = sut.encrypt(nonce, aad[..], sunscreen, out)
         try test.eq(
@@ -73,11 +80,12 @@ fun main() void {
     -- zero padding in the tag computation is exercised as well.
     suite.test("decrypting the RFC's message", fun[from_hex]() {
         let @local = Arena()
-        let key = [
+        mut key = crypto.Key<32>.new([
             U8(0x1c), 0x92, 0x40, 0xa5, 0xeb, 0x55, 0xd3, 0x8a,
             0xf3, 0x33, 0x88, 0x86, 0x04, 0xf6, 0xb5, 0xf0,
             0x47, 0x39, 0x17, 0xc1, 0x40, 0x2b, 0x80, 0x09,
-            0x9d, 0xca, 0x5c, 0xbc, 0x20, 0x70, 0x75, 0xc0]
+            0x9d, 0xca, 0x5c, 0xbc, 0x20, 0x70, 0x75, 0xc0][..])
+        defer { key.close() }
         let nonce = [U8(0x00), 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]
         let aad = [U8(0xf3), 0x33, 0x88, 0x86, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x4e, 0x91]
         let ciphertext = from_hex(
@@ -90,7 +98,8 @@ fun main() void {
             0bb2316053fa76991955ebd63159434ecebb4e466dae5a1073a6727627097a10\
             49e617d91d361094fa68f0ff77987130305beaba2eda04df997b714d6c6f2c29\
             a6ad5cb4022b02709beead9d67890cbb22392336fea1851f38")
-        let sut = chacha20poly1305.ChaCha20Poly1305.new(key)
+        mut sut = chacha20poly1305.ChaCha20Poly1305.new(&key)
+        defer { sut.close() }
         let out = @local.slice.<U8>(ciphertext.len, 0)
         let plaintext = try sut.decrypt(nonce, aad[..], ciphertext, out)
         try test.ok(plaintext.eq(
@@ -108,10 +117,15 @@ fun main() void {
     -- checked here.
     suite.test("poly1305 key is the first half of block 0", fun() {
         let @local = Arena()
-        mut zero = chacha.ChaCha20.new([32 of U8(0)], [12 of U8(0)])
+        mut zero_key = crypto.Key<32>.new([32 of U8(0)][..])
+        defer { zero_key.close() }
+        mut zero = chacha.ChaCha20.new(&zero_key, [12 of U8(0)])
+        defer { zero.close() }
+        mut zero_otk = chacha20poly1305.one_time_key(&mut zero)
+        defer { zero_otk.close() }
         try test.eq(
             "76b8e0ada0f13d90405d6ae55386bd28bdd219b8a08ded1aa836efcc8b770dc7",
-            fmt.hex_str(chacha20poly1305.one_time_key(&mut zero)[..], @local))
+            fmt.hex_str(zero_otk.as_bytes(), @local))
         -- Block 0 is used up, so the stream now yields block 1, which is
         -- the keystream from RFC 8439 appendix A.1, vector 2.
         mut block1 = [64 of U8(0)][..]
@@ -120,23 +134,32 @@ fun main() void {
             "9f07e7be5551387a98ba977c732d080dcb0f29a048e3656912c6533e32ee7aed\
             29b721769ce64e43d57133b074d839d531ed1f28510afb45ace10a1f4b794d6f",
             fmt.hex_str(block1, @local))
-        mut key_last_1 = [32 of U8(0)]
-        key_last_1[31] = 1
+        mut key_last_1_bytes = [32 of U8(0)]
+        key_last_1_bytes[31] = 1
+        mut key_last_1 = crypto.Key<32>.new(key_last_1_bytes[..])
+        defer { key_last_1.close() }
         mut nonce_last_2 = [12 of U8(0)]
         nonce_last_2[11] = 2
-        mut second = chacha.ChaCha20.new(key_last_1, nonce_last_2)
+        mut second = chacha.ChaCha20.new(&key_last_1, nonce_last_2)
+        defer { second.close() }
+        mut second_otk = chacha20poly1305.one_time_key(&mut second)
+        defer { second_otk.close() }
         try test.eq(
             "ecfa254f845f647473d3cb140da9e87606cb33066c447b87bc2666dde3fbb739",
-            fmt.hex_str(chacha20poly1305.one_time_key(&mut second)[..], @local))
-        let key = [
+            fmt.hex_str(second_otk.as_bytes(), @local))
+        mut key = crypto.Key<32>.new([
             U8(0x1c), 0x92, 0x40, 0xa5, 0xeb, 0x55, 0xd3, 0x8a,
             0xf3, 0x33, 0x88, 0x86, 0x04, 0xf6, 0xb5, 0xf0,
             0x47, 0x39, 0x17, 0xc1, 0x40, 0x2b, 0x80, 0x09,
-            0x9d, 0xca, 0x5c, 0xbc, 0x20, 0x70, 0x75, 0xc0]
-        mut third = chacha.ChaCha20.new(key, nonce_last_2)
+            0x9d, 0xca, 0x5c, 0xbc, 0x20, 0x70, 0x75, 0xc0][..])
+        defer { key.close() }
+        mut third = chacha.ChaCha20.new(&key, nonce_last_2)
+        defer { third.close() }
+        mut third_otk = chacha20poly1305.one_time_key(&mut third)
+        defer { third_otk.close() }
         try test.eq(
             "965e3bc6f9ec7ed9560808f4d229f94b137ff275ca9b3fcbdd59deaad23310ae",
-            fmt.hex_str(chacha20poly1305.one_time_key(&mut third)[..], @local))
+            fmt.hex_str(third_otk.as_bytes(), @local))
     })
     -- Flip every single bit of the ciphertext, of the tag, of the
     -- associated data and of the nonce, one at a time. Each flip must make
@@ -144,7 +167,10 @@ fun main() void {
     suite.test("every bit flip is caught", fun[key_x80_to_x9f, aad, sunscreen]() {
         let @local = Arena()
         let nonce = [U8(0x07), 0x00, 0x00, 0x00, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47]
-        let sut = chacha20poly1305.ChaCha20Poly1305.new(key_x80_to_x9f)
+        mut key = crypto.Key<32>.new(key_x80_to_x9f[..])
+        defer { key.close() }
+        mut sut = chacha20poly1305.ChaCha20Poly1305.new(&key)
+        defer { sut.close() }
         let out_buf = aead.make_encrypt_buf(&sut, sunscreen.len, @local)
         let ciphertext = sut.encrypt(nonce, aad[..], sunscreen, out_buf)
         let zeros = @local.slice.<U8>(sunscreen.len, 0)
