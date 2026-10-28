@@ -1,8 +1,7 @@
 use std::env;
 
 // SHA-256 on the CPU's SHA-2 instructions, the same kernel the `sha2` crate
-// selects on these targets. Written out here because the benchmark builds with
-// a bare rustc, without a crate registry.
+// selects on these targets.
 
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5,

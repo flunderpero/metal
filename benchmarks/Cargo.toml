@@ -1,0 +1,43 @@
+[package]
+name = "benchmarks"
+version = "0.0.0"
+edition = "2021"
+resolver = "3"
+publish = false
+autobins = false
+
+[[bin]]
+name = "heap"
+path = "heap.rs"
+
+[[bin]]
+name = "i128"
+path = "i128.rs"
+
+[[bin]]
+name = "iter"
+path = "iter.rs"
+
+[[bin]]
+name = "list"
+path = "list.rs"
+
+[[bin]]
+name = "sha256"
+path = "sha256.rs"
+
+[[bin]]
+name = "split"
+path = "split.rs"
+
+[[bin]]
+name = "xchacha20poly1305"
+path = "xchacha20poly1305.rs"
+
+[dependencies]
+chacha20poly1305 = { version = "0.11.0", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1

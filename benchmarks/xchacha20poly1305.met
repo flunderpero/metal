@@ -1,0 +1,70 @@
+use std.io
+use std.os
+use std.fmt
+use std.crypto
+use std.chacha20poly1305
+
+let bulk_len = 256 * 1024 * 1024
+let small_messages = 1000000
+let small_len = 64
+
+pub fun main() void {
+    let args = os.args()
+    let mode = if args.len > 1 { args[1] } else { "bulk" }
+    let @a = Arena()
+
+    mut key_bytes = [32 of U8(0)]
+    for i in 0..32 {
+        key_bytes[i] = i.to_u8_wrapping()
+    }
+    mut key = crypto.Key<32>.new(key_bytes[..])
+    defer { key.close() }
+    mut c = chacha20poly1305.XChaCha20Poly1305.new(&key)
+    defer { c.close() }
+    mut nonce = [24 of U8(0)]
+    for i in 0..24 {
+        nonce[i] = (0x40 + i).to_u8_wrapping()
+    }
+    let aad = "xchacha20poly1305".as_bytes()
+
+    let out = when {
+    case mode == "bulk":
+        mut data = unsafe @a.slice_uninit.<U8>(bulk_len + 16)
+        for i in 0..bulk_len {
+            data[i] = (i % 256).to_u8_wrapping()
+        }
+        let sealed = c.encrypt(nonce, aad, data[0..bulk_len], data)
+        fmt.hex_str(sealed[bulk_len..], @a)
+    case mode == "small":
+        mut buf = [80 of U8(0)]
+        mut acc = [16 of U8(0)]
+        for i in 0..small_messages {
+            for j in 0..8 {
+                let byte = ((i >> (8 * j)) & 0xFF).to_u8_wrapping()
+                nonce[j] = byte
+                buf[j] = byte
+            }
+            for j in 8..small_len {
+                buf[j] = 0
+            }
+            let sealed = c.encrypt(nonce, aad, buf[0..small_len], buf[..])
+            for j in 0..16 {
+                acc[j] = acc[j] ^ sealed[small_len + j]
+            }
+        }
+        fmt.hex_str(acc[..], @a)
+    case mode == "open":
+        mut data = unsafe @a.slice_uninit.<U8>(bulk_len + 16)
+        for i in 0..bulk_len {
+            data[i] = (i % 256).to_u8_wrapping()
+        }
+        let sealed = c.encrypt(nonce, aad, data[0..bulk_len], data)
+        let tag = fmt.hex_str(sealed[bulk_len..], @a)
+        let opened = try c.decrypt(nonce, aad, sealed, data) else { panic("bad tag") }
+        let tail = fmt.hex_str(opened[bulk_len - 16..], @a)
+        tag.concat(" ", @a).concat(tail, @a)
+    else:
+        panic("unknown mode")
+    }
+    io.println(out)
+}

@@ -22,14 +22,14 @@ lint:
 
 # We never want to commit anything with a "fixme" comment.
 lint-fixme:
-    ! git --no-pager grep -i -n --untracked "fixme" -- :^.golangci.yaml :^.spell :^justfile :^AGENTS.md ':(exclude,glob)**/vendor/**'
+    ! git --no-pager grep -i -n --untracked "fixme" -- :^.golangci.yaml :^.spell :^justfile :^AGENTS.md ':(exclude,glob)**/*vendor*/**'
 
 # `!only` runs one case and skips its neighbours, so a marker left behind
 # silently stops testing everything around it. The md harness implements
 # the marker and metallc/doc writes about it, neither of which is a suite
 # skipping its own cases.
 lint-no-excluded-tests:
-    ! git --no-pager grep -i -n --untracked "!only" -- :^justfile :^AGENTS.md :^metallc/internal/test/ :^metallc/doc/
+    ! git --no-pager grep -i -n --untracked "!only" -- :^justfile :^AGENTS.md :^metallc/internal/test/ :^metallc/doc/ ':(exclude,glob)**/*vendor*/**'
 
 fmt:
     go tool golangci-lint fmt ./metallc/...

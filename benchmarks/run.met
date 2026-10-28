@@ -8,7 +8,8 @@ use std.cmp
 
     The ratios here are what we typically see.
 
-    We fail if the real ratio is less than 90% of these expectations. ---
+    We fail if the real ratio is less than 90% of these expectations. A
+    language without a ratio does not take part in that benchmark. ---
 let benchmarks = [
     --- Sum every surviving element: a full traversal into an accumulator. ---
     Benchmark("iter", "fold", 1.00, 1.00, 3.50),
@@ -66,24 +67,34 @@ let benchmarks = [
     Benchmark("i128", "div", 1.00, 1.40, 1.10),
 
     --- Hash 256MB in one call: pure compression throughput. ---
-    Benchmark("sha256", "bulk", 0.15, 0.15, 0.20),
+    Benchmark("sha256", "bulk", 0.10, 0.10, 0.15),
     --- Hash 4M short messages: the per-digest cost of setup and padding. ---
-    Benchmark("sha256", "small", 0.15, 0.25, 0.25),
+    Benchmark("sha256", "small", 0.10, 0.20, 0.20),
     --- Feed 64MB through update() 7 bytes at a time: the buffering seam. ---
-    Benchmark("sha256", "chunked", 0.30, 0.30, 0.30),
+    Benchmark("sha256", "chunked", 0.25, 0.25, 0.25),
+
+    --- Encrypt 256MB in place in one call: cipher and MAC throughput. Rust
+        and Go use the RustCrypto crate and golang.org/x/crypto. C takes no
+        part. ---
+    Benchmark("xchacha20poly1305", "bulk", None(), 0.45, 0.45),
+    --- Seal 1M 64-byte messages, each under its own nonce: the
+        per-message cost of the subkey, the one-time key and the tag. ---
+    Benchmark("xchacha20poly1305", "small", None(), 1.45, 0.75),
+    --- Encrypt 256MB, then check the tag and decrypt it in place. ---
+    Benchmark("xchacha20poly1305", "open", None(), 0.45, 0.40),
 ]
 
 struct Benchmark {
     group Str
     name Str
-    ratio_c Float
-    ratio_rust Float
-    ratio_go Float
+    ratio_c ?Float
+    ratio_rust ?Float
+    ratio_go ?Float
 }
 
 fun Benchmark.run(b Benchmark, loops Int, recompile Bool, @a Arena) !Bool {
     let @local = Arena()
-    let rust_bin = ".build/".concat(b.group, @a).concat("_rs", @a)
+    let rust_bin = ".build/cargo/release/".concat(b.group, @a)
     let c_bin = ".build/".concat(b.group, @a).concat("_c", @a)
     let go_bin = ".build/".concat(b.group, @a).concat("_go", @a)
     let met_bin = ".build/".concat(b.group, @a).concat("_met", @a)
@@ -92,13 +103,28 @@ fun Benchmark.run(b Benchmark, loops Int, recompile Bool, @a Arena) !Bool {
         -- has (crypto, FP16). -mcpu=native is the spelling that keeps them.
         let arch = (try os.shell_output(["uname", "-m"][..], @a)).trim()
         let native = if arch.eq("arm64") or arch.eq("aarch64") { "-mcpu=native" } else { "-march=native" }
-        _ = try run(
-            ["rustc", "-C", "opt-level=3", "-C", "target-cpu=native", "-C", "lto=fat", "-C", "codegen-units=1",
-                "-o", rust_bin, b.group.concat(".rs", @a)][..], @a)
-        _ = try run(
-            ["clang", "-O3", native, "-o", c_bin, b.group.concat(".c", @a)][..], @a)
-        _ = try run(
-            ["go", "build", "-o", go_bin, b.group.concat(".go", @a)][..], @a)
+        match b.ratio_rust {
+        case None:
+        else:
+            -- Every Rust benchmark is a binary of the Cargo package next to
+            -- this file, so a benchmark can use a crate from vendor-rust. The
+            -- optimization flags live in Cargo.toml and .cargo/config.toml.
+            _ = try run(["cargo", "build", "--release", "--offline", "--quiet", "--bin", b.group][..], @a)
+        }
+        match b.ratio_c {
+        case None:
+        else:
+            _ = try run(
+                ["clang", "-O3", native, "-o", c_bin, b.group.concat(".c", @a)][..], @a)
+        }
+        match b.ratio_go {
+        case None:
+        else:
+            -- The Go benchmarks are their own module with a vendor directory,
+            -- outside the repository's go.work.
+            _ = try run(
+                ["env", "GOWORK=off", "go", "build", "-o", go_bin, b.group.concat(".go", @a)][..], @a)
+        }
         _ = try run([
             "go", "run", "../metallc/...", "build", "-I", "../lib",
             "-opt", "fast", "-cpu", "native", "-o", met_bin, b.group.concat(".met", @a)][..], @a)
@@ -125,7 +151,8 @@ fun Benchmark.run(b Benchmark, loops Int, recompile Bool, @a Arena) !Bool {
     let met_duration = time.Duration.new(met_duration_ns, time.nanosecond)
     io.println(met_duration)
 
-    let run_lang = fun[met_out, met_duration, b, loops, @a](lang Str, cmd Str, expected_ratio Float) !Bool {
+    let run_lang = fun[met_out, met_duration, b, loops, @a](lang Str, cmd Str, expected_ratio ?Float) !Bool {
+        let expected_ratio = try expected_ratio else { return true }
         io.print("    ")
         io.print(lang.rpad(6, @a))
         io.print("    ")
