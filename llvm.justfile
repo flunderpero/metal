@@ -1,7 +1,7 @@
 # LLVM toolchain. metallc links LLVM + LLD in-process, so it is a from-source
 # static LLVM, built per (goos, goarch) into .build/.
 
-llvm_version := "22.1.3"
+llvm_version := "23.1.5"
 targets := "X86;AArch64;WebAssembly"
 # ubsan (incl. the standalone runtime --sanitize=alignment links) builds
 # unconditionally with the sanitizers; naming it here double-adds it.

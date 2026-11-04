@@ -1,139 +1,139 @@
 Running 5 loops
 [iter/fold]
-    Metall    451.230709ms
-    C         470.961834ms      1.04 / 1.00    PASSED
-    Rust      468.233792ms      1.04 / 1.00    PASSED
-    Go        1.786631542s      3.96 / 3.50    PASSED
+    Metall    429.323917ms
+    C         442.431791ms      1.03 / 1.00    PASSED
+    Rust      443.062583ms      1.03 / 1.00    PASSED
+    Go        1.698582625s      3.96 / 3.50    PASSED
 [iter/count]
-    Metall    289.0575ms
-    C         341.761833ms      1.18 / 1.10    PASSED
-    Rust      340.047541ms      1.18 / 1.10    PASSED
-    Go        474.240125ms      1.64 / 1.35    PASSED
+    Metall    272.381625ms
+    C         276.667791ms      1.02 / 1.10    PASSED
+    Rust      326.5155ms        1.20 / 1.10    PASSED
+    Go        460.08775ms       1.69 / 1.35    PASSED
 [iter/all]
-    Metall    566.745125ms
-    C         1.651153083s      2.91 / 2.80    PASSED
-    Rust      1.617071333s      2.85 / 2.70    PASSED
-    Go        1.745721958s      3.08 / 2.90    PASSED
+    Metall    513.692417ms
+    C         1.576176958s      3.07 / 2.80    PASSED
+    Rust      1.548106375s      3.01 / 2.70    PASSED
+    Go        1.705011459s      3.32 / 2.90    PASSED
 [iter/any]
-    Metall    511.991958ms
-    C         273.593917ms      0.53 / 0.55    PASSED
-    Rust      486.467958ms      0.95 / 0.90    PASSED
-    Go        1.771628667s      3.46 / 3.20    PASSED
+    Metall    495.602791ms
+    C         268.117417ms      0.54 / 0.55    PASSED
+    Rust      477.588875ms      0.96 / 0.90    PASSED
+    Go        1.724550083s      3.48 / 3.20    PASSED
 [iter/find]
-    Metall    426.260625ms
-    C         271.745333ms      0.64 / 0.60    PASSED
-    Rust      425.677125ms      1.00 / 1.00    PASSED
-    Go        1.793075s         4.21 / 3.90    PASSED
+    Metall    429.965084ms
+    C         268.960375ms      0.63 / 0.60    PASSED
+    Rust      420.407ms         0.98 / 1.00    PASSED
+    Go        1.750650792s      4.07 / 3.90    PASSED
 [iter/take]
-    Metall    221.264833ms
-    C         205.145708ms      0.93 / 0.90    PASSED
-    Rust      515.63725ms       2.33 / 2.40    PASSED
-    Go        558.114209ms      2.52 / 2.40    PASSED
+    Metall    216.886375ms
+    C         201.190292ms      0.93 / 0.90    PASSED
+    Rust      509.957791ms      2.35 / 2.40    PASSED
+    Go        550.428083ms      2.54 / 2.40    PASSED
 [iter/take_while]
-    Metall    1.686044791s
-    C         1.676588042s      0.99 / 1.00    PASSED
-    Rust      1.6928865s        1.00 / 1.00    PASSED
-    Go        1.815091292s      1.08 / 1.00    PASSED
+    Metall    1.63232775s
+    C         1.6763705s        1.03 / 1.00    PASSED
+    Rust      1.648682708s      1.01 / 1.00    PASSED
+    Go        1.796819959s      1.10 / 1.00    PASSED
 [iter/skip_while]
-    Metall    419.526625ms
-    C         272.907417ms      0.65 / 0.60    PASSED
-    Rust      412.611584ms      0.98 / 1.00    PASSED
-    Go        1.756369542s      4.19 / 3.90    PASSED
+    Metall    417.913833ms
+    C         270.732167ms      0.65 / 0.60    PASSED
+    Rust      414.58475ms       0.99 / 1.00    PASSED
+    Go        1.753733792s      4.20 / 3.90    PASSED
 [iter/collect]
-    Metall    1.869620916s
-    C         1.847509s         0.99 / 0.95    PASSED
-    Rust      1.863945334s      1.00 / 1.00    PASSED
-    Go        2.800685s         1.50 / 1.40    PASSED
+    Metall    1.8527395s
+    C         1.834902959s      0.99 / 0.95    PASSED
+    Rust      1.852550208s      1.00 / 1.00    PASSED
+    Go        2.967217083s      1.60 / 1.40    PASSED
 [split/byte]
-    Metall    373.477083ms
-    C         201.433083ms      0.54 / 0.50    PASSED
-    Rust      401.765167ms      1.08 / 1.00    PASSED
-    Go        333.579125ms      0.89 / 0.85    PASSED
+    Metall    395.172834ms
+    C         207.47325ms       0.53 / 0.50    PASSED
+    Rust      416.151584ms      1.05 / 1.00    PASSED
+    Go        361.068625ms      0.91 / 0.85    PASSED
 [split/predicate]
-    Metall    444.772333ms
-    C         346.455542ms      0.78 / 0.70    PASSED
-    Rust      488.95375ms       1.10 / 1.00    PASSED
-    Go        761.537167ms      1.71 / 1.60    PASSED
+    Metall    428.732042ms
+    C         282.616541ms      0.66 / 0.70    PASSED
+    Rust      501.432458ms      1.17 / 1.00    PASSED
+    Go        765.836792ms      1.79 / 1.60    PASSED
 [heap/sort]
-    Metall    1.411111625s
-    C         1.1438175s        0.81 / 0.75    PASSED
-    Rust      1.179177625s      0.84 / 0.75    PASSED
-    Go        2.776544125s      1.97 / 2.00    PASSED
+    Metall    1.708248708s
+    C         1.427544959s      0.84 / 0.75    PASSED
+    Rust      1.424908334s      0.83 / 0.75    PASSED
+    Go        2.99113775s       1.75 / 1.70    PASSED
 [heap/churn]
-    Metall    935.207917ms
-    C         928.80675ms       0.99 / 0.95    PASSED
-    Rust      902.937542ms      0.97 / 0.95    PASSED
-    Go        2.422494417s      2.59 / 2.50    PASSED
+    Metall    924.327292ms
+    C         929.754542ms      1.01 / 0.95    PASSED
+    Rust      913.640583ms      0.99 / 0.95    PASSED
+    Go        2.420506125s      2.62 / 2.50    PASSED
 [heap/pushpop]
-    Metall    856.946625ms
-    C         755.896584ms      0.88 / 0.90    PASSED
-    Rust      877.788625ms      1.02 / 1.00    PASSED
-    Go        2.388685s         2.79 / 2.70    PASSED
+    Metall    934.993791ms
+    C         772.367459ms      0.83 / 0.90    PASSED
+    Rust      879.743667ms      0.94 / 1.00    PASSED
+    Go        2.399371959s      2.57 / 2.70    PASSED
 [list/grow]
-    Metall    1.097328208s
-    C         1.111992042s      1.01 / 1.00    PASSED
-    Rust      2.369850833s      2.16 / 1.90    PASSED
-    Go        2.268093542s      2.07 / 1.90    PASSED
+    Metall    1.05174925s
+    C         1.03887s          0.99 / 1.00    PASSED
+    Rust      2.335228333s      2.22 / 1.90    PASSED
+    Go        2.217813333s      2.11 / 1.90    PASSED
 [list/seq]
-    Metall    941.939042ms
-    C         962.045542ms      1.02 / 1.00    PASSED
-    Rust      969.350958ms      1.03 / 1.00    PASSED
-    Go        2.805336083s      2.98 / 2.80    PASSED
+    Metall    1.021219208s
+    C         1.010712417s      0.99 / 1.00    PASSED
+    Rust      1.012573083s      0.99 / 1.00    PASSED
+    Go        2.784032084s      2.73 / 2.80    PASSED
 [list/random]
-    Metall    1.0356115s
-    C         1.016856625s      0.98 / 1.00    PASSED
-    Rust      1.015741291s      0.98 / 1.00    PASSED
-    Go        1.910818959s      1.85 / 1.80    PASSED
+    Metall    1.055784958s
+    C         1.0574465s        1.00 / 1.00    PASSED
+    Rust      1.056000125s      1.00 / 1.00    PASSED
+    Go        2.04121275s       1.93 / 1.80    PASSED
 [list/scatter]
-    Metall    1.156963334s
-    C         1.009994375s      0.87 / 0.85    PASSED
-    Rust      997.601125ms      0.86 / 0.85    PASSED
-    Go        1.842874916s      1.59 / 1.50    PASSED
+    Metall    1.263176584s
+    C         1.094179708s      0.87 / 0.85    PASSED
+    Rust      1.091405167s      0.86 / 0.85    PASSED
+    Go        2.020731708s      1.60 / 1.50    PASSED
 [list/drain]
-    Metall    1.369527375s
-    C         947.455875ms      0.69 / 0.65    PASSED
-    Rust      2.103867458s      1.54 / 1.35    PASSED
-    Go        2.023943209s      1.48 / 1.20    PASSED
+    Metall    1.380061416s
+    C         969.437792ms      0.70 / 0.65    PASSED
+    Rust      2.410650709s      1.75 / 1.35    PASSED
+    Go        1.999770083s      1.45 / 1.20    PASSED
 [i128/add]
-    Metall    277.308833ms
-    C         277.749709ms      1.00 / 1.00    PASSED
-    Rust      279.043375ms      1.01 / 1.00    PASSED
-    Go        278.762833ms      1.01 / 1.00    PASSED
+    Metall    274.171084ms
+    C         275.529334ms      1.00 / 1.00    PASSED
+    Rust      275.426792ms      1.00 / 1.00    PASSED
+    Go        273.755833ms      1.00 / 1.00    PASSED
 [i128/mul]
-    Metall    421.291375ms
-    C         421.525917ms      1.00 / 1.00    PASSED
-    Rust      423.18175ms       1.00 / 1.00    PASSED
-    Go        422.071792ms      1.00 / 1.00    PASSED
+    Metall    429.97725ms
+    C         439.348167ms      1.02 / 1.00    PASSED
+    Rust      440.65925ms       1.02 / 1.00    PASSED
+    Go        427.510208ms      0.99 / 1.00    PASSED
 [i128/div]
-    Metall    82.909167ms
-    C         82.889209ms       1.00 / 1.00    PASSED
-    Rust      122.3525ms        1.48 / 1.40    PASSED
-    Go        91.777875ms       1.11 / 1.10    PASSED
+    Metall    83.404541ms
+    C         81.963542ms       0.98 / 1.00    PASSED
+    Rust      120.917875ms      1.45 / 1.40    PASSED
+    Go        89.298125ms       1.07 / 1.10    PASSED
 [sha256/bulk]
-    Metall    860.296792ms
-    C         133.904459ms      0.16 / 0.10    PASSED
-    Rust      127.658917ms      0.15 / 0.10    PASSED
-    Go        189.995166ms      0.22 / 0.15    PASSED
+    Metall    849.209542ms
+    C         128.175375ms      0.15 / 0.10    PASSED
+    Rust      118.293041ms      0.14 / 0.10    PASSED
+    Go        182.48175ms       0.21 / 0.15    PASSED
 [sha256/small]
-    Metall    919.068083ms
-    C         145.601292ms      0.16 / 0.10    PASSED
-    Rust      205.171125ms      0.22 / 0.20    PASSED
-    Go        233.750833ms      0.25 / 0.20    PASSED
+    Metall    889.301042ms
+    C         139.655667ms      0.16 / 0.10    PASSED
+    Rust      206.091667ms      0.23 / 0.20    PASSED
+    Go        231.839125ms      0.26 / 0.20    PASSED
 [sha256/chunked]
-    Metall    265.466334ms
-    C         78.257625ms       0.29 / 0.25    PASSED
-    Rust      80.981583ms       0.31 / 0.25    PASSED
-    Go        83.098791ms       0.31 / 0.25    PASSED
+    Metall    268.033583ms
+    C         78.61375ms        0.29 / 0.25    PASSED
+    Rust      81.4285ms         0.30 / 0.25    PASSED
+    Go        81.04975ms        0.30 / 0.25    PASSED
 [xchacha20poly1305/bulk]
-    Metall    605.796166ms
-    Rust      325.900625ms      0.54 / 0.45    PASSED
-    Go        335.313834ms      0.55 / 0.45    PASSED
+    Metall    607.64275ms
+    Rust      327.668125ms      0.54 / 0.45    PASSED
+    Go        330.968042ms      0.54 / 0.45    PASSED
 [xchacha20poly1305/small]
-    Metall    388.067875ms
-    Rust      585.811416ms      1.51 / 1.45    PASSED
-    Go        334.294291ms      0.86 / 0.75    PASSED
+    Metall    374.513375ms
+    Rust      578.5785ms        1.54 / 1.45    PASSED
+    Go        331.13175ms       0.88 / 0.75    PASSED
 [xchacha20poly1305/open]
-    Metall    1.166743042s
-    Rust      621.563583ms      0.53 / 0.45    PASSED
-    Go        551.032ms         0.47 / 0.40    PASSED
-All benchmarks passed
+    Metall    1.179984125s
+    Rust      623.092ms         0.53 / 0.45    PASSED
+    Go        557.882417ms      0.47 / 0.40    PASSED
+1 benchmarks failed

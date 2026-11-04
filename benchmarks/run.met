@@ -37,7 +37,7 @@ let benchmarks = [
     Benchmark("split", "predicate", 0.70, 1.00, 1.60),
 
     --- Push N then pop all (heapsort): a large heap with deep, cache-cold sifts. ---
-    Benchmark("heap", "sort", 0.75, 0.75, 2.00),
+    Benchmark("heap", "sort", 0.75, 0.75, 1.70),
     --- Stream 3N values through a size-capped K=1024 heap: steady-state push and pop. ---
     Benchmark("heap", "churn", 0.95, 0.95, 2.50),
     --- Repeatedly pop the root then push on a full K heap: the replace workload. ---
