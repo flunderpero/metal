@@ -184,6 +184,15 @@ function defaultImports(
             blockingSleep(ms)
             return 0
         },
+        // POSIX caps a getentropy() call at 256 bytes, well below the 65536
+        // that getRandomValues accepts.
+        getentropy: (ptr: number | bigint, len: number | bigint) => {
+            if (Number(len) > 256) {
+                return -1
+            }
+            crypto.getRandomValues(new Uint8Array(getMemory().buffer, Number(ptr), Number(len)))
+            return 0
+        },
         // Thin snprintf/strtod equivalents; the prelude does the looping,
         // classification, and rendering. The buffer arrives as a pointer and a
         // length, the two apart: a bigint means a 64-bit pointer (wasm64), a

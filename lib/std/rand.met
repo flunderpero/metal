@@ -1,0 +1,69 @@
+use std.crypto
+use std.ffi
+use std.cmp
+use std.posix
+
+extern fun getentropy(buf ffi.PtrMut<U8>, len Int) I32
+
+--- The default CSPRNG which works on the system's entropy source. ---
+pub struct System {}
+
+--- Return the system CSPRNG.
+
+    It is safe and fast to call this function over and over again.
+    The compiler will not create any code for the call in non-debug builds. ---
+pub fun system() System {
+    System()
+}
+
+--- Fill the given slice with random data. ---
+pub fun System.sfill(p &mut System, buf []mut U8) void {
+    mut start = 0
+    for {
+        let len = cmp.min(buf.len - start, 256)
+        if (unsafe getentropy(ffi.slice_ptr_mut(buf[start..]), len)) != 0 {
+            let @local = Arena()
+            panic(f"getentropy() failed: {posix.errno()}".build(@local))
+        }
+        start += 256
+        if start >= buf.len {
+            return void
+        }
+    }
+}
+
+pub fun System.u64(p &mut System) U64 {
+    mut b = [8 of U8(0)][..]
+    p.sfill(b)
+    b[7].to_u64() << 56 |
+        b[6].to_u64() << 48 |
+        b[5].to_u64() << 40 |
+        b[4].to_u64() << 32 |
+        b[3].to_u64() << 24 |
+        b[2].to_u64() << 16 |
+        b[1].to_u64() << 8 |
+        b[0].to_u64()
+}
+
+--- Return a random number below `max` with every value being equally likely.
+
+    `max` must be greater than zero. ---
+pub fun System.u64_less_than(p &mut System, max U64) U64 {
+    if max == 0 {
+        panic("`max` must be greater than zero")
+    }
+    let limit = U64.max_value - (U64.max_value % max)
+    for {
+        let value = p.u64()
+        if value < limit {
+            return value % max
+        }
+    }
+    panic("unreachable")
+}
+
+pub fun System.key<n Int>(p &mut System) crypto.Key<n> {
+    mut buf = (unsafe [n uninit U8])[..]
+    p.sfill(buf)
+    crypto.Key<n>.new(buf)
+}

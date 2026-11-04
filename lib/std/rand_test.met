@@ -1,0 +1,110 @@
+use std.test
+use std.rand
+
+fun main() void {
+    let @local = Arena()
+    let suite = test.Suite.new("System", @local)
+
+    -- A byte that stays zero over 8 fills was never written. A random byte
+    -- stays zero with a chance of 2^-64. 600 bytes take three calls to the
+    -- system, so this catches a byte lost at the end or between them.
+    suite.test("sfill() writes every byte of a buffer longer than 256", fun() {
+        mut sut = rand.system()
+        mut seen = [600 of U8(0)]
+        for _ in 0..8 {
+            mut buf = [600 of U8(0)][..]
+            sut.sfill(buf)
+            for b, i in buf {
+                seen[i] = seen[i] | b
+            }
+        }
+        for b in seen {
+            try test.ok(b != 0)
+        }
+    })
+
+    -- 256 bytes fit exactly into one call to the system.
+    -- Test strategy is the same as above.
+    suite.test("sfill() writes every byte of a buffer of exactly 256", fun() {
+        mut sut = rand.system()
+        mut seen = [256 of U8(0)]
+        for _ in 0..8 {
+            mut buf = [256 of U8(0)][..]
+            sut.sfill(buf)
+            for b, i in buf {
+                seen[i] = seen[i] | b
+            }
+        }
+        for b in seen {
+            try test.ok(b != 0)
+        }
+    })
+
+    suite.test("sfill() on an empty buffer", fun() {
+        mut sut = rand.system()
+        mut buf = [U8(1)][0..0]
+        sut.sfill(buf)
+    })
+
+    -- A bit that never changes over 64 draws means the bytes are put
+    -- together wrong. A random bit stays the same with a chance of 2^-63.
+    suite.test("u64() uses every bit", fun() {
+        mut sut = rand.system()
+        mut any = U64(0)
+        mut all = U64.max_value
+        for _ in 0..64 {
+            let x = sut.u64()
+            any = any | x
+            all = all & x
+        }
+        try test.eq(U64.max_value, any)
+        try test.eq(U64(0), all)
+    })
+
+    suite.test("u64_less_than() with a max of 1 is always 0", fun() {
+        mut sut = rand.system()
+        for _ in 0..100 {
+            try test.eq(U64(0), sut.u64_less_than(1))
+        }
+    })
+
+    -- 200 draws miss one of the four values with a chance of about 2^-83.
+    suite.test("u64_less_than() stays below the max and hits every value in it", fun() {
+        mut sut = rand.system()
+        mut hits = [4 of 0]
+        for _ in 0..200 {
+            let x = sut.u64_less_than(4)
+            try test.lt_u64(x, 4)
+            hits[x.to_int_wrapping()] += 1
+        }
+        try test.gte_int(hits[0], 1)
+        try test.gte_int(hits[1], 1)
+        try test.gte_int(hits[2], 1)
+        try test.gte_int(hits[3], 1)
+    })
+
+    -- Plain `%` without rejecting puts half of the draws into the lowest
+    -- third of this range. An even spread puts a third there, 1333 of 4000
+    -- on average, and reaching 1600 is about nine standard deviations away.
+    suite.test("u64_less_than() does not favor the low end of a large range", fun() {
+        mut sut = rand.system()
+        let range = U64(3) << 62
+        let third = U64(1) << 62
+        mut low = 0
+        for _ in 0..4000 {
+            if sut.u64_less_than(range) < third {
+                low += 1
+            }
+        }
+        try test.lt_int(low, 1600)
+    })
+
+    suite.test("key()", fun() {
+        mut sut = rand.system()
+        let a = sut.key.<16>()
+        let b = sut.key.<16>()
+        try test.not_ok(a.eq(&b))
+    })
+
+    _ = suite.run()
+}
