@@ -1,13 +1,10 @@
 use std.crypto.Digest
 use std.crypto.Key
-use std.mem
 
 --- A streaming SHA-256 hasher (FIPS 180-4).
 
-    A hasher keeps up to 63 bytes of the message it was fed. Call `close()`
-    when done with it, best with `defer`, to wipe that and the state.
-    `digest()` works on a copy of the hasher that is wiped before it
-    returns. ---
+    A hasher keeps up to 63 bytes of the message it was fed. If the input
+    is secret, use this hasher inside `mem.wipe_after()`. ---
 
 pub nocopy struct SHA256 {
     -- The running state. These 8 words, written out big-endian, are the digest.
@@ -18,9 +15,6 @@ pub nocopy struct SHA256 {
     buf_len Int
     -- Total input bytes fed in so far.
     total U64
-    -- Set by `close()`. The state is zeros then and would hash to a wrong
-    -- digest, so using the hasher panics instead.
-    closed Bool
 }
 
 pub fun SHA256.new() SHA256 {
@@ -28,35 +22,17 @@ pub fun SHA256.new() SHA256 {
         [U32(0x6A09_E667), 0xBB67_AE85, 0x3C6E_F372, 0xA54F_F53A, 0x510E_527F, 0x9B05_688C, 0x1F83_D9AB, 0x5BE0_CD19],
         [64 of U8(0)],
         0,
-        0,
-        false)
-}
-
---- Wipe all memory used rendering the instance unusable.
-
-    You should always call it and don't use the instance afterwards.
-
-    todo: Once we have `mustclose` SHA256 should use it. ---
-pub fun SHA256.close(s &mut SHA256) void {
-    unsafe mem.wipe(s.h[..])
-    unsafe mem.wipe(s.buf[..])
-    s.buf_len = 0
-    s.total = 0
-    s.closed = true
+        0)
 }
 
 pub fun sha256(data []U8) Digest<32> {
     mut s = SHA256.new()
-    defer { s.close() }
     s.update(data)
     s.digest()
 }
 
 --- Feed input bytes. Any number of calls of any size. ---
 pub fun SHA256.update(s &mut SHA256, data []U8) void {
-    if s.closed {
-        panic("sha256: used after close")
-    }
     s.total = s.total +% data.len.to_u64_wrapping()
     mut data = data
     -- Finish the seam first: top up a partially filled buffer and compress it
@@ -203,8 +179,7 @@ fun SHA256.compress(s &mut SHA256, block []U8) void {
 
     It is safe to continue with `update()` calls afterwards. ---
 pub fun SHA256.digest(s &SHA256) Digest<32> {
-    mut key = s.digest_as_key()
-    defer { key.close() }
+    let key = s.digest_as_key()
     mut data = [32 of U8(0)]
     _ = data[..].set(key.as_bytes())
     Digest.new(data)
@@ -212,17 +187,11 @@ pub fun SHA256.digest(s &SHA256) Digest<32> {
 
 --- The digest of all bytes fed so far, as a key.
 
-    This is `digest()` for a digest that is a secret: the result is a `Key`,
-    which is wiped with `close()`. The working copies made on the way are
-    wiped before it returns.
+    This is `digest()` for a digest that is a secret.
 
     It is safe to continue with `update()` calls afterwards. ---
 pub fun SHA256.digest_as_key(s &SHA256) Key<32> {
-    if s.closed {
-        panic("sha256: used after close")
-    }
-    mut s = SHA256(s.h, s.buf, s.buf_len, s.total, false)
-    defer { s.close() }
+    mut s = SHA256(s.h, s.buf, s.buf_len, s.total)
     -- Padding closes the message: a 0x80 end marker, zeros, and the message
     -- length in bits in the final 8 bytes of the last block. It makes the
     -- total a multiple of 64 and, more importantly, makes "abc" and
@@ -246,7 +215,6 @@ pub fun SHA256.digest_as_key(s &SHA256) Key<32> {
     s.update(pad[0..zeros_end + 8])
 
     mut out = [32 of U8(0)]
-    defer { unsafe mem.wipe(out[..]) }
     for i in 0..8 {
         out[4 * i] = (s.h[i] >> 24).to_u8_wrapping()
         out[4 * i + 1] = (s.h[i] >> 16).to_u8_wrapping()

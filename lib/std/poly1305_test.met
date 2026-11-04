@@ -8,7 +8,6 @@ fun main() void {
     let poly1305_suite = test.Suite.new("poly1305", @local)
     let poly1305_hex = fun[@local](key [32]U8, data []U8) Str {
         mut key = crypto.Key<32>.new(key[..])
-        defer { key.close() }
         fmt.to_str(poly1305.poly1305(&key, data), @local)
     }
     let ietf = b"Any submission to the IETF intended by the Contributor for publication \
@@ -26,9 +25,7 @@ fun main() void {
             0x01, 0x03, 0x80, 0x8a, 0xfb, 0x0d, 0xb2, 0xfd,
             0x4a, 0xbf, 0xf6, 0xaf, 0x41, 0x49, 0xf5, 0x1b]
         mut key = crypto.Key<32>.new(key_bytes[..])
-        defer { key.close() }
         mut sut = poly1305.Poly1305.new(&key)
-        defer { sut.close() }
         sut.update(b"Cryptographic Forum Research Group")
         try test.eq("a8061dc1305136c6c22b8baf0c0127a9", fmt.to_str(sut.tag(), @local))
     })
@@ -157,9 +154,7 @@ fun main() void {
             0x4a, 0xbf, 0xf6, 0xaf, 0x41, 0x49, 0xf5, 0x1b]
         let msg = b"Cryptographic Forum Research Group"
         mut key = crypto.Key<32>.new(key_bytes[..])
-        defer { key.close() }
         mut sut = poly1305.Poly1305.new(&key)
-        defer { sut.close() }
         sut.update(msg[0..3])
         sut.update(msg[3..20])
         sut.update(msg[20..34])
@@ -174,27 +169,11 @@ fun main() void {
             0x01, 0x03, 0x80, 0x8a, 0xfb, 0x0d, 0xb2, 0xfd,
             0x4a, 0xbf, 0xf6, 0xaf, 0x41, 0x49, 0xf5, 0x1b]
         mut key = crypto.Key<32>.new(key_bytes[..])
-        defer { key.close() }
         mut sut = poly1305.Poly1305.new(&key)
-        defer { sut.close() }
         sut.update(b"Cryptographic Forum ")
         _ = sut.tag()
         sut.update(b"Research Group")
         try test.eq("a8061dc1305136c6c22b8baf0c0127a9", fmt.to_str(sut.tag(), @local))
-    })
-    -- After `close()` both key halves, the running value and the buffered
-    -- input are zero.
-    poly1305_suite.test("close wipes the key", fun() {
-        mut key = crypto.Key<32>.new([32 of U8(0x42)][..])
-        defer { key.close() }
-        mut sut = poly1305.Poly1305.new(&key)
-        sut.update(b"Cryptographic Forum ")
-        sut.close()
-        try test.eq([5 of U64(0)][..], sut.r[..])
-        try test.eq([4 of U64(0)][..], sut.s[..])
-        try test.eq([5 of U64(0)][..], sut.h[..])
-        try test.eq([16 of U8(0)][..], sut.buf[..])
-        try test.eq(0, sut.buf_len)
     })
 
     _ = poly1305_suite.run()

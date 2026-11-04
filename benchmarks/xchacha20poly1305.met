@@ -17,10 +17,8 @@ pub fun main() void {
     for i in 0..32 {
         key_bytes[i] = i.to_u8_wrapping()
     }
-    mut key = crypto.Key<32>.new(key_bytes[..])
-    defer { key.close() }
-    mut c = chacha20poly1305.XChaCha20Poly1305.new(&key)
-    defer { c.close() }
+    let key = crypto.Key<32>.new(key_bytes[..])
+    let c = chacha20poly1305.XChaCha20Poly1305.new(&key)
     mut nonce = [24 of U8(0)]
     for i in 0..24 {
         nonce[i] = (0x40 + i).to_u8_wrapping()

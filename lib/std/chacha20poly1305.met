@@ -1,6 +1,5 @@
 use std.aead
 use std.aead.AeadErr
-use std.mem
 use std.ffi
 use std.chacha
 use std.poly1305
@@ -13,7 +12,10 @@ use std.crypto.Key
     96 bits are too few to pick nonces at random. The chance of a repeat
     grows with every message and is already too high after a few billion
     of them. Use a counter as the nonce, or use `XChaCha20Poly1305` when
-    nonces have to be random. ---
+    nonces have to be random.
+
+    A short-lived cipher should be created and used inside a
+    `mem.wipe_after()` call. ---
 pub nocopy struct ChaCha20Poly1305 {
     key Key<32>
 }
@@ -21,11 +23,6 @@ pub nocopy struct ChaCha20Poly1305 {
 --- A cipher holding its own copy of `key`. ---
 pub fun ChaCha20Poly1305.new(key &Key<32>) ChaCha20Poly1305 {
     ChaCha20Poly1305(Key<32>.new(key.as_bytes()))
-}
-
---- Wipe the key, rendering the cipher unusable. ---
-pub fun ChaCha20Poly1305.close(c &mut ChaCha20Poly1305) void {
-    c.key.close()
 }
 
 --- Encrypt `plaintext` into `out` and append the tag.
@@ -43,7 +40,6 @@ pub fun ChaCha20Poly1305.close(c &mut ChaCha20Poly1305) void {
 pub fun ChaCha20Poly1305.encrypt(
     c &ChaCha20Poly1305, nonce [12]U8, aad []U8, plaintext []U8, out []mut U8) []U8 {
     mut stream = chacha.ChaCha20.new(&c.key, nonce)
-    defer { stream.close() }
     encrypt(&mut stream, aad, plaintext, out)
 }
 
@@ -62,7 +58,6 @@ pub fun ChaCha20Poly1305.encrypt(
 pub fun ChaCha20Poly1305.decrypt(
     c &ChaCha20Poly1305, nonce [12]U8, aad []U8, ciphertext []U8, out []mut U8) ![]U8 {
     mut stream = chacha.ChaCha20.new(&c.key, nonce)
-    defer { stream.close() }
     decrypt(&mut stream, aad, ciphertext, out)
 }
 
@@ -79,7 +74,6 @@ pub fun ChaCha20Poly1305.decrypt(
 pub fun ChaCha20Poly1305.encrypt_detached(
     c &ChaCha20Poly1305, nonce [12]U8, aad []U8, plaintext []U8, out []mut U8) Digest<16> {
     mut stream = chacha.ChaCha20.new(&c.key, nonce)
-    defer { stream.close() }
     encrypt_detached(&mut stream, aad, plaintext, out)
 }
 
@@ -97,7 +91,6 @@ pub fun ChaCha20Poly1305.decrypt_detached(
     c &ChaCha20Poly1305, nonce [12]U8, aad []U8, ciphertext []U8, tag &Digest<16>,
     out []mut U8) !void {
     mut stream = chacha.ChaCha20.new(&c.key, nonce)
-    defer { stream.close() }
     decrypt_detached(&mut stream, aad, ciphertext, tag, out)
 }
 
@@ -106,7 +99,10 @@ pub fun ChaCha20Poly1305.decrypt_detached(
     The first 16 nonce bytes are mixed into the key before anything else
     happens, see `chacha.ChaCha20.new_x()`. 192 bits are enough to pick
     every nonce at random: even after 2^64 messages under one key the
-    chance of a repeat is about 2^-65. ---
+    chance of a repeat is about 2^-65.
+
+    A short-lived cipher should be created and used inside a
+    `mem.wipe_after()` call. ---
 pub nocopy struct XChaCha20Poly1305 {
     key Key<32>
 }
@@ -114,11 +110,6 @@ pub nocopy struct XChaCha20Poly1305 {
 --- A cipher holding its own copy of `key`. ---
 pub fun XChaCha20Poly1305.new(key &Key<32>) XChaCha20Poly1305 {
     XChaCha20Poly1305(Key<32>.new(key.as_bytes()))
-}
-
---- Wipe the key, rendering the cipher unusable. ---
-pub fun XChaCha20Poly1305.close(c &mut XChaCha20Poly1305) void {
-    c.key.close()
 }
 
 --- Encrypt `plaintext` into `out` and append the tag.
@@ -136,7 +127,6 @@ pub fun XChaCha20Poly1305.close(c &mut XChaCha20Poly1305) void {
 pub fun XChaCha20Poly1305.encrypt(
     c &XChaCha20Poly1305, nonce [24]U8, aad []U8, plaintext []U8, out []mut U8) []U8 {
     mut stream = chacha.ChaCha20.new_x(&c.key, nonce)
-    defer { stream.close() }
     encrypt(&mut stream, aad, plaintext, out)
 }
 
@@ -155,7 +145,6 @@ pub fun XChaCha20Poly1305.encrypt(
 pub fun XChaCha20Poly1305.decrypt(
     c &XChaCha20Poly1305, nonce [24]U8, aad []U8, ciphertext []U8, out []mut U8) ![]U8 {
     mut stream = chacha.ChaCha20.new_x(&c.key, nonce)
-    defer { stream.close() }
     decrypt(&mut stream, aad, ciphertext, out)
 }
 
@@ -173,7 +162,6 @@ pub fun XChaCha20Poly1305.decrypt(
 pub fun XChaCha20Poly1305.encrypt_detached(
     c &XChaCha20Poly1305, nonce [24]U8, aad []U8, plaintext []U8, out []mut U8) Digest<16> {
     mut stream = chacha.ChaCha20.new_x(&c.key, nonce)
-    defer { stream.close() }
     encrypt_detached(&mut stream, aad, plaintext, out)
 }
 
@@ -191,7 +179,6 @@ pub fun XChaCha20Poly1305.decrypt_detached(
     c &XChaCha20Poly1305, nonce [24]U8, aad []U8, ciphertext []U8, tag &Digest<16>,
     out []mut U8) !void {
     mut stream = chacha.ChaCha20.new_x(&c.key, nonce)
-    defer { stream.close() }
     decrypt_detached(&mut stream, aad, ciphertext, tag, out)
 }
 
@@ -223,8 +210,7 @@ fun decrypt(cipher &mut chacha.ChaCha20, aad []U8, ciphertext []U8, out []mut U8
 fun encrypt_detached(
     stream &mut chacha.ChaCha20, aad []U8, plaintext []U8, out []mut U8) Digest<16> {
     aead.assert_aliasing_rules(aad, plaintext, out)
-    mut otk = one_time_key(stream)
-    defer { otk.close() }
+    let otk = one_time_key(stream)
     let ciphertext = out[0..plaintext.len]
     if not is_in_place(plaintext, out) {
         _ = ciphertext.set(plaintext)
@@ -237,8 +223,7 @@ fun encrypt_detached(
 fun decrypt_detached(
     stream &mut chacha.ChaCha20, aad []U8, ciphertext []U8, tag &Digest<16>, out []mut U8) !void {
     aead.assert_aliasing_rules(aad, ciphertext, out)
-    mut otk = one_time_key(stream)
-    defer { otk.close() }
+    let otk = one_time_key(stream)
     -- Compute the tag over the ciphertext as it was received and compare
     -- it with the tag that came with it. Only a match proves that the
     -- ciphertext is what was sent, so nothing is decrypted before that.
@@ -259,7 +244,6 @@ fun decrypt_detached(
     of block 0 is dropped. Encryption then starts at block 1. ---
 fun one_time_key(stream &mut chacha.ChaCha20) Key<32> {
     mut block = [64 of U8(0)]
-    defer { unsafe mem.wipe(block[..]) }
     stream.xor(block[..])
     Key<32>.new(block[0..32])
 }
@@ -274,7 +258,6 @@ fun one_time_key(stream &mut chacha.ChaCha20) Key<32> {
 fun mac(otk &Key<32>, aad []U8, ciphertext []U8) Digest<16> {
     let zeros = [16 of U8(0)]
     mut p = poly1305.Poly1305.new(otk)
-    defer { p.close() }
     p.update(aad)
     p.update(zeros[0..(16 - aad.len % 16) % 16])
     p.update(ciphertext)

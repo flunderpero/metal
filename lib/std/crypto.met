@@ -1,5 +1,4 @@
 use std.fmt
-use std.mem
 
 --- A digest of any kind with constant time equality check. ---
 pub struct Digest<size Int> {
@@ -34,20 +33,14 @@ pub fun Digest.as_bytes(d &Digest) noescape []U8 {
     d.data[..]
 }
 
---- A key of exactly `size` bytes, owned and wiped by whoever holds it.
+--- A key of exactly `size` bytes, owned by whoever holds it.
 
     A key can be compared in constant time and has no printable form, so it
-    cannot end up in a log by accident. Call `close()` when done with it,
-    best with `defer`.
+    cannot end up in a log by accident.
 
-    Wiping reaches the key's own storage and the working copies the library
-    makes. Copies the compiler makes on the way, such as registers saved to
-    the stack, are out of its reach. ---
+    Short-lived keys should be produced and used inside a `mem.wipe_after()` call. ---
 pub nocopy struct Key<size Int> {
     data [size]U8
-    -- Set by `close()`. The bytes are zeros then, and a cipher reading
-    -- them would run with a key everyone knows, so reading panics instead.
-    closed Bool
 }
 
 --- A key holding a copy of `bytes`, which must be exactly `size` long. ---
@@ -57,20 +50,11 @@ pub fun Key.new(bytes []U8) Key<size> {
     }
     mut data = [size of U8(0)]
     _ = data[..].set(bytes)
-    Key(data, false)
-}
-
---- Wipe the key, rendering it unusable. ---
-pub fun Key.close(k &mut Key) void {
-    unsafe mem.wipe(k.data[..])
-    k.closed = true
+    Key(data)
 }
 
 --- A constant-time comparison of two keys. ---
 pub fun Key.eq(k &Key, other &Key) Bool {
-    if k.closed or other.closed {
-        panic("key: used after close")
-    }
     mut diff = U8(0)
     for b, i in k.data {
         diff = diff | (b ^ other.data[i])
@@ -82,39 +66,29 @@ pub fun Key.eq(k &Key, other &Key) Bool {
 
     Never compare keys through the bytes, use `Key.eq()`. ---
 pub fun Key.as_bytes(k &Key) noescape []U8 {
-    if k.closed {
-        panic("key: used after close")
-    }
     k.data[..]
 }
 
 pub enum SecretErr Err = full
 
---- A secret of up to `max_len` bytes, such as a password, owned and wiped
-    by whoever holds it.
+--- A secret of up to `max_len` bytes, such as a password, owned by
+    whoever holds it.
 
     A secret starts out empty and is filled through `write()`, which is the
     `io.Writer<U8>` shape, so a reader can deliver a password straight into
     it without the bytes passing through a buffer of the caller's. It can
-    be compared in constant time and has no printable form. Call `close()`
-    when done with it, best with `defer`.
+    be compared in constant time and has no printable form.
 
-    Wiping reaches the secret's own storage and the working copies the
-    library makes. Copies the compiler makes on the way, such as registers
-    saved to the stack, are out of its reach. ---
+    Short-lived secrets should be produced and used inside a `mem.wipe_after()` call. ---
 pub nocopy struct Secret<max_len Int> {
     data [max_len]U8
     -- How many bytes of `data` have been written.
     len Int
-    -- Set by `close()`. The secret is empty then, and whoever reads it
-    -- would carry on with an empty password or key, so using it panics
-    -- instead.
-    closed Bool
 }
 
 --- An empty secret, to be filled through `write()`. ---
 pub fun Secret.new() Secret<max_len> {
-    Secret([max_len of U8(0)], 0, false)
+    Secret([max_len of U8(0)], 0)
 }
 
 --- Append `data` to the secret and return how many bytes that was.
@@ -123,9 +97,6 @@ pub fun Secret.new() Secret<max_len> {
     fit. A secret cut short would still look like a secret, which is worse
     than an error. ---
 pub fun Secret.write(s &mut Secret, data []U8) !Int {
-    if s.closed {
-        panic("secret: used after close")
-    }
     if s.len + data.len > max_len {
         return SecretErr.full
     }
@@ -134,21 +105,11 @@ pub fun Secret.write(s &mut Secret, data []U8) !Int {
     data.len
 }
 
---- Wipe the secret, rendering it unusable. ---
-pub fun Secret.close(s &mut Secret) void {
-    unsafe mem.wipe(s.data[..])
-    s.len = 0
-    s.closed = true
-}
-
 --- A constant-time comparison of two secrets of the same length.
 
     Secrets of different lengths are never equal, and that is decided
     before any byte is looked at. ---
 pub fun Secret.eq(s &Secret, other &Secret) Bool {
-    if s.closed or other.closed {
-        panic("secret: used after close")
-    }
     if s.len != other.len {
         return false
     }
@@ -163,8 +124,5 @@ pub fun Secret.eq(s &Secret, other &Secret) Bool {
 
     Never compare secrets through the bytes, use `Secret.eq()`. ---
 pub fun Secret.as_bytes(s &Secret) noescape []U8 {
-    if s.closed {
-        panic("secret: used after close")
-    }
     s.data[0..s.len]
 }

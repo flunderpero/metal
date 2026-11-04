@@ -143,4 +143,50 @@ pub unsafe fun wipe<T>(s []mut T) void {
     unsafe memset(bytes, 0, s.len * ffi.sizeof.<T>(), true)
 }
 
+--- Run `f`, then wipe what it left behind:
+
+    - the thread's stack below the caller's frame, all the way to its end
+    - the registers, except those that carry the result
+    - every arena created within `f`.
+
+    The result is not wiped, nor is anything `f` writes through its captures
+    or into arenas created outside `f`. Functions that take `@a` keep their
+    data in it, so give them an arena created within `f`. Starting a thread
+    within `f` panics.
+
+    Use this for working with short-term sensitive data. Every call clears
+    the thread's whole unused stack, 8 MiB on a default main thread, and
+    keeps it in memory from then on. Wrap a batch of work, such as one
+    encrypted block, not each small step.
+
+    # Implementation
+
+    todo: Implement according to the following plan:
+
+    - A compiler builtin calls `f`, saves the result, clears the stack from
+      the caller's stack pointer down to the end of the thread's stack and
+      zeroes the caller-saved registers. Callee-saved registers already
+      hold the caller's values again. The stack's end comes from
+      `pthread_get_stackaddr_np` and `pthread_get_stacksize_np` on macOS
+      and `pthread_getattr_np` on Linux. The clearing is an inline loop
+      because a call would put its own frame into the area it clears.
+    - A thread-local counter goes up before `f` and down after. A nested
+      call sees it above 0 and only calls `f`. The outermost call wipes
+      for it. While the counter is above 0:
+      - `arena_destroy` wipes every page with a volatile memset before
+        freeing it, the first page on the stack included.
+      - `arena_realloc` never calls libc `realloc`, which may free the old
+        page unwiped. Its fallback copies into a new allocation and leaves
+        the old page to `arena_destroy`.
+      - `Thread.spawn` panics. The new thread's stack is not wiped, and
+        glibc hands it to the next thread when this one ends.
+
+    If calls get too frequent for a full clear, a guard page can replace
+    it: `mprotect` the page 64 KiB below the caller's frame so deeper use
+    crashes, clear only those 64 KiB, and emit stack probes so no large
+    frame jumps over the guard page. ---
+pub fun wipe_after<T>(f fun() T) T {
+    f()
+}
+
 extern("llvm.memset.p0.i64") fun memset(dst PtrMut<U8>, value U8, n Int, volatile Bool) void

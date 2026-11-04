@@ -11,12 +11,6 @@ fun main() void {
     let @local = Arena()
     let key_suite = test.Suite.new("Key", @local)
 
-    key_suite.test("close wipes the key", fun() {
-        mut sut = crypto.Key<4>.new([U8(1), 2, 3, 4][..])
-        sut.close()
-        try test.eq([4 of U8(0)][..], sut.data[..])
-    })
-
     key_suite.test("eq", fun() {
         let a = crypto.Key<4>.new([U8(1), 2, 3, 4][..])
         let same = crypto.Key<4>.new([U8(1), 2, 3, 4][..])
@@ -30,7 +24,6 @@ fun main() void {
 
     secret_suite.test("write fills the secret", fun() {
         mut sut = crypto.Secret<8>.new()
-        defer { sut.close() }
         try test.eq(0, sut.as_bytes().len)
         let first = try sut.write([U8(1), 2, 3][..])
         try test.eq(3, first)
@@ -43,7 +36,6 @@ fun main() void {
     -- does not fit is refused as a whole.
     secret_suite.test("write refuses what does not fit", fun() {
         mut sut = crypto.Secret<4>.new()
-        defer { sut.close() }
         _ = try sut.write([U8(1), 2, 3][..])
         try test.err(sut.write([U8(4), 5][..]), crypto.SecretErr.full)
         try test.eq([U8(1), 2, 3][..], sut.as_bytes())
@@ -53,33 +45,18 @@ fun main() void {
     -- never pass through a buffer of the caller's.
     secret_suite.test("a secret is a writer", fun() {
         mut sut = crypto.Secret<8>.new()
-        defer { sut.close() }
         try deliver(&mut sut)
         try test.eq([U8(7), 7][..], sut.as_bytes())
     })
 
-    -- Closing wipes all of the storage, not only the bytes written so far,
-    -- and leaves the secret empty.
-    secret_suite.test("close wipes the whole storage", fun() {
-        mut sut = crypto.Secret<4>.new()
-        _ = try sut.write([U8(1), 2, 3][..])
-        sut.close()
-        try test.eq([4 of U8(0)][..], sut.data[..])
-        try test.eq(0, sut.len)
-    })
-
     secret_suite.test("eq", fun() {
         mut a = crypto.Secret<4>.new()
-        defer { a.close() }
         _ = try a.write([U8(1), 2, 3, 4][..])
         mut same = crypto.Secret<4>.new()
-        defer { same.close() }
         _ = try same.write([U8(1), 2, 3, 4][..])
         mut other = crypto.Secret<4>.new()
-        defer { other.close() }
         _ = try other.write([U8(1), 2, 3, 5][..])
         mut shorter = crypto.Secret<4>.new()
-        defer { shorter.close() }
         _ = try shorter.write([U8(1), 2, 3][..])
         try test.ok(a.eq(&same))
         try test.not_ok(a.eq(&other))

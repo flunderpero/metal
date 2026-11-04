@@ -1,5 +1,4 @@
 use std.blake2
-use std.mem
 use std.crypto.Key
 use std.crypto.Secret
 
@@ -40,24 +39,18 @@ pub fun Argon2id.new_with_ad(passes Int, memory_kib Int, parallelism Int, ad []U
     Argon2id(passes, memory_kib, parallelism, ad)
 }
 
---- Hash `password` with `salt` into a tag of `tag_len` bytes.
+--- Hash `password` with `salt` into a tag of `tag_len` bytes, 4 to 64.
 
-    `salt` must be at least 8 bytes and should be 16 random bytes that are
-    stored next to the hash. `tag_len` is 4 to 64. The result is a
-    `Key`, close it when done with it. The memory is taken
-    from `@a` and is `memory_kib` KiB, rounded down to a multiple of
-    `4 * parallelism`. `passes` and `parallelism` must be at least 1, and
-    `memory_kib` at least `8 * parallelism`. ---
+    `salt` must be at least 8 bytes. Use 16 fresh random bytes for each password. ---
 pub fun Argon2id.hash<tag_len Int, max_len Int>(
-    a &Argon2id, password &Secret<max_len>, salt []U8, @a Arena) Key<tag_len> {
+    a &Argon2id, password &Secret<max_len>, salt []U8) Key<tag_len> {
     let no_secret = Secret<0>.new()
-    a.hash_with_secret.<tag_len, max_len, 0>(password, salt, &no_secret, @a)
+    a.hash_with_secret.<tag_len, max_len, 0>(password, salt, &no_secret)
 }
 
 --- Like `hash()`, with a secret the hash depends on as well. ---
 pub fun Argon2id.hash_with_secret<tag_len Int, max_len Int, secret_max_len Int>(
-    a &Argon2id, password &Secret<max_len>, salt []U8, secret &Secret<secret_max_len>,
-    @a Arena) Key<tag_len> {
+    a &Argon2id, password &Secret<max_len>, salt []U8, secret &Secret<secret_max_len>) Key<tag_len> {
     if a.passes < 1 or a.parallelism < 1 {
         panic("argon2id: passes and parallelism must be at least 1")
     }
@@ -73,7 +66,6 @@ pub fun Argon2id.hash_with_secret<tag_len Int, max_len Int, secret_max_len Int>(
     -- H0, the 64-byte hash of every input and parameter (RFC 9106
     -- section 3.2). Each variable-length input is preceded by its length.
     mut h = blake2.Blake2b<64>.new()
-    defer { h.close() }
     h.update(le32(a.parallelism)[..])
     h.update(le32(tag_len)[..])
     h.update(le32(a.memory_kib)[..])
@@ -88,8 +80,7 @@ pub fun Argon2id.hash_with_secret<tag_len Int, max_len Int, secret_max_len Int>(
     h.update(secret.as_bytes())
     h.update(le32(a.ad.len)[..])
     h.update(a.ad)
-    mut h0 = h.digest_as_key()
-    defer { h0.close() }
+    let h0 = h.digest_as_key()
 
     -- The memory is a grid of 1024-byte blocks: `parallelism` rows, the lanes, of
     -- `blocks_per_lane` blocks, each row cut into four segments. A block
@@ -97,13 +88,12 @@ pub fun Argon2id.hash_with_secret<tag_len Int, max_len Int, secret_max_len Int>(
     let lanes = a.parallelism
     let blocks = 4 * lanes * (a.memory_kib / (4 * lanes))
     let layout = Layout(lanes, blocks / lanes, blocks / lanes / 4)
-    mut memory = @a.slice.<U64>(128 * blocks, 0)
-    defer { unsafe mem.wipe(memory) }
+    let @local = Arena()
+    mut memory = @local.slice.<U64>(128 * blocks, 0)
 
     -- The first two blocks of every lane come from H0 (section 3.2).
     for lane in 0..lanes {
         mut seed = [72 of U8(0)]
-        defer { unsafe mem.wipe(seed[..]) }
         _ = seed[0..64].set(h0.as_bytes())
         _ = seed[68..72].set(le32(lane)[..])
         let first = block_at(layout, lane, 0)
@@ -127,7 +117,6 @@ pub fun Argon2id.hash_with_secret<tag_len Int, max_len Int, secret_max_len Int>(
     -- (section 3.4), with the tag length in front, which is what makes
     -- different tag lengths give unrelated tags.
     mut final = [1028 of U8(0)]
-    defer { unsafe mem.wipe(final[..]) }
     _ = final[0..4].set(le32(tag_len)[..])
     for lane in 0..lanes {
         let last = block_at(layout, lane, layout.blocks_per_lane - 1)
@@ -140,7 +129,6 @@ pub fun Argon2id.hash_with_secret<tag_len Int, max_len Int, secret_max_len Int>(
         }
     }
     mut tag_hash = blake2.Blake2b<tag_len>.new()
-    defer { tag_hash.close() }
     tag_hash.update(final[..])
     tag_hash.digest_as_key()
 }
@@ -240,35 +228,24 @@ fun fill_segment(memory []mut U64, layout Layout, passes Int, pass Int, slice In
 
     BLAKE2b is chained: the first hash covers the length and the seed,
     every further hash covers the previous one. The first 32 bytes of each
-    of the first 30 hashes and all 64 bytes of the 31st form the block.
-
-    The seed holds H0, from which the whole hash can be recomputed, so it
-    is taken by reference: passed by value it would leave a copy behind
-    that nobody wipes. ---
+    of the first 30 hashes and all 64 bytes of the 31st form the block. ---
 fun fill_first_block(seed &[72]U8, out []mut U64) void {
     mut bytes = [1024 of U8(0)]
-    defer { unsafe mem.wipe(bytes[..]) }
     mut first = blake2.Blake2b<64>.new()
-    defer { first.close() }
     first.update(le32(1024)[..])
     first.update(seed[..])
     -- The latest hash of the chain. Every link hashes the one before it.
     mut v = first.digest_as_key()
-    defer { v.close() }
     _ = bytes[0..32].set(v.as_bytes()[0..32])
     for i in 1..30 {
         mut link = blake2.Blake2b<64>.new()
-        defer { link.close() }
         link.update(v.as_bytes())
-        v.close()
         v = link.digest_as_key()
         _ = bytes[32 * i..32 * i + 32].set(v.as_bytes()[0..32])
     }
     mut last = blake2.Blake2b<64>.new()
-    defer { last.close() }
     last.update(v.as_bytes())
-    mut last_key = last.digest_as_key()
-    defer { last_key.close() }
+    let last_key = last.digest_as_key()
     _ = bytes[960..1024].set(last_key.as_bytes())
     for i in 0..128 {
         mut w = U64(0)

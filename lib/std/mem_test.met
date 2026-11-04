@@ -144,4 +144,10 @@ fun main() void {
         try test.eq(U64(7), words[0])
     })
     _ = wipe_suite.run()
+
+    let wipe_after_suite = test.Suite.new("wipe_after", @local)
+    wipe_after_suite.test("happy path", fun() {
+        let x = mem.wipe_after(fun() { 42 })
+        try test.eq(42, x)
+    })
 }

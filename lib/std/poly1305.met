@@ -1,6 +1,5 @@
 use std.crypto.Digest
 use std.crypto.Key
-use std.mem
 
 --- A Poly1305 one-time authenticator (RFC 8439).
 
@@ -12,8 +11,9 @@ use std.mem
     reveal `r`, and with `r` anyone can forge tags. The AEAD construction
     derives a fresh key per nonce from the cipher stream.
 
-    Compare tags with `Digest.eq()`, which is constant time. Call `close()`
-    when done with the authenticator, best with `defer`, to wipe the key. ---
+    Compare tags with `Digest.eq()`, which is constant time. A short-lived
+    authenticator should be created and used inside a `mem.wipe_after()`
+    call. ---
 pub nocopy struct Poly1305 {
     -- The clamped `r` in five limbs of 26 bits. Clamping zeroes the top
     -- bits of every limb, which is what keeps the products below 2^64.
@@ -27,10 +27,6 @@ pub nocopy struct Poly1305 {
     buf [16]U8
     -- How many bytes of `buf` are filled.
     buf_len Int
-    -- Set by `close()`. The key is zeros then, and a tag under an all-zero
-    -- key is one anyone can compute, so using the authenticator panics
-    -- instead.
-    closed Bool
 }
 
 pub fun Poly1305.new(key &Key<32>) Poly1305 {
@@ -38,7 +34,6 @@ pub fun Poly1305.new(key &Key<32>) Poly1305 {
     -- Clamping (RFC 8439 section 2.5): the top four bits of bytes 3, 7, 11
     -- and 15 and the bottom two bits of bytes 4, 8 and 12 are cleared.
     mut rk = [16 of U8(0)]
-    defer { unsafe mem.wipe(rk[..]) }
     _ = rk[..].set(key[0..16])
     rk[3] = rk[3] & 15
     rk[7] = rk[7] & 15
@@ -56,31 +51,17 @@ pub fun Poly1305.new(key &Key<32>) Poly1305 {
         (le32(rk[..], 9) >> 6) & 0x3ff_ffff,
         le32(rk[..], 12) >> 8]
     let s = [le32(key, 16), le32(key, 20), le32(key, 24), le32(key, 28)]
-    Poly1305(r, s, [5 of U64(0)], [16 of U8(0)], 0, false)
+    Poly1305(r, s, [5 of U64(0)], [16 of U8(0)], 0)
 }
 
 pub fun poly1305(key &Key<32>, data []U8) Digest<16> {
     mut p = Poly1305.new(key)
-    defer { p.close() }
     p.update(data)
     p.tag()
 }
 
---- Wipe the key and the running value, rendering the authenticator unusable. ---
-pub fun Poly1305.close(p &mut Poly1305) void {
-    unsafe mem.wipe(p.r[..])
-    unsafe mem.wipe(p.s[..])
-    unsafe mem.wipe(p.h[..])
-    unsafe mem.wipe(p.buf[..])
-    p.buf_len = 0
-    p.closed = true
-}
-
 --- Feed input bytes. Any number of calls of any size. ---
 pub fun Poly1305.update(p &mut Poly1305, data []U8) void {
-    if p.closed {
-        panic("poly1305: used after close")
-    }
     mut data = data
     -- Finish the seam first: top up a partially filled buffer and process it
     -- once full.
@@ -106,11 +87,7 @@ pub fun Poly1305.update(p &mut Poly1305, data []U8) void {
 
     It is safe to continue with `update()` calls afterwards. ---
 pub fun Poly1305.tag(p &Poly1305) Digest<16> {
-    if p.closed {
-        panic("poly1305: used after close")
-    }
-    mut p = Poly1305(p.r, p.s, p.h, p.buf, p.buf_len, false)
-    defer { p.close() }
+    mut p = Poly1305(p.r, p.s, p.h, p.buf, p.buf_len)
     -- A final partial block is closed with a single 0x01 byte and zeros. The
     -- 0x01 takes the place of the high bit a full block gets, so a message
     -- ending in zeros and the same message cut short give different tags.
