@@ -1,6 +1,7 @@
 use std.test
 use std.sha
 use std.fmt
+use std.hex
 
 fun main() void {
     let @local = Arena()
@@ -21,7 +22,7 @@ fun main() void {
         mut key = h.digest_as_key()
         try test.eq(
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-            fmt.hex_str(key.as_bytes(), @local))
+            hex.encode_str(key.as_bytes(), @local))
     })
 
     sha256_suite.test("digest eq", fun() {

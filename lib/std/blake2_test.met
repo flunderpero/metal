@@ -1,6 +1,7 @@
 use std.test
 use std.blake2
 use std.fmt
+use std.hex
 use std.crypto
 
 fun main() void {
@@ -29,7 +30,7 @@ fun main() void {
         try test.eq(
             "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d1\
             7d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923",
-            fmt.hex_str(key.as_bytes(), @local))
+            hex.encode_str(key.as_bytes(), @local))
     })
 
     -- From the BLAKE2 known-answer tests: the empty message, exactly one

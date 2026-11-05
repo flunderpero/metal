@@ -2,6 +2,7 @@ use std.io
 use std.os
 use std.sha
 use std.fmt
+use std.hex
 
 let bulk_len = 256 * 1024 * 1024
 let small_messages = 4000000
@@ -34,7 +35,7 @@ pub fun main() void {
                 acc[j] = acc[j] ^ d_bytes[j]
             }
         }
-        fmt.hex_str(acc[..], @a)
+        hex.encode_str(acc[..], @a)
     case mode == "chunked":
         mut data = unsafe @a.slice_uninit.<U8>(chunked_len)
         for i in 0..chunked_len {

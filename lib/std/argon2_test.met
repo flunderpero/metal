@@ -1,6 +1,6 @@
 use std.test
 use std.argon2
-use std.fmt
+use std.hex
 use std.crypto
 
 fun main() void {
@@ -19,7 +19,7 @@ fun main() void {
         mut tag = sut.hash_with_secret.<32, 32, 8>(&password, [16 of U8(2)][..], &secret)
         try test.eq(
             "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659",
-            fmt.hex_str(tag.as_bytes(), @local))
+            hex.encode_str(tag.as_bytes(), @local))
     })
 
     -- Computed with the reference implementation, which the argon2-cffi
@@ -34,18 +34,18 @@ fun main() void {
         mut key1 = one_lane.hash.<32, 8>(&password, b"somesalt")
         try test.eq(
             "16a1a498734609dd01456da406de9f3d9da93e6c86c300a12fc1465214ce4922",
-            fmt.hex_str(key1.as_bytes(), @local))
+            hex.encode_str(key1.as_bytes(), @local))
         let four_lanes = argon2.Argon2id.new(3, 32, 4)
         mut key2 = four_lanes.hash.<24, 8>(&password, b"somesalt")
         try test.eq(
             "f8d96de1f345ce16c2f7730e627d2c4ddbc901944a558c7f",
-            fmt.hex_str(key2.as_bytes(), @local))
+            hex.encode_str(key2.as_bytes(), @local))
         let two_lanes = argon2.Argon2id.new(1, 16, 2)
         mut key3 = two_lanes.hash.<64, 0>(&empty, b"saltsalt")
         try test.eq(
             "a3e05e8a67f134ee4e70e43aef66201de65c133a50fbc15ab96ff0efca811aa5\
             56291371d865bac224e5a8bb3a5ef6dee8d43bd85fe93ba1914a89b0e2320825",
-            fmt.hex_str(key3.as_bytes(), @local))
+            hex.encode_str(key3.as_bytes(), @local))
     })
     _ = suite.run()
 }

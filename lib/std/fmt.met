@@ -4,25 +4,3 @@ pub fun to_str<T HasFmt>(o T, @a Arena) Str {
     o.fmt(sw)
     sw.as_str()
 }
-
---- Format the given byte sequence as a hexadecimal string into `out`.
-
-    `out` must be at least twice the size of `bytes`.
-    The return value is a slice into `out`.
----
-pub fun hex(bytes []U8, out []mut U8, upper Bool = false) []U8 {
-    if out.len < bytes.len*2 {
-        panic("out.len is too small for bytes.len")
-    }
-    for b, i in bytes {
-        _ = bytes[i].fmt_into(out[2*i..], base=16, upper=upper, width=2, fill='0')
-    }
-    out[0..2*bytes.len]
-}
-
---- Same as `hex()` but allocates a Str. ---
-pub fun hex_str(bytes []U8, @a Arena, upper Bool = false) Str {
-    mut out = unsafe @a.slice_uninit.<U8>(bytes.len*2)
-    _ = hex(bytes, out, upper)
-    unsafe out.as_str()
-}

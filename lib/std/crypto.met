@@ -1,4 +1,4 @@
-use std.fmt
+use std.hex
 
 --- A digest of any kind with constant time equality check. ---
 pub struct Digest<size Int> {
@@ -11,7 +11,7 @@ pub fun Digest.new(data [size]U8) Digest<size> {
 
 pub fun Digest.fmt(d &Digest, sw &mut StrWriter) void {
     let buf = unsafe sw.reserve(size * 2)
-    _ = fmt.hex(d.data[..], buf)
+    _ = hex.encode(d.data[..], buf)
     sw.advance(size * 2)
 }
 

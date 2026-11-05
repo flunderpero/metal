@@ -1,6 +1,6 @@
 use std.test
 use std.chacha
-use std.fmt
+use std.hex
 use std.crypto
 
 fun main() void {
@@ -18,7 +18,7 @@ fun main() void {
         mut data = @local.slice.<U8>(plaintext.len, 0)
         _ = data.set(plaintext)
         c.xor(data)
-        fmt.hex_str(data, @local)
+        hex.encode_str(data, @local)
     }
     let key_x00_to_x1f = [
         U8(0x00), 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
@@ -180,7 +180,7 @@ fun main() void {
         mut subkey = chacha.hchacha20(&key, nonce[..])
         try test.eq(
             "82413b4227b27bfed30e42508a877d73a0f9e4d58a74a853c12ec41326d3ecdc",
-            fmt.hex_str(subkey.as_bytes(), @local))
+            hex.encode_str(subkey.as_bytes(), @local))
     })
 
     let key_x80_to_x9f = [
@@ -271,7 +271,7 @@ fun main() void {
             f91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d8\
             07ca0dbf500d6a6156a38e088a22b65e52bc514d16ccf806818ce91ab7793736\
             5af90bbf74a35be6b40b8eedf2785e42874d",
-            fmt.hex_str(data, @local))
+            hex.encode_str(data, @local))
     })
 
     _ = chacha_suite.run()

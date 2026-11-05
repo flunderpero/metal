@@ -2,7 +2,7 @@ use std.test
 use std.aead
 use std.chacha
 use std.chacha20poly1305
-use std.fmt
+use std.hex
 use std.crypto
 
 fun main() void {
@@ -40,7 +40,7 @@ fun main() void {
             3dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b36\
             92ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc\
             3ff4def08e4b7a9de576d26586cec64b61161ae10b594f09e26a7e902ecbd0600691",
-            fmt.hex_str(ciphertext, @local))
+            hex.encode_str(ciphertext, @local))
         let back = @local.slice.<U8>(ciphertext.len, 0)
         let plaintext = try sut.decrypt(nonce, aad[..], ciphertext, back)
         try test.ok(plaintext.eq(sunscreen))
@@ -63,7 +63,7 @@ fun main() void {
             731c7f1b0b4aa6440bf3a82f4eda7e39ae64c6708c54c216cb96b72e1213b452\
             2f8c9ba40db5d945b11b69b982c1bb9e3f3fac2bc369488f76b2383565d3fff9\
             21f9664c97637da9768812f615c68b13b52ec0875924c1c7987947deafd8780acf49",
-            fmt.hex_str(ciphertext, @local))
+            hex.encode_str(ciphertext, @local))
         let back = @local.slice.<U8>(ciphertext.len, 0)
         let plaintext = try sut.decrypt(nonce, aad[..], ciphertext, back)
         try test.ok(plaintext.eq(sunscreen))
@@ -116,7 +116,7 @@ fun main() void {
         mut zero_otk = chacha20poly1305.one_time_key(&mut zero)
         try test.eq(
             "76b8e0ada0f13d90405d6ae55386bd28bdd219b8a08ded1aa836efcc8b770dc7",
-            fmt.hex_str(zero_otk.as_bytes(), @local))
+            hex.encode_str(zero_otk.as_bytes(), @local))
         -- Block 0 is used up, so the stream now yields block 1, which is
         -- the keystream from RFC 8439 appendix A.1, vector 2.
         mut block1 = [64 of U8(0)][..]
@@ -124,7 +124,7 @@ fun main() void {
         try test.eq(
             "9f07e7be5551387a98ba977c732d080dcb0f29a048e3656912c6533e32ee7aed\
             29b721769ce64e43d57133b074d839d531ed1f28510afb45ace10a1f4b794d6f",
-            fmt.hex_str(block1, @local))
+            hex.encode_str(block1, @local))
         mut key_last_1_bytes = [32 of U8(0)]
         key_last_1_bytes[31] = 1
         mut key_last_1 = crypto.Key<32>.new(key_last_1_bytes[..])
@@ -134,7 +134,7 @@ fun main() void {
         mut second_otk = chacha20poly1305.one_time_key(&mut second)
         try test.eq(
             "ecfa254f845f647473d3cb140da9e87606cb33066c447b87bc2666dde3fbb739",
-            fmt.hex_str(second_otk.as_bytes(), @local))
+            hex.encode_str(second_otk.as_bytes(), @local))
         mut key = crypto.Key<32>.new([
             U8(0x1c), 0x92, 0x40, 0xa5, 0xeb, 0x55, 0xd3, 0x8a,
             0xf3, 0x33, 0x88, 0x86, 0x04, 0xf6, 0xb5, 0xf0,
@@ -144,7 +144,7 @@ fun main() void {
         mut third_otk = chacha20poly1305.one_time_key(&mut third)
         try test.eq(
             "965e3bc6f9ec7ed9560808f4d229f94b137ff275ca9b3fcbdd59deaad23310ae",
-            fmt.hex_str(third_otk.as_bytes(), @local))
+            hex.encode_str(third_otk.as_bytes(), @local))
     })
     -- Flip every single bit of the ciphertext, of the tag, of the
     -- associated data and of the nonce, one at a time. Each flip must make

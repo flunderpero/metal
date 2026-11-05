@@ -1,0 +1,66 @@
+--- Format the given byte sequence as a hexadecimal string into `out`.
+
+    `out` must be at least twice the size of `bytes`.
+    The return value is a slice into `out`.
+---
+pub fun encode(bytes []U8, out []mut U8, upper Bool = false) []U8 {
+    if out.len < bytes.len*2 {
+        panic("out.len is too small for bytes.len")
+    }
+    for b, i in bytes {
+        _ = bytes[i].fmt_into(out[2*i..], base=16, upper=upper, width=2, fill='0')
+    }
+    out[0..2*bytes.len]
+}
+
+--- Same as `encode()` but allocates a Str. ---
+pub fun encode_str(bytes []U8, @a Arena, upper Bool = false) Str {
+    mut out = unsafe @a.slice_uninit.<U8>(bytes.len*2)
+    _ = encode(bytes, out, upper)
+    unsafe out.as_str()
+}
+
+pub enum DecodeErr Err = invalid_size
+
+--- Decode into a fixed size array.
+    
+    Return `NumParseErr.malformed` if the input size is odd.
+
+    Return `DecodeErr.invalid_size` if input length is not exactly
+    double of `n`.
+
+    Return `NumParseErr` if the input is not parseable. ---
+pub fun decode_arr<n Int>(s []U8) ![n]U8 {
+    if s.len % 2 != 0 {
+        return NumParseErr.malformed
+    }
+    if s.len != n * 2 {
+        return DecodeErr.invalid_size
+    }
+    mut res = unsafe [n uninit U8]
+    for i in 0..n {
+        res[i] = try U8.from_ascii_str(s[i * 2..i * 2 + 2], 16)
+    }
+    res
+}
+
+--- Decode into `out` and return a slice into `out` with the result.
+
+    `s` and `out` can be the same slice, so you can decode in place.
+    
+    Return `DecodeErr.invalid_size` if `out` is too small.
+
+    Return `NumParseErr` if the input is not parseable. ---
+pub fun decode(s []U8, out []mut U8) ![]U8 {
+    if s.len > out.len * 2 {
+        return DecodeErr.invalid_size
+    }
+    if s.len % 2 != 0 {
+        return NumParseErr.malformed
+    }
+    let n = s.len / 2
+    for i in 0..n {
+        out[i] = try U8.from_ascii_str(s[i * 2..i * 2 + 2], 16)
+    }
+    out[0..n]
+}

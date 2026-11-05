@@ -1,6 +1,6 @@
 use std.io
 use std.os
-use std.fmt
+use std.hex
 use std.crypto
 use std.chacha20poly1305
 
@@ -32,7 +32,7 @@ pub fun main() void {
             data[i] = (i % 256).to_u8_wrapping()
         }
         let sealed = c.encrypt(nonce, aad, data[0..bulk_len], data)
-        fmt.hex_str(sealed[bulk_len..], @a)
+        hex.encode_str(sealed[bulk_len..], @a)
     case mode == "small":
         mut buf = [80 of U8(0)]
         mut acc = [16 of U8(0)]
@@ -50,16 +50,16 @@ pub fun main() void {
                 acc[j] = acc[j] ^ sealed[small_len + j]
             }
         }
-        fmt.hex_str(acc[..], @a)
+        hex.encode_str(acc[..], @a)
     case mode == "open":
         mut data = unsafe @a.slice_uninit.<U8>(bulk_len + 16)
         for i in 0..bulk_len {
             data[i] = (i % 256).to_u8_wrapping()
         }
         let sealed = c.encrypt(nonce, aad, data[0..bulk_len], data)
-        let tag = fmt.hex_str(sealed[bulk_len..], @a)
+        let tag = hex.encode_str(sealed[bulk_len..], @a)
         let opened = try c.decrypt(nonce, aad, sealed, data) else { panic("bad tag") }
-        let tail = fmt.hex_str(opened[bulk_len - 16..], @a)
+        let tail = hex.encode_str(opened[bulk_len - 16..], @a)
         tag.concat(" ", @a).concat(tail, @a)
     else:
         panic("unknown mode")
