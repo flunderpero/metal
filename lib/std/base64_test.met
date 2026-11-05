@@ -1,0 +1,154 @@
+use std.test
+use std.base64
+
+pub fun main() void {
+    let @local = Arena()
+
+    -- The test vectors from RFC 4648 section 10 cover every way the
+    -- input can end: on a block boundary, one byte after it, and two.
+    let encode_suite = test.Suite.new("encode", @local)
+    encode_suite.test("std", fun() {
+        mut out = [16 of U8(0)][..]
+        try test.eq("".as_bytes(), base64.std.encode(b"", out))
+        try test.eq("Zg==".as_bytes(), base64.std.encode(b"f", out))
+        try test.eq("Zm8=".as_bytes(), base64.std.encode(b"fo", out))
+        try test.eq("Zm9v".as_bytes(), base64.std.encode(b"foo", out))
+        try test.eq("Zm9vYg==".as_bytes(), base64.std.encode(b"foob", out))
+        try test.eq("Zm9vYmE=".as_bytes(), base64.std.encode(b"fooba", out))
+        try test.eq("Zm9vYmFy".as_bytes(), base64.std.encode(b"foobar", out))
+    })
+    encode_suite.test("std_no_pad", fun() {
+        mut out = [16 of U8(0)][..]
+        try test.eq("".as_bytes(), base64.std_no_pad.encode(b"", out))
+        try test.eq("Zg".as_bytes(), base64.std_no_pad.encode(b"f", out))
+        try test.eq("Zm8".as_bytes(), base64.std_no_pad.encode(b"fo", out))
+        try test.eq("Zm9v".as_bytes(), base64.std_no_pad.encode(b"foo", out))
+        try test.eq("Zm9vYg".as_bytes(), base64.std_no_pad.encode(b"foob", out))
+        try test.eq("Zm9vYmE".as_bytes(), base64.std_no_pad.encode(b"fooba", out))
+        try test.eq("Zm9vYmFy".as_bytes(), base64.std_no_pad.encode(b"foobar", out))
+    })
+    -- 0xFB 0xFF encodes to the last two characters of the alphabet,
+    -- the only two in which std and url differ.
+    encode_suite.test("url", fun() {
+        mut out = [16 of U8(0)][..]
+        try test.eq("+/8=".as_bytes(), base64.std.encode([U8(0xFB), 0xFF][..], out))
+        try test.eq("-_8=".as_bytes(), base64.url.encode([U8(0xFB), 0xFF][..], out))
+        try test.eq("-_8".as_bytes(), base64.url_no_pad.encode([U8(0xFB), 0xFF][..], out))
+    })
+    encode_suite.test("every byte value", fun() {
+        let @local = Arena()
+        mut bytes = [256 of U8(0)]
+        for i in 0..256 {
+            bytes[i] = i.to_u8_wrapping()
+        }
+        let want = bytes
+        let encoded = base64.std.encode_str(want[..], @local)
+        mut out = [256 of U8(0)][..]
+        try test.eq(want[..], try base64.std.decode(encoded.as_bytes(), out))
+    })
+    encode_suite.test("encode_str()", fun() {
+        let @local = Arena()
+        try test.eq("Zm9vYmE=", base64.std.encode_str(b"fooba", @local))
+    })
+    encode_suite.test("compute_encoded_len()", fun() {
+        try test.eq(0, base64.std.compute_encoded_len(0))
+        try test.eq(4, base64.std.compute_encoded_len(1))
+        try test.eq(4, base64.std.compute_encoded_len(3))
+        try test.eq(8, base64.std.compute_encoded_len(4))
+        try test.eq(2, base64.std_no_pad.compute_encoded_len(1))
+        try test.eq(3, base64.std_no_pad.compute_encoded_len(2))
+        try test.eq(4, base64.std_no_pad.compute_encoded_len(3))
+    })
+    -- Padding counts as characters but carries no bytes, so for padded
+    -- input the result is more than `decode()` writes.
+    encode_suite.test("compute_max_decoded_len()", fun() {
+        try test.eq(0, base64.std.compute_max_decoded_len(0))
+        try test.eq(3, base64.std.compute_max_decoded_len(4))
+        try test.eq(6, base64.std.compute_max_decoded_len(8))
+        try test.eq(1, base64.std_no_pad.compute_max_decoded_len(2))
+        try test.eq(2, base64.std_no_pad.compute_max_decoded_len(3))
+        try test.eq(3, base64.std_no_pad.compute_max_decoded_len(4))
+    })
+    _ = encode_suite.run()
+
+    let decode_suite = test.Suite.new("decode", @local)
+    decode_suite.test("std", fun() {
+        mut out = [16 of U8(0)][..]
+        try test.eq("".as_bytes(), try base64.std.decode(b"", out))
+        try test.eq("f".as_bytes(), try base64.std.decode(b"Zg==", out))
+        try test.eq("fo".as_bytes(), try base64.std.decode(b"Zm8=", out))
+        try test.eq("foo".as_bytes(), try base64.std.decode(b"Zm9v", out))
+        try test.eq("foob".as_bytes(), try base64.std.decode(b"Zm9vYg==", out))
+        try test.eq("fooba".as_bytes(), try base64.std.decode(b"Zm9vYmE=", out))
+        try test.eq("foobar".as_bytes(), try base64.std.decode(b"Zm9vYmFy", out))
+    })
+    decode_suite.test("std_no_pad", fun() {
+        mut out = [16 of U8(0)][..]
+        try test.eq("".as_bytes(), try base64.std_no_pad.decode(b"", out))
+        try test.eq("f".as_bytes(), try base64.std_no_pad.decode(b"Zg", out))
+        try test.eq("fo".as_bytes(), try base64.std_no_pad.decode(b"Zm8", out))
+        try test.eq("foo".as_bytes(), try base64.std_no_pad.decode(b"Zm9v", out))
+        try test.eq("foob".as_bytes(), try base64.std_no_pad.decode(b"Zm9vYg", out))
+        try test.eq("fooba".as_bytes(), try base64.std_no_pad.decode(b"Zm9vYmE", out))
+        try test.eq("foobar".as_bytes(), try base64.std_no_pad.decode(b"Zm9vYmFy", out))
+    })
+    decode_suite.test("url", fun() {
+        mut out = [16 of U8(0)][..]
+        try test.eq([U8(0xFB), 0xFF][..], try base64.url.decode(b"-_8=", out))
+        try test.eq([U8(0xFB), 0xFF][..], try base64.url_no_pad.decode(b"-_8", out))
+    })
+    decode_suite.test("in place", fun() {
+        mut buf = [U8('Z'), 'm', '9', 'v', 'Y', 'm', 'F', 'y']
+        try test.eq("foobar".as_bytes(), try base64.std.decode(buf[..], buf[..]))
+    })
+    decode_suite.test("a character outside the alphabet", fun() {
+        mut out = [16 of U8(0)][..]
+        try test.err(base64.std.decode(b"Zm9!", out), base64.DecodeErr.malformed)
+        try test.err(base64.std.decode(b"-_8=", out), base64.DecodeErr.malformed)
+        try test.err(base64.url.decode(b"+/8=", out), base64.DecodeErr.malformed)
+        try test.err(base64.std.decode(b"Zg==Zg==", out), base64.DecodeErr.malformed, "padding in the middle")
+        try test.err(base64.std_no_pad.decode(b"Zg==", out), base64.DecodeErr.malformed, "padding without padding")
+    })
+    -- "f" encodes to "Zg==". "Zh==" decodes to "f" as well if the
+    -- bits of "h" that fall off the end were ignored.
+    decode_suite.test("leftover bits that are not zero", fun() {
+        mut out = [16 of U8(0)][..]
+        try test.err(base64.std.decode(b"Zh==", out), base64.DecodeErr.malformed)
+        try test.err(base64.std.decode(b"Zm9=", out), base64.DecodeErr.malformed)
+        try test.err(base64.std_no_pad.decode(b"Zh", out), base64.DecodeErr.malformed)
+    })
+    decode_suite.test("wrong padding", fun() {
+        mut out = [16 of U8(0)][..]
+        try test.err(base64.std.decode(b"Zg", out), base64.DecodeErr.invalid_size, "missing")
+        try test.err(base64.std.decode(b"Zg=", out), base64.DecodeErr.invalid_size, "too short")
+        try test.err(base64.std.decode(b"Zg===", out), base64.DecodeErr.invalid_size, "too long")
+        try test.err(base64.std.decode(b"Z===", out), base64.DecodeErr.invalid_size, "too much")
+        try test.err(base64.std.decode(b"Zm9v====", out), base64.DecodeErr.invalid_size, "a whole block")
+    })
+    -- One character carries 6 bits, too few for a byte, so no input
+    -- encodes to a length of 1 or 5.
+    decode_suite.test("impossible length", fun() {
+        mut out = [16 of U8(0)][..]
+        try test.err(base64.std_no_pad.decode(b"Z", out), base64.DecodeErr.invalid_size)
+        try test.err(base64.std_no_pad.decode(b"Zm9vY", out), base64.DecodeErr.invalid_size)
+    })
+    decode_suite.test("out too small", fun() {
+        mut out = [2 of U8(0)][..]
+        try test.err(base64.std.decode(b"Zm9v", out), base64.DecodeErr.invalid_size)
+    })
+    _ = decode_suite.run()
+
+    let decode_arr_suite = test.Suite.new("decode_arr", @local)
+    decode_arr_suite.test("happy path", fun() {
+        let a = try base64.std.decode_arr.<6>(b"Zm9vYmFy")
+        try test.eq("foobar".as_bytes(), a[..])
+    })
+    decode_arr_suite.test("wrong size", fun() {
+        try test.err(base64.std.decode_arr.<2>(b"Zm9v"), base64.DecodeErr.invalid_size)
+        try test.err(base64.std.decode_arr.<4>(b"Zm9v"), base64.DecodeErr.invalid_size)
+    })
+    decode_arr_suite.test("malformed", fun() {
+        try test.err(base64.std.decode_arr.<3>(b"Zm9!"), base64.DecodeErr.malformed)
+    })
+    _ = decode_arr_suite.run()
+}

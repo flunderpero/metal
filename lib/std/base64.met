@@ -1,0 +1,257 @@
+use std.ffi
+
+--- A base64 alphabet together with its padding rule.
+
+    With `pad` the encoded output is filled up with `=` to a multiple of
+    4 characters, and decoding requires it. ---
+pub struct Encoding {
+    alphabet [64]U8
+    -- Maps every byte to its position in `alphabet`, or to 255 if the byte
+    -- is not in it.
+    decode_table [256]U8
+    pad Bool
+}
+
+let std_alphabet = [
+    U8('A'), 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P',
+    'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'a', 'b', 'c', 'd', 'e', 'f',
+    'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v',
+    'w', 'x', 'y', 'z', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '+', '/',
+]
+let std_decode_table = [
+    U8(255), 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 62, 255, 255, 255, 63,
+    52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 255, 255, 255, 255, 255, 255,
+    255, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
+    15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 255, 255, 255, 255, 255,
+    255, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+    41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+]
+
+let url_alphabet = [
+    U8('A'), 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P',
+    'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'a', 'b', 'c', 'd', 'e', 'f',
+    'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v',
+    'w', 'x', 'y', 'z', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '-', '_',
+]
+let url_decode_table = [
+    U8(255), 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 62, 255, 255,
+    52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 255, 255, 255, 255, 255, 255,
+    255, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
+    15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 255, 255, 255, 255, 63,
+    255, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+    41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+]
+
+--- Base64 from RFC 4648 section 4, padded with `=`: "f" encodes to "Zg==". ---
+pub let std = Encoding(std_alphabet, std_decode_table, true)
+
+--- Same as `std` but without padding: "f" encodes to "Zg". ---
+pub let std_no_pad = Encoding(std_alphabet, std_decode_table, false)
+
+--- Base64url from RFC 4648 section 5, padded with `=`.
+
+    It uses `-` and `_` in place of `+` and `/`, so the output is safe to use
+    in URLs and file names: 0xFB 0xFF encodes to "-_8=". ---
+pub let url = Encoding(url_alphabet, url_decode_table, true)
+
+--- Same as `url` but without padding: 0xFB 0xFF encodes to "-_8". ---
+pub let url_no_pad = Encoding(url_alphabet, url_decode_table, false)
+
+pub enum DecodeErr Err =
+    | invalid_size
+    | malformed
+
+
+--- Return the number of characters `encode()` writes for `n` bytes. ---
+pub fun Encoding.compute_encoded_len(e &Encoding, n Int) Int {
+    if e.pad {
+        return (n + 2) / 3 * 4
+    }
+    (n * 4 + 2) / 3
+}
+
+--- Return the most bytes `decode()` writes for `n` characters. ---
+pub fun Encoding.compute_max_decoded_len(e &Encoding, n Int) Int {
+    n * 3 / 4
+}
+
+--- Encode `bytes` into `out` and return the slice of `out` that holds the result.
+
+    `out` must hold at least `compute_encoded_len(bytes.len)` bytes.
+
+    Panic if the bytes of `out` that receive the result overlap `bytes`.
+    Every 3 bytes become 4 characters, so the result would overwrite bytes
+    before they are read, even when both start at the same address. ---
+pub fun Encoding.encode(e &Encoding, bytes []U8, out []mut U8) []U8 {
+    let len = e.compute_encoded_len(bytes.len)
+    if out.len < len {
+        panic("out.len is too small for bytes.len")
+    }
+    let written []U8 = out[0..len]
+    if ffi.are_overlapping(bytes, written) {
+        panic("base64: out overlaps bytes")
+    }
+    let alphabet = &e.alphabet
+    let blocks = bytes.len / 3
+    -- Sized to the whole blocks, so the loop's indexes are provably inside and
+    -- the compiler can eliminate bounds checks.
+    let src = bytes[0..blocks * 3]
+    let dst = out[0..blocks * 4]
+    for k in 0..blocks {
+        let i = k * 3
+        let o = k * 4
+        let v = (src[i].to_int() << 16) | (src[i + 1].to_int() << 8) | src[i + 2].to_int()
+        dst[o] = alphabet[(v >> 18) & 63]
+        dst[o + 1] = alphabet[(v >> 12) & 63]
+        dst[o + 2] = alphabet[(v >> 6) & 63]
+        dst[o + 3] = alphabet[v & 63]
+    }
+    -- A rest of 1 or 2 bytes does not fill a block. Its 8 or 16 bits become
+    -- 2 or 3 characters, the last one filled up with zero bits, and with
+    -- `pad` the `=` below fill the block up to 4 characters.
+    let i = blocks * 3
+    mut o = blocks * 4
+    let rest = bytes.len - i
+    if rest == 1 {
+        let v = bytes[i].to_int() << 16
+        out[o] = alphabet[(v >> 18) & 63]
+        out[o + 1] = alphabet[(v >> 12) & 63]
+        o += 2
+    }
+    if rest == 2 {
+        let v = (bytes[i].to_int() << 16) | (bytes[i + 1].to_int() << 8)
+        out[o] = alphabet[(v >> 18) & 63]
+        out[o + 1] = alphabet[(v >> 12) & 63]
+        out[o + 2] = alphabet[(v >> 6) & 63]
+        o += 3
+    }
+    for o < len {
+        out[o] = '='
+        o += 1
+    }
+    out[0..len]
+}
+
+--- Same as `encode()` but allocates a Str. ---
+pub fun Encoding.encode_str(e &Encoding, bytes []U8, @a Arena) Str {
+    mut out = unsafe @a.slice_uninit.<U8>(e.compute_encoded_len(bytes.len))
+    _ = e.encode(bytes, out)
+    unsafe out.as_str()
+}
+
+--- Decode `s` into `out` and return the slice of `out` that holds the result.
+
+    `out` can start at the same address as `s`, which decodes in place:
+    every 4 characters become 3 bytes, so each character is read before
+    the bytes it decodes to are written. Panic if the bytes of `out` that
+    receive the result overlap `s` in any other way.
+
+    Return `DecodeErr.invalid_size` if no encoded input has the length of `s`,
+    or if `out` is too small.
+
+    Return `DecodeErr.malformed` if `s` holds a character outside the alphabet,
+    or if the last character carries bits that are not zero. Two inputs that
+    differ only in those bits would otherwise decode to the same bytes. ---
+pub fun Encoding.decode(e &Encoding, s []U8, out []mut U8) ![]U8 {
+    mut chars = s.len
+    if e.pad {
+        for chars > 0 and s[chars - 1] == '=' {
+            chars -= 1
+        }
+    }
+    let n = e.compute_max_decoded_len(chars)
+    if e.compute_encoded_len(n) != s.len or out.len < n {
+        return DecodeErr.invalid_size
+    }
+    let written []U8 = out[0..n]
+    let s_start = ffi.slice_ptr(s)
+    let written_start = ffi.slice_ptr(written)
+    if ffi.are_overlapping(s, written) and s_start.as_u64() != written_start.as_u64() {
+        panic("base64: out overlaps s without starting at the same address")
+    }
+    let blocks = chars / 4
+    -- Sized to the whole blocks, so the loop's indexes are provably inside and
+    -- the compiler can eliminate bounds checks.
+    let src = s[0..blocks * 4]
+    let dst = out[0..blocks * 3]
+    -- Positions in the alphabet go up to 63 and a byte outside of it maps to
+    -- 255, so all values or-ed together exceed 63 if any one is bad. Checking
+    -- once after the loop keeps a branch out of it.
+    mut seen = U8(0)
+    for k in 0..blocks {
+        let i = k * 4
+        let a = e.decode_table[src[i].to_int()]
+        let b = e.decode_table[src[i + 1].to_int()]
+        let c = e.decode_table[src[i + 2].to_int()]
+        let d = e.decode_table[src[i + 3].to_int()]
+        seen = seen | a | b | c | d
+        let v = (a.to_int() << 18) | (b.to_int() << 12) | (c.to_int() << 6) | d.to_int()
+        let o = k * 3
+        dst[o] = (v >> 16).to_u8_wrapping()
+        dst[o + 1] = (v >> 8).to_u8_wrapping()
+        dst[o + 2] = v.to_u8_wrapping()
+    }
+    if seen > 63 {
+        return DecodeErr.malformed
+    }
+    -- The length check above leaves a rest of 0, 2 or 3 characters. Their
+    -- bits beyond the last whole byte must be zero.
+    let i = blocks * 4
+    let o = blocks * 3
+    let rest = chars - i
+    if rest == 2 {
+        let a = e.decode_table[s[i].to_int()]
+        let b = e.decode_table[s[i + 1].to_int()]
+        if (a | b) > 63 or (b & 15) != 0 {
+            return DecodeErr.malformed
+        }
+        let v = (a.to_int() << 18) | (b.to_int() << 12)
+        out[o] = (v >> 16).to_u8_wrapping()
+    }
+    if rest == 3 {
+        let a = e.decode_table[s[i].to_int()]
+        let b = e.decode_table[s[i + 1].to_int()]
+        let c = e.decode_table[s[i + 2].to_int()]
+        if (a | b | c) > 63 or (c & 3) != 0 {
+            return DecodeErr.malformed
+        }
+        let v = (a.to_int() << 18) | (b.to_int() << 12) | (c.to_int() << 6)
+        out[o] = (v >> 16).to_u8_wrapping()
+        out[o + 1] = (v >> 8).to_u8_wrapping()
+    }
+    out[0..n]
+}
+
+--- Decode into a fixed size array.
+
+    Return `DecodeErr.invalid_size` if `s` does not decode to exactly `n` bytes.
+
+    Return `DecodeErr.malformed` in the same cases as `decode()`. ---
+pub fun Encoding.decode_arr<n Int>(e &Encoding, s []U8) ![n]U8 {
+    mut res = unsafe [n uninit U8]
+    let got = try e.decode(s, res[..])
+    if got.len != n {
+        return DecodeErr.invalid_size
+    }
+    res
+}

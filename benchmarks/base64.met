@@ -1,0 +1,63 @@
+use std.io
+use std.os
+use std.hex
+use std.base64
+
+let bulk_len = 24 * 1024 * 1024
+let bulk_passes = 32
+let small_messages = 16000000
+let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+pub fun main() void {
+    let args = os.args()
+    let mode = if args.len > 1 { args[1] } else { "encode" }
+    let @a = Arena()
+
+    let out = when {
+    case mode == "encode":
+        mut data = unsafe @a.slice_uninit.<U8>(bulk_len)
+        for i in 0..bulk_len {
+            data[i] = (i % 256).to_u8_wrapping()
+        }
+        mut encoded = unsafe @a.slice_uninit.<U8>(bulk_len / 3 * 4)
+        for pass in 0..bulk_passes {
+            data[pass] = pass.to_u8_wrapping()
+            _ = base64.std.encode(data, encoded)
+        }
+        let head = encoded[0..44]
+        unsafe head.as_str()
+    case mode == "decode":
+        let chars = bulk_len / 3 * 4
+        let alphabet_bytes = alphabet.as_bytes()
+        mut text = unsafe @a.slice_uninit.<U8>(chars)
+        for i in 0..chars {
+            text[i] = alphabet_bytes[i % 64]
+        }
+        mut decoded = unsafe @a.slice_uninit.<U8>(bulk_len + 16)
+        for pass in 0..bulk_passes {
+            text[pass] = alphabet_bytes[pass * 7 % 64]
+            _ = try base64.std.decode(text, decoded) else { panic("bad base64") }
+        }
+        hex.encode_str(decoded[0..32], @a)
+    case mode == "small":
+        mut msg = [32 of U8(0)]
+        mut encoded = [48 of U8(0)]
+        mut decoded = [48 of U8(0)]
+        mut acc = [32 of U8(0)]
+        for i in 0..small_messages {
+            for j in 0..8 {
+                msg[j] = ((i >> (8 * j)) & 255).to_u8_wrapping()
+            }
+            let e = base64.std.encode(msg[..], encoded[..])
+            let d = try base64.std.decode(e, decoded[..]) else { panic("bad base64") }
+            for b, j in d {
+                let k = (i + j) & 31
+                acc[k] = acc[k] +% b
+            }
+        }
+        hex.encode_str(acc[..], @a)
+    else:
+        panic("unknown mode")
+    }
+    io.println(out)
+}
