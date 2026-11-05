@@ -183,6 +183,21 @@ pub fun sizeof<T>() Int {
     panic("this is implemented by the runtime")
 }
 
+--- Test whether `a` and `b` share at least one byte of memory.
+
+    The check runs on every call. The compiler cannot work out its answer
+    ahead of time, not even for two separate arrays, so it never drops the
+    check the way it drops a bounds check it can prove. With small slices
+    in a hot loop, the cost can be noticeable. ---
+pub fun are_overlapping<T>(a []T, b []T) Bool {
+    let size = sizeof.<T>().to_u64_wrapping()
+    let a_start = slice_ptr.<T>(a).as_u64()
+    let a_end = a_start + a.len.to_u64_wrapping() * size
+    let b_start = slice_ptr.<T>(b).as_u64()
+    let b_end = b_start + b.len.to_u64_wrapping() * size
+    a_start < b_end and b_start < a_end
+}
+
 --- Return the alignment of the given type.
 
     This is just a stub, the actual implementation is built-in.

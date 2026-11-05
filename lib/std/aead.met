@@ -103,16 +103,13 @@ pub fun assert_aliasing_rules(aad []U8, input []U8, out []mut U8) void {
     if out.len < input.len {
         panic("aead: out is shorter than the input")
     }
-    let in_start = ffi.slice_ptr(input).as_u64()
-    let in_end = in_start + input.len.to_u64_wrapping()
-    let out_start = ffi.slice_ptr_mut(out).as_u64()
-    let out_end = out_start + input.len.to_u64_wrapping()
-    let aad_start = ffi.slice_ptr(aad).as_u64()
-    let aad_end = aad_start + aad.len.to_u64_wrapping()
-    if in_start != out_start and in_start < out_end and out_start < in_end {
+    let written []U8 = out[0..input.len]
+    let in_start = ffi.slice_ptr(input)
+    let written_start = ffi.slice_ptr(written)
+    if ffi.are_overlapping(input, written) and in_start.as_u64() != written_start.as_u64() {
         panic("aead: out overlaps the input without starting at the same address")
     }
-    if aad_start < out_end and out_start < aad_end {
+    if ffi.are_overlapping(aad, written) {
         panic("aead: out overlaps aad")
     }
 }
