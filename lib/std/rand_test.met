@@ -3,12 +3,12 @@ use std.rand
 
 fun main() void {
     let @local = Arena()
-    let suite = test.Suite.new("System", @local)
+    let system_suite = test.Suite.new("System", @local)
 
     -- A byte that stays zero over 8 fills was never written. A random byte
     -- stays zero with a chance of 2^-64. 600 bytes take three calls to the
     -- system, so this catches a byte lost at the end or between them.
-    suite.test("sfill() writes every byte of a buffer longer than 256", fun() {
+    system_suite.test("sfill() writes every byte of a buffer longer than 256", fun() {
         mut sut = rand.system()
         mut seen = [600 of U8(0)]
         for _ in 0..8 {
@@ -25,7 +25,7 @@ fun main() void {
 
     -- 256 bytes fit exactly into one call to the system.
     -- Test strategy is the same as above.
-    suite.test("sfill() writes every byte of a buffer of exactly 256", fun() {
+    system_suite.test("sfill() writes every byte of a buffer of exactly 256", fun() {
         mut sut = rand.system()
         mut seen = [256 of U8(0)]
         for _ in 0..8 {
@@ -40,7 +40,7 @@ fun main() void {
         }
     })
 
-    suite.test("sfill() on an empty buffer", fun() {
+    system_suite.test("sfill() on an empty buffer", fun() {
         mut sut = rand.system()
         mut buf = [U8(1)][0..0]
         sut.sfill(buf)
@@ -48,7 +48,7 @@ fun main() void {
 
     -- A bit that never changes over 64 draws means the bytes are put
     -- together wrong. A random bit stays the same with a chance of 2^-63.
-    suite.test("u64() uses every bit", fun() {
+    system_suite.test("u64() uses every bit", fun() {
         mut sut = rand.system()
         mut any = U64(0)
         mut all = U64.max_value
@@ -61,7 +61,7 @@ fun main() void {
         try test.eq(U64(0), all)
     })
 
-    suite.test("u64_less_than() with a max of 1 is always 0", fun() {
+    system_suite.test("u64_less_than() with a max of 1 is always 0", fun() {
         mut sut = rand.system()
         for _ in 0..100 {
             try test.eq(U64(0), sut.u64_less_than(1))
@@ -69,7 +69,7 @@ fun main() void {
     })
 
     -- 200 draws miss one of the four values with a chance of about 2^-83.
-    suite.test("u64_less_than() stays below the max and hits every value in it", fun() {
+    system_suite.test("u64_less_than() stays below the max and hits every value in it", fun() {
         mut sut = rand.system()
         mut hits = [4 of 0]
         for _ in 0..200 {
@@ -86,7 +86,7 @@ fun main() void {
     -- Plain `%` without rejecting puts half of the draws into the lowest
     -- third of this range. An even spread puts a third there, 1333 of 4000
     -- on average, and reaching 1600 is about nine standard deviations away.
-    suite.test("u64_less_than() does not favor the low end of a large range", fun() {
+    system_suite.test("u64_less_than() does not favor the low end of a large range", fun() {
         mut sut = rand.system()
         let range = U64(3) << 62
         let third = U64(1) << 62
@@ -99,12 +99,76 @@ fun main() void {
         try test.lt_int(low, 1600)
     })
 
-    suite.test("key()", fun() {
+    system_suite.test("key()", fun() {
         mut sut = rand.system()
         let a = sut.key.<16>()
         let b = sut.key.<16>()
         try test.not_ok(a.eq(&b))
     })
 
-    _ = suite.run()
+    _ = system_suite.run()
+
+    let pcg_suite = test.Suite.new("PCG", @local)
+
+    -- The numbers from the test of Go's `math/rand/v2` PCG, which uses the
+    -- same algorithm.
+    pcg_suite.test("happy path", fun() {
+        mut sut = rand.PCG.new(1, 2)
+        try test.eq(U64(0xC4F5A58656EEF510), sut.u64())
+        try test.eq(U64(0x9DCEC3AD077DEC6C), sut.u64())
+        try test.eq(U64(0xC8D04605312F8088), sut.u64())
+        try test.eq(U64(0xCBEDC0DCB63AC19A), sut.u64())
+        try test.eq(U64(0x3BF98798CAE97950), sut.u64())
+        try test.eq(U64(0x0A8C6D7F8D485ABC), sut.u64())
+        try test.eq(U64(0x7FFA3780429CD279), sut.u64())
+        try test.eq(U64(0x730AD2626B1C2F8E), sut.u64())
+        try test.eq(U64(0x21FF2330F4A0AD99), sut.u64())
+        try test.eq(U64(0x2F0901A1947094B0), sut.u64())
+        try test.eq(U64(0xA9735A3CFBE36CEF), sut.u64())
+        try test.eq(U64(0x71DDB0A01A12C84A), sut.u64())
+        try test.eq(U64(0xF0E53E77A78453BB), sut.u64())
+        try test.eq(U64(0x1F173E9663BE1E9D), sut.u64())
+        try test.eq(U64(0x657651DA3AC4115E), sut.u64())
+        try test.eq(U64(0xC8987376B65A157B), sut.u64())
+        try test.eq(U64(0xBB17008F5FCA28E7), sut.u64())
+        try test.eq(U64(0x8232BD645F29ED22), sut.u64())
+        try test.eq(U64(0x12BE8F07AD14C539), sut.u64())
+        try test.eq(U64(0x54908A48E8E4736E), sut.u64())
+    })
+
+    -- An all-zero state must still move, the increment takes it away
+    -- from zero.
+    pcg_suite.test("seeds of zero", fun() {
+        mut sut = rand.PCG.new(0, 0)
+        try test.eq(U64(0x38FFFF682123E08A), sut.u64())
+        try test.eq(U64(0xACFC572DC29CB1FD), sut.u64())
+        try test.eq(U64(0x57EC35105C35C2DB), sut.u64())
+    })
+
+    -- With every bit set, the multiplication and the addition overflow
+    -- both 64-bit halves of the state. A lost carry between the halves or
+    -- a missing wrap at 128 bits gives different numbers.
+    pcg_suite.test("seeds with every bit set", fun() {
+        mut sut = rand.PCG.new(U64.max_value, U64.max_value)
+        try test.eq(U64(0xA742558A9ED24B5A), sut.u64())
+        try test.eq(U64(0xF76B1B5892BB3655), sut.u64())
+        try test.eq(U64(0x3DB44738AA0B6CA6), sut.u64())
+    })
+
+    pcg_suite.test("the same seeds give the same numbers", fun() {
+        mut a = rand.PCG.new(7, 8)
+        mut b = rand.PCG.new(7, 8)
+        for _ in 0..100 {
+            try test.eq(a.u64(), b.u64())
+        }
+    })
+
+    -- Seeds that only swap their halves must not give the same numbers.
+    pcg_suite.test("both seeds matter", fun() {
+        mut a = rand.PCG.new(1, 2)
+        mut b = rand.PCG.new(2, 1)
+        try test.neq(a.u64(), b.u64())
+    })
+
+    _ = pcg_suite.run()
 }

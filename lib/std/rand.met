@@ -67,3 +67,46 @@ pub fun System.key<n Int>(p &mut System) crypto.Key<n> {
     p.sfill(buf)
     crypto.Key<n>.new(buf)
 }
+
+--- A PCG generator: fast, small and not cryptographically secure.
+
+    The same seeds always give the same numbers, which is what tests and
+    simulations need. Never use it for keys, nonces or anything else an
+    attacker must not guess, use `system()` for those.
+
+    This is PCG-DXSM with 128 bits of state, the variant that NumPy and
+    Go's `math/rand/v2` use. With the same seeds it gives the same numbers
+    as Go's `rand.NewPCG()`.
+
+    Links:
+    - https://www.pcg-random.org/pdf/hmc-cs-2014-0905.pdf and DXSM in
+    - https://github.com/imneme/pcg-cpp/blob/428802d1a5/include/pcg_random.hpp#L1015 ---
+pub struct PCG {
+    --- The state of the generator, which starts as `seed1` in the upper 64
+        bits and `seed2` in the lower 64 bits. ---
+    state U128
+}
+
+--- Return a generator seeded with `seed1` and `seed2`. ---
+pub fun PCG.new(seed1 U64, seed2 U64) PCG {
+    PCG((seed1.to_u128() << 64) | seed2.to_u128())
+}
+
+--- Return the next random number. ---
+pub fun PCG.u64(p &mut PCG) U64 {
+    -- The state steps forward as a linear congruential generator. These
+    -- are the 128-bit multiplier and increment of the PCG reference
+    -- implementation.
+    let mul = (U128(2549297995355413924) << 64) | U128(4865540595714422341)
+    let inc = (U128(6364136223846793005) << 64) | U128(1442695040888963407)
+    p.state = p.state *% mul +% inc
+    -- DXSM, "double xorshift multiply", turns the state into the output.
+    -- The low bits of an LCG state repeat with short periods, so the output
+    -- is mostly made of the high half.
+    mut hi = (p.state >> 64).to_u64_wrapping()
+    let lo = p.state.to_u64_wrapping()
+    hi = hi ^ (hi >> 32)
+    hi = hi *% 0xDA942042E4DD58B5
+    hi = hi ^ (hi >> 48)
+    hi *% (lo | 1)
+}
