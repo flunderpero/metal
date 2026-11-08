@@ -1,0 +1,175 @@
+--- # zlib
+
+    Compress and decompress zlib streams from RFC 1950: a Deflate stream
+    between a 2 byte header and the Adler-32 checksum of the uncompressed
+    data. Either all at once with `compress()` and `decompress()`, or as a
+    stream with `Compressor` and `Decompressor`. ---
+use std.adler32
+use std.adler32.Adler32
+use std.deflate
+use std.io
+
+pub enum DecompressErr Err =
+    | malformed
+    | checksum_mismatch
+
+let header = [U8(0x78), 0x9C]
+
+--- Return whether `cmf` and `flg` make a zlib header this module can decompress.
+
+    Preset dictionaries are not supported. ---
+fun is_header(cmf U8, flg U8) Bool {
+    let c = cmf.to_int()
+    let f = flg.to_int()
+    (c & 15) == 8 and (c >> 4) <= 7 and (c * 256 + f) % 31 == 0 and (f & 32) == 0
+}
+
+fun be32(b []U8) U32 {
+    (b[0].to_u32() << 24) | (b[1].to_u32() << 16) | (b[2].to_u32() << 8) | b[3].to_u32()
+}
+
+fun put_be32(v U32, out []mut U8) void {
+    out[0] = (v >> 24).to_u8_wrapping()
+    out[1] = (v >> 16).to_u8_wrapping()
+    out[2] = (v >> 8).to_u8_wrapping()
+    out[3] = v.to_u8_wrapping()
+}
+
+--- Compress `data` into `out` and return the slice of `out` that holds the result.
+
+    Return `None` if the result does not fit into `out`.
+
+    Panic if `out` overlaps `data`. ---
+pub fun compress(data []U8, out []mut U8) ?[]U8 {
+    if out.len < 6 {
+        return None()
+    }
+    _ = out[0..2].set(header[..])
+    let body = try deflate.compress(data, out[2..out.len - 4]) else {
+        return None()
+    }
+    let end = 2 + body.len
+    put_be32(adler32.adler32(data), out[end..end + 4])
+    out[0..end + 4]
+}
+
+--- Decompress `data` into `out` and return the slice of `out` that holds the result.
+
+    Return `DecompressErr.malformed` if the header is not a zlib header,
+    or if it asks for a preset dictionary, which is not supported.
+
+    Return `DecompressErr.checksum_mismatch` if the decompressed data does
+    not match the checksum at the end.
+
+    Return the errors of `deflate.decompress()` for the Deflate stream in
+    between.
+
+    Panic if `out` overlaps `data`. ---
+pub fun decompress(data []U8, out []mut U8) ![]U8 {
+    if data.len < 6 or not is_header(data[0], data[1]) {
+        return DecompressErr.malformed
+    }
+    let res = try deflate.decompress(data[2..data.len - 4], out)
+    if adler32.adler32(res) != be32(data[data.len - 4..]) {
+        return DecompressErr.checksum_mismatch
+    }
+    res
+}
+
+--- Decompresses a zlib stream read from an `io.Reader<U8>`. ---
+pub nocopy struct Decompressor<R io.Reader<U8>> {
+    src &mut R
+    inner deflate.Decompressor<R>
+    sum Adler32
+    started Bool
+    done Bool
+}
+
+--- Return a decompressor that reads the compressed stream from `src`.
+
+    Its buffers, 112 KiB, come from `@a`. ---
+pub fun Decompressor.new(src &mut R, @a Arena) Decompressor<R> {
+    Decompressor(src, deflate.Decompressor<R>.new(src, @a), Adler32.new(), false, false)
+}
+
+--- Read up to `buf.len` decompressed bytes into `buf` and return the part of `buf` that holds them.
+
+    An empty result means the stream has ended and its checksum matched.
+    Return the same errors as `decompress()`, except for `out_too_small`. ---
+pub fun Decompressor.read(z &mut Decompressor, buf []mut U8) ![]mut U8 {
+    if not z.started {
+        mut head = [2 of U8(0)]
+        mut n = 0
+        for n < 2 {
+            let part = try z.src.read(head[n..])
+            if part.len == 0 {
+                return DecompressErr.malformed
+            }
+            n += part.len
+        }
+        if not is_header(head[0], head[1]) {
+            return DecompressErr.malformed
+        }
+        z.started = true
+    }
+    if z.done {
+        return buf[0..0]
+    }
+    let got = try z.inner.read(buf)
+    if got.len > 0 {
+        z.sum.update(got)
+        return got
+    }
+    -- The decompressor may have read some of the checksum already.
+    mut trailer = [4 of U8(0)]
+    mut n = trailer[..].set(z.inner.unused_input())
+    for n < 4 {
+        let part = try z.src.read(trailer[n..])
+        if part.len == 0 {
+            return DecompressErr.malformed
+        }
+        n += part.len
+    }
+    if z.sum.sum() != be32(trailer[..]) {
+        return DecompressErr.checksum_mismatch
+    }
+    z.done = true
+    got
+}
+
+--- Compresses into a zlib stream written to an `io.Writer<U8>`. ---
+pub nocopy struct Compressor<W io.Writer<U8>> {
+    sink &mut W
+    inner deflate.Compressor<W>
+    sum Adler32
+    started Bool
+}
+
+--- Return a compressor that writes the compressed stream to `sink`.
+
+    Its buffers and tables, 512 KiB, come from `@a`. ---
+pub fun Compressor.new(sink &mut W, @a Arena) Compressor<W> {
+    Compressor(sink, deflate.Compressor<W>.new(sink, @a), Adler32.new(), false)
+}
+
+--- Compress `data`. Some of the result stays buffered until `close()`. ---
+pub fun Compressor.write(z &mut Compressor, data []U8) !void {
+    if not z.started {
+        try z.sink.write(header[..])
+        z.started = true
+    }
+    z.sum.update(data)
+    try z.inner.write(data)
+}
+
+--- Compress what is left, end the stream and write all of it to the sink. The sink stays open. ---
+pub fun Compressor.close(z &mut Compressor) !void {
+    if not z.started {
+        try z.sink.write(header[..])
+        z.started = true
+    }
+    try z.inner.close()
+    mut trailer = [4 of U8(0)]
+    put_be32(z.sum.sum(), trailer[..])
+    try z.sink.write(trailer[..])
+}

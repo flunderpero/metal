@@ -92,7 +92,7 @@ fun main() void {
 
         -- write file
         mut sut = try fs.File.open(path, fs.FileOpenMode.write, @local)
-        _ = try sut.write(content.as_bytes())
+        try sut.write(content.as_bytes())
         try sut.close()
 
         -- read it again

@@ -12,9 +12,9 @@ fun main() void {
     suite.test("happy path", fun() {
         let @local = Arena()
         mut password = crypto.Secret<32>.new()
-        _ = try password.write([32 of U8(1)][..])
+        try password.write([32 of U8(1)][..])
         mut secret = crypto.Secret<8>.new()
-        _ = try secret.write([8 of U8(3)][..])
+        try secret.write([8 of U8(3)][..])
         let sut = argon2.Argon2id.new_with_ad(3, 32, 4, [12 of U8(4)][..])
         mut tag = sut.hash_with_secret.<32, 32, 8>(&password, [16 of U8(2)][..], &secret)
         try test.eq(
@@ -28,7 +28,7 @@ fun main() void {
     suite.test("reference vectors", fun() {
         let @local = Arena()
         mut password = crypto.Secret<8>.new()
-        _ = try password.write(b"password")
+        try password.write(b"password")
         let empty = crypto.Secret<0>.new()
         let one_lane = argon2.Argon2id.new(2, 64, 1)
         mut key1 = one_lane.hash.<32, 8>(&password, b"somesalt")

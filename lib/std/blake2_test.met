@@ -59,7 +59,7 @@ fun main() void {
     suite.test("keyed", fun[counting]() {
         let @local = Arena()
         mut key = crypto.Secret<64>.new()
-        _ = try key.write(counting(64))
+        try key.write(counting(64))
         mut empty = blake2.Blake2b<64>.new_keyed(&key)
         try test.eq(
             "10ebb67700b1868efb4417987acf4690ae9d972fb7a590c2f02871799aaa4786\

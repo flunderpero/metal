@@ -4,7 +4,7 @@ use std.io
 
 --- Write through the `io.Writer<U8>` shape, the way a reader delivers input. ---
 fun deliver<W io.Writer<U8>>(w &mut W) !void {
-    _ = try w.write([U8(7), 7][..])
+    try w.write([U8(7), 7][..])
 }
 
 fun main() void {
@@ -25,10 +25,8 @@ fun main() void {
     secret_suite.test("write fills the secret", fun() {
         mut sut = crypto.Secret<8>.new()
         try test.eq(0, sut.as_bytes().len)
-        let first = try sut.write([U8(1), 2, 3][..])
-        try test.eq(3, first)
-        let second = try sut.write([U8(4), 5][..])
-        try test.eq(2, second)
+        try sut.write([U8(1), 2, 3][..])
+        try sut.write([U8(4), 5][..])
         try test.eq([U8(1), 2, 3, 4, 5][..], sut.as_bytes())
     })
 
@@ -36,7 +34,7 @@ fun main() void {
     -- does not fit is refused as a whole.
     secret_suite.test("write refuses what does not fit", fun() {
         mut sut = crypto.Secret<4>.new()
-        _ = try sut.write([U8(1), 2, 3][..])
+        try sut.write([U8(1), 2, 3][..])
         try test.err(sut.write([U8(4), 5][..]), crypto.SecretErr.full)
         try test.eq([U8(1), 2, 3][..], sut.as_bytes())
     })
@@ -51,13 +49,13 @@ fun main() void {
 
     secret_suite.test("eq", fun() {
         mut a = crypto.Secret<4>.new()
-        _ = try a.write([U8(1), 2, 3, 4][..])
+        try a.write([U8(1), 2, 3, 4][..])
         mut same = crypto.Secret<4>.new()
-        _ = try same.write([U8(1), 2, 3, 4][..])
+        try same.write([U8(1), 2, 3, 4][..])
         mut other = crypto.Secret<4>.new()
-        _ = try other.write([U8(1), 2, 3, 5][..])
+        try other.write([U8(1), 2, 3, 5][..])
         mut shorter = crypto.Secret<4>.new()
-        _ = try shorter.write([U8(1), 2, 3][..])
+        try shorter.write([U8(1), 2, 3][..])
         try test.ok(a.eq(&same))
         try test.not_ok(a.eq(&other))
         try test.not_ok(a.eq(&shorter))

@@ -91,18 +91,17 @@ pub fun Secret.new() Secret<max_len> {
     Secret([max_len of U8(0)], 0)
 }
 
---- Append `data` to the secret and return how many bytes that was.
+--- Append `data` to the secret.
 
     Fails with `SecretErr.full`, and writes nothing, when `data` does not
     fit. A secret cut short would still look like a secret, which is worse
     than an error. ---
-pub fun Secret.write(s &mut Secret, data []U8) !Int {
+pub fun Secret.write(s &mut Secret, data []U8) !void {
     if s.len + data.len > max_len {
         return SecretErr.full
     }
     _ = s.data[s.len..].set(data)
     s.len += data.len
-    data.len
 }
 
 --- A constant-time comparison of two secrets of the same length.

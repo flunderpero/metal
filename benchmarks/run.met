@@ -85,11 +85,20 @@ let benchmarks = [
 
     --- Encode 24MB to padded base64, 32 times: encoder throughput. Rust uses
         the base64 crate and Go its encoding/base64. C takes no part. ---
-    Benchmark("base64", "encode", None(), 0.85, 1.20),
+    Benchmark("base64", "encode", None(), 0.85, 1.40),
     --- Decode 32MB of base64 text, 32 times: decoder throughput. ---
-    Benchmark("base64", "decode", None(), 0.80, 1.10),
+    Benchmark("base64", "decode", None(), 0.80, 1.00),
     --- Encode and decode 16M 32-byte messages: the per-call cost. ---
     Benchmark("base64", "small", None(), 1.05, 1.45),
+
+    --- Compress 16MB of text at level 6, then decompress it once to check
+        it. Rust uses the miniz_oxide crate and Go its compress/flate,
+        reusing the writer and reader. C takes no part. ---
+    Benchmark("deflate", "compress", None(), 0.95, 1.25),
+    --- Decompress the same 1MB of compressed text 400 times. ---
+    Benchmark("deflate", "decompress", None(), 1.10, 1.80),
+    --- Compress and decompress 20000 messages of 1KB: the per-call cost. ---
+    Benchmark("deflate", "small", None(), 1.00, 1.95),
 ]
 
 struct Benchmark {

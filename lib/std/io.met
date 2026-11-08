@@ -1,5 +1,6 @@
 use std.ffi.Ptr
 use std.ffi
+use std.cmp
 use std.list.List
 use std.posix
 
@@ -43,8 +44,8 @@ pub shape Reader<T> {
 }
 
 pub shape Writer<T> {
-    --- Write the given data and return the number of elements written. ---
-    pub fun Writer.write(w &mut Writer, data []T) !Int
+    --- Write all of `data`, or return an error. ---
+    pub fun Writer.write(w &mut Writer, data []T) !void
 }
 
 pub shape Closer {
@@ -58,20 +59,19 @@ pub shape ReaderCloser<T> {
     pub fun ReaderCloser.close(r &mut ReaderCloser) !void
 }
 
-pub struct Buffer<T> {
+pub nocopy struct Buffer<T> {
     data &mut List<T>
     read_pos Int
 }
 
-pub fun Buffer.new(initial_capacity Int, @a Arena) &mut Buffer {
+pub fun Buffer.new(initial_capacity Int, @a Arena) Buffer<T> {
     let data = List<T>.new(initial_capacity, @a)
-    @a.new(Buffer(data, 0))
+    Buffer(data, 0)
 }
 
 --- Implementation of `io.Writer`. ---
-pub fun Buffer.write(b &mut Buffer, data []T) !Int {
+pub fun Buffer.write(b &mut Buffer, data []T) !void {
     b.data.push_all(data)
-    data.len
 }
 
 --- Implementation of `io.Reader`. ---
@@ -87,11 +87,58 @@ pub fun Buffer.close(b &mut Buffer) !void {
     b.read_pos = 0
 }
 
---- Read all data and always close the given `ReaderCloser`. ---
-pub fun read_all<T, RC ReaderCloser<T>>(r &mut RC, cap_ Int, @a Arena) ![] mut T {
-    defer { _ = r.close() }
+pub nocopy struct SliceWriter<T> {
+    out []mut T
+    pub pos Int
+}
 
-    let cap = if cap_ < 0 { Int.max_value } else { cap_ }
+pub fun SliceWriter.new(out []mut T) SliceWriter {
+    SliceWriter(out, 0)
+}
+
+--- Implementation of `io.Writer`. 
+
+    Return `IOErr.no_space` and write nothing if `data` does not fit into
+    the remaining output slice. 
+---
+pub fun SliceWriter.write(w &mut SliceWriter, data []T) !void {
+    if data.len > w.out.len - w.pos {
+        return IOErr.no_space
+    }
+    _ = w.out[w.pos..].set(data)
+    w.pos += data.len
+}
+
+pub fun SliceWriter.result(w &SliceWriter) []mut T {
+    w.out[0..w.pos]
+}
+
+pub nocopy struct SliceReader<T> {
+    buf []T
+    pub pos Int
+}
+
+pub fun SliceReader.new(buf []T) SliceReader {
+    SliceReader(buf, 0)
+}
+
+--- Implementation of `io.Reader`. ---
+pub fun SliceReader.read(r &mut SliceReader, buf []mut T) ![] mut T {
+    let len = cmp.min(r.buf.len - r.pos, buf.len)
+    _ = buf.set(r.buf[r.pos..r.pos + len])
+    r.pos += len
+    buf[0..len]
+}
+
+pub fun SliceReader.remaining(r &SliceReader) []T {
+    r.buf[r.pos..]
+}
+
+--- Read all data.
+
+    A negative `cap` reads everything. ---
+pub fun read_all<T, R Reader<T>>(r &mut R, cap Int, @a Arena) ![] mut T {
+    let cap = if cap < 0 { Int.max_value } else { cap }
     let @local = Arena()
     let buf = unsafe @local.slice_uninit.<T>(4096)
     mut res = unsafe @local.slice_uninit.<T>(0)
@@ -109,6 +156,25 @@ pub fun read_all<T, RC ReaderCloser<T>>(r &mut RC, cap_ Int, @a Arena) ![] mut T
         _ = res[res.len - read.len..].set(read)
     }
     res.copy(@a)
+}
+
+--- Copy all of `r` into `w` using `buf` as an intermediate buffer.
+
+    Return the number of items copied. ---
+pub fun copy<T, R Reader<T>, W Writer<T>>(r &mut R, w &mut W, buf []mut T) !Int {
+    if buf.len == 0 {
+        panic("size of `buf` is zero")
+    }
+    mut len = 0
+    for {
+        let read = try r.read(buf)
+        if read.len == 0 {
+            return len
+        }
+        try w.write(read)
+        len += read.len
+    }
+    panic("unreachable")
 }
 
 extern fun write(fd I32, buf Ptr<U8>, len Int) Int

@@ -1,0 +1,85 @@
+use std.io
+use std.os
+use std.deflate
+
+let compress_len = 16 * 1024 * 1024
+let decompress_len = 1024 * 1024
+let decompress_passes = 400
+let small_messages = 20000
+let small_len = 1024
+
+let words = [
+    "the", "quick", "brown", "fox", "jumps", "over", "lazy", "dog",
+    "metall", "deflate", "inflate", "huffman", "window", "block", "stream", "error",
+]
+
+--- Return `n` bytes of text made of `words`, the same in every language. ---
+fun make_text(n Int, @a Arena) []mut U8 {
+    mut text = @a.slice.<U8>(n + 16, 0)
+    mut len = 0
+    mut x = U32(1)
+    for len < n {
+        x = x *% 1103515245 +% 12345
+        let w = words[((x >> 16) & 15).to_int()].as_bytes()
+        _ = text[len..len + w.len].set(w)
+        len += w.len
+        text[len] = ' '
+        len += 1
+        if ((x >> 24) & 7) == 0 {
+            text[len] = '\n'
+            len += 1
+        }
+    }
+    text[0..n]
+}
+
+fun checksum(data []U8) U64 {
+    mut sum = U64(0)
+    for b, i in data {
+        sum = sum +% b.to_u64() *% (i % 251 + 1).to_u64_wrapping()
+    }
+    sum
+}
+
+pub fun main() void {
+    let args = os.args()
+    let mode = if args.len > 1 { args[1] } else { "compress" }
+    let @a = Arena()
+
+    let out = when {
+    case mode == "compress":
+        let text []U8 = make_text(compress_len, @a)
+        mut packed = @a.slice.<U8>(compress_len, 0)
+        let c = try deflate.compress(text, packed) else { panic("did not fit") }
+        mut back = @a.slice.<U8>(compress_len, 0)
+        let d = try deflate.decompress(c, back) else { panic("bad stream") }
+        f"{d.len} {checksum(d)}".build(@a)
+    case mode == "decompress":
+        let text []U8 = make_text(decompress_len, @a)
+        mut packed = @a.slice.<U8>(decompress_len, 0)
+        let c = try deflate.compress(text, packed) else { panic("did not fit") }
+        mut back = @a.slice.<U8>(decompress_len, 0)
+        mut sum = U64(0)
+        for _ in 0..decompress_passes {
+            let d = try deflate.decompress(c, back) else { panic("bad stream") }
+            sum = sum +% checksum(d[0..64])
+        }
+        f"{back.len} {checksum(back)} {sum}".build(@a)
+    case mode == "small":
+        let text []U8 = make_text(65536, @a)
+        mut packed = [2048 of U8(0)]
+        mut back = [1024 of U8(0)]
+        mut sum = U64(0)
+        for i in 0..small_messages {
+            let start = i * 37 % (text.len - small_len)
+            let msg = text[start..start + small_len]
+            let c = try deflate.compress(msg, packed[..]) else { panic("did not fit") }
+            let d = try deflate.decompress(c, back[..]) else { panic("bad stream") }
+            sum = sum +% checksum(d)
+        }
+        f"{small_messages} {sum}".build(@a)
+    else:
+        panic("unknown mode")
+    }
+    io.println(out)
+}

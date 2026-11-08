@@ -148,4 +148,16 @@ Running 5 loops
     Metall    505.055458ms
     Rust      550.537333ms      1.09 / 1.05    PASSED
     Go        743.43225ms       1.47 / 1.45    PASSED
+[deflate/compress]
+    Metall    492.355375ms
+    Rust      490.738834ms      1.00 / 0.95    PASSED
+    Go        643.062834ms      1.31 / 1.25    PASSED
+[deflate/decompress]
+    Metall    390.045333ms
+    Rust      466.121041ms      1.20 / 1.10    PASSED
+    Go        731.321375ms      1.87 / 1.80    PASSED
+[deflate/small]
+    Metall    303.071125ms
+    Rust      321.003208ms      1.06 / 1.00    PASSED
+    Go        617.178125ms      2.04 / 1.95    PASSED
 All benchmarks passed

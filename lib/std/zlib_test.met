@@ -1,0 +1,149 @@
+use std.test
+use std.zlib
+use std.io
+
+--- A reader that hands out `data` at most `step` bytes at a time. ---
+struct Trickle {
+    data []U8
+    step Int
+}
+
+pub fun Trickle.read(t &mut Trickle, buf []mut U8) ![]mut U8 {
+    let n = if t.data.len < t.step { t.data.len } else { t.step }
+    let m = buf.set(t.data[0..n])
+    t.data = t.data[m..]
+    buf[0..m]
+}
+
+--- Read from `r` until it ends and return what arrived in `out`. ---
+fun read_to_end<R io.Reader<U8>>(r &mut R, out []mut U8) ![]U8 {
+    mut n = 0
+    for {
+        let part = try r.read(out[n..])
+        if part.len == 0 {
+            return out[0..n]
+        }
+        n += part.len
+    }
+    panic("unreachable")
+}
+
+pub fun main() void {
+    let @local = Arena()
+
+    -- The streams come from C zlib.
+    let decompress_suite = test.Suite.new("decompress", @local)
+    decompress_suite.test("known streams", fun() {
+        mut out = [32 of U8(0)]
+        let hello = [U8(0x78), 0x9C, 0xCB, 0x48, 0xCD, 0xC9, 0xC9, 0x07, 0x00, 0x06, 0x2C, 0x02, 0x15]
+        try test.eq(b"hello", try zlib.decompress(hello[..], out[..]))
+        let empty = [U8(0x78), 0x9C, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]
+        try test.eq(0, (try zlib.decompress(empty[..], out[..])).len)
+    })
+    -- Each header has a correct check value, so only the named field is
+    -- wrong.
+    decompress_suite.test("headers that are not zlib", fun() {
+        mut out = [32 of U8(0)]
+        let method_7 = [U8(0x77), 0x85, 0xCB, 0x48, 0xCD, 0xC9, 0xC9, 0x07, 0x00, 0x06, 0x2C, 0x02, 0x15]
+        try test.err(zlib.decompress(method_7[..], out[..]), zlib.DecompressErr.malformed, "not Deflate")
+        let window_64k = [U8(0x88), 0x98, 0xCB, 0x48, 0xCD, 0xC9, 0xC9, 0x07, 0x00, 0x06, 0x2C, 0x02, 0x15]
+        try test.err(zlib.decompress(window_64k[..], out[..]), zlib.DecompressErr.malformed, "window above 32 KiB")
+        let bad_check = [U8(0x78), 0x9D, 0xCB, 0x48, 0xCD, 0xC9, 0xC9, 0x07, 0x00, 0x06, 0x2C, 0x02, 0x15]
+        try test.err(zlib.decompress(bad_check[..], out[..]), zlib.DecompressErr.malformed, "check value")
+        let dictionary = [U8(0x78), 0xBB, 0xCB, 0x48, 0xCD, 0xC9, 0xC9, 0x07, 0x00, 0x06, 0x2C, 0x02, 0x15]
+        try test.err(zlib.decompress(dictionary[..], out[..]), zlib.DecompressErr.malformed, "preset dictionary")
+        let too_short = [U8(0x78), 0x9C, 0x03, 0x00, 0x00]
+        try test.err(zlib.decompress(too_short[..], out[..]), zlib.DecompressErr.malformed, "too short")
+    })
+    decompress_suite.test("checksum mismatch", fun() {
+        mut out = [32 of U8(0)]
+        let stream = [U8(0x78), 0x9C, 0xCB, 0x48, 0xCD, 0xC9, 0xC9, 0x07, 0x00, 0x06, 0x2C, 0x02, 0x16]
+        try test.err(zlib.decompress(stream[..], out[..]), zlib.DecompressErr.checksum_mismatch)
+    })
+    _ = decompress_suite.run()
+
+    let compress_suite = test.Suite.new("compress", @local)
+    -- The header and the checksum are the ones C zlib writes for this input.
+    compress_suite.test("header and checksum", fun() {
+        mut out = [32 of U8(0)]
+        let got = try zlib.compress(b"hello hello hello", out[..]) else {
+            return test.AssertErr.mismatch
+        }
+        try test.eq([U8(0x78), 0x9C][..], got[0..2])
+        try test.eq([U8(0x3A), 0x2E, 0x06, 0x7D][..], got[got.len - 4..])
+    })
+    compress_suite.test("round trip", fun() {
+        let @local = Arena()
+        mut data = @local.slice.<U8>(50000, 0)
+        for i in 0..data.len {
+            data[i] = (i * i / 7).to_u8_wrapping()
+        }
+        let input []U8 = data
+        mut packed = @local.slice.<U8>(51000, 0)
+        let c = try zlib.compress(input, packed) else {
+            return test.AssertErr.mismatch
+        }
+        mut back = @local.slice.<U8>(input.len, 0)
+        try test.eq(input, try zlib.decompress(c, back))
+    })
+    compress_suite.test("None when out is too small", fun() {
+        mut out = [5 of U8(0)]
+        try test.ok(zlib.compress(b"", out[..]).is_none())
+    })
+    _ = compress_suite.run()
+
+    -- Header, Deflate stream and checksum arrive a byte at a time, so each
+    -- is split across reads.
+    let decompressor_suite = test.Suite.new("Decompressor", @local)
+    decompressor_suite.test("a stream one byte at a time", fun() {
+        let @local = Arena()
+        let stream = [U8(0x78), 0x9C, 0xCB, 0x48, 0xCD, 0xC9, 0xC9, 0x07, 0x00, 0x06, 0x2C, 0x02, 0x15]
+        mut src = Trickle(stream[..], 1)
+        mut z = zlib.Decompressor<Trickle>.new(&mut src, @local)
+        mut out = [16 of U8(0)]
+        try test.eq(b"hello", try read_to_end(&mut z,out[..]))
+    })
+    decompressor_suite.test("checksum mismatch", fun() {
+        let @local = Arena()
+        let stream = [U8(0x78), 0x9C, 0xCB, 0x48, 0xCD, 0xC9, 0xC9, 0x07, 0x00, 0x06, 0x2C, 0x02, 0x16]
+        mut src = Trickle(stream[..], 3)
+        mut z = zlib.Decompressor<Trickle>.new(&mut src, @local)
+        mut out = [16 of U8(0)]
+        try test.err(read_to_end(&mut z,out[..]), zlib.DecompressErr.checksum_mismatch)
+    })
+    decompressor_suite.test("bad header", fun() {
+        let @local = Arena()
+        let stream = [U8(0x78), 0x9D, 0xCB, 0x48, 0xCD, 0xC9, 0xC9, 0x07, 0x00, 0x06, 0x2C, 0x02, 0x15]
+        mut src = Trickle(stream[..], 13)
+        mut z = zlib.Decompressor<Trickle>.new(&mut src, @local)
+        mut out = [16 of U8(0)]
+        try test.err(read_to_end(&mut z,out[..]), zlib.DecompressErr.malformed)
+    })
+    _ = decompressor_suite.run()
+
+    let compressor_suite = test.Suite.new("Compressor", @local)
+    compressor_suite.test("several writes", fun() {
+        let @local = Arena()
+        mut sink = io.Buffer<U8>.new(64, @local)
+        mut z = zlib.Compressor<io.Buffer<U8>>.new(&mut sink, @local)
+        try z.write(b"hello ")
+        try z.write(b"hello ")
+        try z.write(b"hello")
+        try z.close()
+        mut packed = [64 of U8(0)]
+        let stream = try sink.read(packed[..])
+        mut out = [32 of U8(0)]
+        try test.eq(b"hello hello hello", try zlib.decompress(stream, out[..]))
+    })
+    compressor_suite.test("nothing written", fun() {
+        let @local = Arena()
+        mut sink = io.Buffer<U8>.new(16, @local)
+        mut z = zlib.Compressor<io.Buffer<U8>>.new(&mut sink, @local)
+        try z.close()
+        mut packed = [16 of U8(0)]
+        let stream = try sink.read(packed[..])
+        mut out = [1 of U8(0)]
+        try test.eq(0, (try zlib.decompress(stream, out[..])).len)
+    })
+    _ = compressor_suite.run()
+}

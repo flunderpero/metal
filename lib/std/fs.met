@@ -154,16 +154,18 @@ pub fun File.open(path Path, mode FileOpenMode, @a Arena) !&mut File {
     file
 }
 
-pub fun File.write(f &mut File, data []U8) !Int {
+--- Write all of `data` to the file, or return an error. ---
+pub fun File.write(f &mut File, data []U8) !void {
     if f.closed {
         panic("file is closed")
     }
     posix.reset_errno()
+    -- `fwrite` keeps writing until all of `data` is out, and only falls
+    -- short on an error.
     let bytes_written = unsafe fwrite(ffi.slice_ptr(data), 1, data.len, f.file_ptr)
     if bytes_written != data.len {
         return io.IOErr.from_errno(posix.errno())
     }
-    bytes_written
 }
 
 --- Read into `buf` and return a slice of `buf` with the data read.
@@ -203,14 +205,14 @@ pub fun write_file(path Path, data []U8) !void {
     let @local = Arena()
     let f = try File.open(path, FileOpenMode.write, @local)
     defer { _ = f.close() }
-    _ = try f.write(data)
+    try f.write(data)
 }
 
 --- Read the entire file. ---
 pub fun read_file(path Path, @a Arena) ![]mut U8 {
     let @local = Arena()
-    -- The file is closed by `io.read_all`.
     let f = try File.open(path, FileOpenMode.read, @local)
+    defer { _ = f.close() }
     -- todo: Add optimized path by stat-ing the file size before.
     io.read_all(f, -1, @a)
 }

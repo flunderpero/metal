@@ -11,7 +11,7 @@ fun main() void {
     -- The longest key in the vectors below is 131 bytes.
     let hmac256hex = fun[@local](key []U8, data []U8) Str {
         mut secret = crypto.Secret<131>.new()
-        _ = try secret.write(key) else { panic("the key does not fit") }
+        try secret.write(key) else { panic("the key does not fit") }
         let mac = hmac.hmac256.<sha.SHA256, 131>(&secret, data)
         fmt.to_str(mac, @local)
     }
@@ -19,7 +19,7 @@ fun main() void {
     suite.test("happy path", fun() {
         let @local = Arena()
         mut jefe = crypto.Secret<4>.new()
-        _ = try jefe.write("Jefe".as_bytes())
+        try jefe.write("Jefe".as_bytes())
         mut sut = hmac.HMAC256<sha.SHA256>.new(&jefe)
         sut.update("what do ya want for nothing?".as_bytes())
         try test.eq("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843", fmt.to_str(sut.digest(), @local))

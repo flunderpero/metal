@@ -1,0 +1,41 @@
+use std.test
+use std.adler32
+use std.adler32.Adler32
+
+pub fun main() void {
+    let @local = Arena()
+    let suite = test.Suite.new("adler32", @local)
+
+    suite.test("known values", fun() {
+        try test.eq(U32(0x00000001), adler32.adler32(b""))
+        try test.eq(U32(0x00620062), adler32.adler32(b"a"))
+        try test.eq(U32(0x024D0127), adler32.adler32(b"abc"))
+        try test.eq(U32(0x11E60398), adler32.adler32(b"Wikipedia"))
+    })
+
+    -- 0xFF bytes make `a` and `b` grow as fast as possible, so a modulo
+    -- that comes too late overflows and one that comes at the wrong place
+    -- gives a different sum. 100000 bytes span many reductions.
+    suite.test("long input of 0xFF", fun() {
+        let @local = Arena()
+        mut data = @local.slice.<U8>(100000, 0xFF)
+        try test.eq(U32(0x149A302C), adler32.adler32(data))
+    })
+
+    suite.test("update() in pieces equals one call", fun() {
+        let @local = Arena()
+        mut data = @local.slice.<U8>(20000, 0)
+        for i in 0..data.len {
+            data[i] = (i * 31 + 7).to_u8_wrapping()
+        }
+        let want = adler32.adler32(data)
+        mut s = Adler32.new()
+        s.update(data[0..1])
+        s.update(data[1..5553])
+        s.update(data[5553..5554])
+        s.update(data[5554..])
+        try test.eq(want, s.sum())
+    })
+
+    _ = suite.run()
+}

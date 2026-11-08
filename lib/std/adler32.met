@@ -1,0 +1,49 @@
+--- The Adler-32 checksum from RFC 1950.
+
+    It is fast but weak: it only catches accidental corruption, never
+    deliberate tampering. ---
+pub struct Adler32 {
+    a U32
+    b U32
+}
+
+-- Adler-32 works modulo the largest prime below 2^16.
+let modulus = U32(65521)
+
+-- The most bytes that can be summed before `b` could overflow a U32, so
+-- the modulo is only needed once per that many bytes.
+let max_unreduced_len = 5552
+
+pub fun Adler32.new() Adler32 {
+    Adler32(1, 0)
+}
+
+--- Return the Adler-32 checksum of `data`. ---
+pub fun adler32(data []U8) U32 {
+    mut a = Adler32.new()
+    a.update(data)
+    a.sum()
+}
+
+pub fun Adler32.update(s &mut Adler32, data []U8) void {
+    mut a = s.a
+    mut b = s.b
+    mut start = 0
+    for start < data.len {
+        let end = if data.len - start > max_unreduced_len { start + max_unreduced_len } else { data.len }
+        for byte in data[start..end] {
+            a += byte.to_u32()
+            b += a
+        }
+        a = a % modulus
+        b = b % modulus
+        start = end
+    }
+    s.a = a
+    s.b = b
+}
+
+--- Return the checksum of all data passed to `update()` so far. ---
+pub fun Adler32.sum(s &Adler32) U32 {
+    (s.b << 16) | s.a
+}
