@@ -1,0 +1,236 @@
+use std.test
+use std.gearcdc.GearCDC
+use std.io
+use std.list.List
+
+-- The table cling-sync uses for an all-zero key, which the expected blocks
+-- below were cut with. XChaCha20-Poly1305 with that key and an all-zero
+-- nonce encrypts 2048 zero bytes, and every 8 bytes of the ciphertext, read
+-- little-endian, are one entry.
+let zero_key_table = [
+    U64(0x7F8D20E589969E78), 0x481F34B5C5F3E1D9, 0xAD9889413EA118EF, 0x7F983A69A397DDDA,
+    0xFE3B43C1D5EC828E, 0xF21F0F0C7549AFD1, 0xA39A115BA074419C, 0xFEC0E0123833E8A9,
+    0xA9704A13E01E9EA4, 0x3BFCD8CBE0249CD4, 0x87D42A32C3977EA2, 0xA52F126ADCF878F7,
+    0x502EEA78E733BE9C, 0xEC4F1C97C90959BB, 0x172D89773F52932F, 0xC7D6C4DE6781A5CA,
+    0x511BAF408F7D1429, 0x9D8B770D5B81AC23, 0x8FCBB40E0F093780, 0x0FBE74392EFA8F00,
+    0xB6FF123E96FBB3C7, 0x5C71136D4FF1EC3E, 0xF309A3805B873245, 0x8403499FB145E4CB,
+    0x0556AEE364D3ABC8, 0xE2BC89693BE1D156, 0x4B4A03D87D3B8B05, 0xFBB66F4190EBCC40,
+    0x393D4182ADC61546, 0xD9A3B73663DDBAA8, 0xE331659C9EC568C2, 0xB4E82DD480DB6556,
+    0xA34C95872662A6A5, 0xB6D75A6C29A998C5, 0x00AAAE2BB56F20DD, 0x6A07DBC10404F1FF,
+    0xB1317DC211BDC3B2, 0xA448C64FFBFAE4DB, 0xF96D9EBF1777424D, 0x3F8DEE8F88A5C242,
+    0x192CC35CFB5CF404, 0x8BD0FE06EDE705B0, 0xE5EF56619D6507CB, 0x9CB496F46F0FB58B,
+    0xF6074058DFCC335B, 0x8AAB6B44CD358477, 0x6DDC3B70FC95D744, 0xBF5EF09BB1C8E267,
+    0x576F4BA0998D5FAE, 0x947E59169AB44541, 0xF1604B50B34508D4, 0xB9A433A9DAED3B36,
+    0x0D8456FC11BA42FA, 0x45F0BA02F45BA973, 0x3C99AB09B50C8086, 0xC265953764B12BE9,
+    0x43A9FB17F8EBAA3B, 0xBEDC8E85EA96D1E2, 0xF7854A7622F658C9, 0xFC48D7213DE13FDD,
+    0x1B101C2FFA9C802B, 0xB361A2A826DB1D36, 0x907515036DEEC911, 0x2D5CD0322B625783,
+    0x4917CC399DD2B4AD, 0x2B70F3D0044027CF, 0x9CBCD77A084BD39D, 0xA8C9C0FDFDF284EB,
+    0x884EBCAD4215E89D, 0x1FAF7C746EB5B6F1, 0x5123D1DE26020037, 0xE3BFF1E8E37D87F7,
+    0x5FB7B622CCA46751, 0x5B10706662DF60C3, 0xB9E1DAC11F60A33D, 0x03B4C91B54D0CC64,
+    0x20CEE855D6E06A35, 0x431597FD242391E8, 0x63F04871419C81B5, 0x8679E1595A2E8D3A,
+    0x905A734484A51307, 0xAD9A0B6029B60172, 0xA4F4FB0756EC8868, 0x04CB8855DEBA0C2C,
+    0x84B5E7CEF7B7DE82, 0x1B8825C271A17306, 0x8A9D6308687EF84E, 0xD552A40C5AA9EB1F,
+    0xD62BE31900ECD32F, 0x2C1E89282C9B2F5E, 0xB8D30E6E7770E616, 0xAA60049B2C841E39,
+    0x2937DC444E0230AA, 0xE3596BAC7050D7A7, 0xF347558CE0A941EB, 0x2F064EC6C516CA45,
+    0x9B8EB77B45C2DDE2, 0x8B22ED7F42D5ECB7, 0x8B56D5A059ED4132, 0xA709D7B9AA914E81,
+    0x373FDFA063C6A151, 0xFB34D9C4CFBCEDCC, 0xF3755CB70CC81E9A, 0xA6B0E221C5672EC6,
+    0xAC62322416B70CE8, 0x9B6B83A75D626B13, 0x059FDC3824CC3D1D, 0xF51979937D6AB83F,
+    0x1C75131307DCA0B1, 0x2F1BBD12CC663CF0, 0xF4937DBFC0457A50, 0xE9B7B649ECC3F0C3,
+    0x11BEE30BB3D2EC22, 0x23CD777C343E2DA4, 0xBA08C22DCD5EE406, 0xF48A5E2CE6A34219,
+    0x2D7917D89C02020D, 0x540F1CD5E522A9D8, 0xFA02AE72B64344DB, 0x446F436CC87F207B,
+    0xF1B9FB860211DFC6, 0x22E8AD144BCDEA19, 0x01374072BD549558, 0xABCA3B5BB04F1E65,
+    0xDF065C73693D6A41, 0x146D52B09623BE08, 0x50FD2C883102CE7F, 0x1CA6ED05B4B98F61,
+    0xA4B339015995259A, 0xB5AC93DCE14F235F, 0xAA4EE77BEBB31FC9, 0xF9EA2CAB3FC12DDB,
+    0xE8716DBE9D0288CD, 0xF1E2E2CD71AC39EF, 0xC03376761187B474, 0x4E41DCB27DF343C4,
+    0xF825AAF799AA4057, 0x27689F4E17CF6EFA, 0xCD482B24B729FDDC, 0x7BA5386B89303D25,
+    0xA041156985588B6E, 0x5A18AFE77F771E6C, 0x9B4593D045E264BB, 0x8462428357F27C97,
+    0x79984B62EA8E95DA, 0xC4E2A05853A30BD8, 0x790503FB148556EE, 0xDBBB73F8CD809046,
+    0x665109D6E7EB62FC, 0xBA791E9F35A61602, 0xD26F9F1B9DD6C7C9, 0x8F46A0CD3871633F,
+    0xC1D7C6D27DBED210, 0xE9E48770DAAF0CC7, 0x2D1C27EDDD87646D, 0xAFCDE2BB981CAA8F,
+    0x234C0C33368014CE, 0xAAAAE9849EAD5525, 0x6E90BD251CE39684, 0x9A083E6FAEF9E87F,
+    0xA2FF26128727D558, 0x6E44BE420D4835B7, 0x4B29839C0AD4580A, 0x7808AC2DD8C40723,
+    0x9F053727EE1D65BF, 0xBE7B23717B4A0DE6, 0x3BC79B9B8FBB85E1, 0xD479FCE53A8FF603,
+    0x63E9F3266E752C2B, 0xB2AE525C849DD12F, 0xBBA4EDD146D5AE77, 0xE8963C24D7FE9A8E,
+    0x9302921CE7EBDE39, 0xEA5770568377D0C0, 0xC4E365313BC685AE, 0xC73600DEEE8A2805,
+    0xDAFB8012F65D413E, 0x35B00CD9A4F436D4, 0xF148404DDE742A6B, 0x5A2F0A0FB3333CAA,
+    0x69F636487B031C77, 0x5ABD14DC19C1B560, 0x5BB9C15237AE2E0C, 0x6A68C2EA3AA75440,
+    0x5701AB3C3E707284, 0xAEB2A60996FDC5FF, 0x7C755B9BF810E7DF, 0x7FF6A978E35D2955,
+    0x79971BD3E4492881, 0xA8AA7251AD1F477A, 0xF8BBF5B02A2F3076, 0x8850FFAEB08FE195,
+    0xA545954D3CDC099C, 0xED7C3AF3BBC07121, 0xE4FDD579045CF3BB, 0x72000806BC362133,
+    0x85596C885237F86C, 0x0BE4A61F30650BF8, 0x4B163B66370FABB4, 0xDBA11AB1E086B83C,
+    0x841788C58A4E1FEB, 0xA8E90C7B79EC41CC, 0x474EE5F45475014D, 0x1F65766C1B41EA62,
+    0xB715C1F5EE8075F2, 0x56ED7563A08D2400, 0xB295C6DEF2F6FA3E, 0x995B11BD3E34E810,
+    0xDB0DF5983F81D186, 0xA7A7C640680E3814, 0x510FE0284B16F889, 0x540AD6F4E4DED0C2,
+    0xC6849059EDC7A8A0, 0x7A214A9124E0BB2A, 0xE085350CA3B20A11, 0xC65FF3DE3CCFFD35,
+    0x3243D797E61CB63C, 0xF2B9FABE8BDF3B0C, 0xC69555C3FD84A9B1, 0x96D97E108C3D57F6,
+    0xE82E99739A3FA506, 0x7250357B25742EFA, 0xA19EC2ADD1A3C787, 0x4A34F05B0E64CFD5,
+    0xC4F43AEFC92FFBF7, 0xF26447FBBDFA0694, 0x9630A8798A24CD65, 0xEFC7F096DD5607C3,
+    0x3C36AB974A7B9718, 0x23CA7ABD112E1154, 0xB75F80273DBA2999, 0x25DCD0C6CFA5B292,
+    0x233219EB5F296D44, 0x4806FAE8A497B773, 0xFAF130FE4F355F31, 0x6E6AD39575AD4D37,
+    0x043765B7E92C7271, 0x63FCE9439603050C, 0x26197C26276A682C, 0x8CD63A851D46B3F3,
+    0x2517BCA26868E8E9, 0x773D9E0D3D2E8D66, 0xA76646D72C65FF03, 0x043F9479046F7746,
+    0xDA13A12020B50A98, 0x01CED4E9893FE8CB, 0x5EF78619B522ECF2, 0x9B9AFEEBE9A3584A,
+    0xF15A6A81460C4B00, 0x2BB792A70B77C378, 0xA13201CC8AE9C0B3, 0x5385C529F9C18822,
+    0x7B6AC3D77B170078, 0x7849D0B2071B501D, 0x72769D9DCFC76841, 0x30394F9EEA006A6F,
+]
+
+--- Cut `input` into blocks with a small mask and block sizes, so a short text makes several blocks.
+
+    The read buffer is shorter than the text, so blocks also span reads. ---
+fun chunk(input []U8, @a Arena) ![]Str {
+    let @local = Arena()
+    mut src = io.SliceReader<U8>.new(input)
+    mut buf = [64 of U8(0)]
+    mut sut = GearCDC<io.SliceReader<U8>>.new(&mut src, (1 << 4) - 1, 20, 40, zero_key_table, buf[..])
+    mut out = @local.slice.<U8>(40, 0)
+    mut res = @a.slice.<Str>(input.len, "")
+    mut n = 0
+    for {
+        let block = try sut.read(out)
+        if block.len == 0 {
+            break
+        }
+        res[n] = try Str.from_utf8_checked(block, @a)
+        n += 1
+    }
+    res[0..n]
+}
+
+pub fun main() void {
+    let @local = Arena()
+    let original = b"lore ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. lore ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. lore ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua."
+    let expected_happy_path = [
+        "lore ipsum dolor sit amet, consectetur a",
+        "dipiscing elit, sed do eiusmod tempor in",
+        "cididunt ut labore et dolore mag",
+        "na aliqua. lore ipsum dolor sit amet, co",
+        "nsectetur adipiscing elit, sed do eiusmo",
+        "d tempor incididunt ut lab",
+        "ore et dolore magna aliqua. lore ip",
+        "sum dolor sit amet, consectetur adipisci",
+        "ng elit, sed do eiusmod tempor incididun",
+        "t ut labore et dolore mag",
+        "na aliqua.",
+    ]
+    let half = original.len / 2
+
+    let basics_suite = test.Suite.new("GearCDC basics", @local)
+    basics_suite.test("happy path", fun[original, expected_happy_path]() {
+        let @local = Arena()
+        let got = try chunk(original, @local)
+        try test.eq(expected_happy_path[..], got)
+    })
+    basics_suite.test("change a character in the middle", fun[original, expected_happy_path, half]() {
+        let @local = Arena()
+        let modified = original[0..half].concat([b"X", original[half + 1..]][..], @local)
+        let got = try chunk(modified, @local)
+        try test.eq([
+            expected_happy_path[0],
+            expected_happy_path[1],
+            expected_happy_path[2],
+            expected_happy_path[3],
+            "nsectetur adipiscing elit, sed dX eiusmo",
+            expected_happy_path[5],
+            expected_happy_path[6],
+            expected_happy_path[7],
+            expected_happy_path[8],
+            expected_happy_path[9],
+            expected_happy_path[10],
+        ][..], got)
+    })
+    basics_suite.test("insert a character at the beginning", fun[original, expected_happy_path]() {
+        let @local = Arena()
+        let modified = b"X".concat([original][..], @local)
+        let got = try chunk(modified, @local)
+        try test.eq([
+            "Xlore ipsum dolor sit amet, consectetur ",
+            "adipiscing elit, sed do eiusmod tempor i",
+            "ncididunt ut labore et dolore mag",
+            "na aliqua. lore ipsum dolor sit amet, co",
+            expected_happy_path[4],
+            expected_happy_path[5],
+            expected_happy_path[6],
+            expected_happy_path[7],
+            expected_happy_path[8],
+            expected_happy_path[9],
+            expected_happy_path[10],
+        ][..], got)
+    })
+    basics_suite.test("insert a character in the middle", fun[original, expected_happy_path, half]() {
+        let @local = Arena()
+        let modified = original[0..half].concat([b"X", original[half..]][..], @local)
+        let got = try chunk(modified, @local)
+        try test.eq([
+            expected_happy_path[0],
+            expected_happy_path[1],
+            expected_happy_path[2],
+            expected_happy_path[3],
+            "nsectetur adipiscing elit, sed dXo eiusm",
+            "od tempor incididunt ut lab",
+            expected_happy_path[6],
+            expected_happy_path[7],
+            expected_happy_path[8],
+            expected_happy_path[9],
+            expected_happy_path[10],
+        ][..], got)
+    })
+    basics_suite.test("remove a character at the beginning", fun[original, expected_happy_path]() {
+        let @local = Arena()
+        let got = try chunk(original[1..], @local)
+        try test.eq([
+            "ore ipsum dolor sit amet, consectetur ad",
+            "ipiscing elit, sed do eiusmod tempor inc",
+            "ididunt ut labore et dolore mag",
+            expected_happy_path[3],
+            expected_happy_path[4],
+            expected_happy_path[5],
+            expected_happy_path[6],
+            expected_happy_path[7],
+            expected_happy_path[8],
+            expected_happy_path[9],
+            expected_happy_path[10],
+        ][..], got)
+    })
+    basics_suite.test("remove a character in the middle", fun[original, expected_happy_path, half]() {
+        let @local = Arena()
+        let modified = original[0..half].concat([original[half + 1..]][..], @local)
+        let got = try chunk(modified, @local)
+        try test.eq([
+            expected_happy_path[0],
+            expected_happy_path[1],
+            expected_happy_path[2],
+            expected_happy_path[3],
+            "nsectetur adipiscing elit, sed d eiusmod",
+            " tempor incididunt ut lab",
+            expected_happy_path[6],
+            expected_happy_path[7],
+            expected_happy_path[8],
+            expected_happy_path[9],
+            expected_happy_path[10],
+        ][..], got)
+    })
+    _ = basics_suite.run()
+
+    -- A reader may hand out everything in its first read, and then the
+    -- chunker must still cut all of it into blocks.
+    let reader_suite = test.Suite.new("GearCDC reader", @local)
+    reader_suite.test("reader returns all data in one read", fun() {
+        let @local = Arena()
+        let input = b"hello world, this is a test of the gear cdc chunking algorithm"
+        mut src = io.Buffer<U8>.new(input.len, @local)
+        try src.write(input)
+        mut buf = [64 of U8(0)]
+        mut sut = GearCDC<io.Buffer<U8>>.new(&mut src, (1 << 3) - 1, 10, 20, zero_key_table, buf[..])
+        mut out = [20 of U8(0)]
+        let result = List<U8>.new(64, @local)
+        for {
+            let block = try sut.read(out[..])
+            if block.len == 0 {
+                break
+            }
+            result.push_all(block)
+        }
+        try test.eq(input, result.as_slice())
+    })
+    _ = reader_suite.run()
+}

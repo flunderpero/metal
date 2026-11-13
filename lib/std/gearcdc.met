@@ -1,0 +1,77 @@
+--- # Content-defined chunking
+
+    Cut a stream into blocks at positions picked by the content, using the
+    GearCDC algorithm. Inserting or removing data somewhere in the middle
+    of the stream then changes only the blocks around the change, and all
+    other blocks can be re-used.
+
+    See https://joshleeb.com/posts/gear-hashing.html ---
+use std.io
+
+--- Cuts a stream read from an `io.Reader<U8>` into blocks. ---
+pub nocopy struct GearCDC<R io.Reader<U8>> {
+    src &mut R
+    --- A random number for each byte value. The rolling hash shifts left by
+        one bit and xors in the number of every byte it reads, so the table
+        decides where blocks end. ---
+    table [256]U64
+    buf []mut U8
+    --- The part of `buf` that the last read from `src` filled. ---
+    input []U8
+    pos Int
+    mask U64
+    min_size Int
+    max_size Int
+}
+
+--- Return a chunker that reads the stream from `src`.
+
+    A block ends at the first byte where the rolling hash has all bits of
+    `mask` cleared and the block is at least `min_size` long, or when it
+    reaches `max_size`.
+
+    `table` holds a random number for each byte value, which the hash mixes
+    in for every byte. Only chunkers with the same table cut the same data
+    into the same blocks. Someone who knows the table can tell where the
+    blocks of a given content end, so keep it secret when block sizes must
+    not give away the content.
+
+    `buf` takes the reads from `src`. Any length above zero works, a longer
+    one means fewer reads. 64 KiB is a good start. ---
+pub fun GearCDC.new(
+    src &mut R, mask U64, min_size Int, max_size Int, table [256]U64, buf []mut U8) GearCDC<R> {
+    if buf.len == 0 {
+        panic("gearcdc: buf is empty")
+    }
+    GearCDC(src, table, buf, buf[0..0], 0, mask, min_size, max_size)
+}
+
+--- Read up to the next block boundary and return the part of `out` that holds the block.
+
+    `out` must have room for `max_size` bytes. An empty result means the
+    stream has ended. ---
+pub fun GearCDC.read(g &mut GearCDC, out []mut U8) ![]mut U8 {
+    if out.len < g.max_size {
+        panic("gearcdc: out is shorter than max_size")
+    }
+    mut n = 0
+    mut window = U64(0)
+    for {
+        if g.pos == g.input.len {
+            g.input = try g.src.read(g.buf)
+            g.pos = 0
+            if g.input.len == 0 {
+                break
+            }
+        }
+        let b = g.input[g.pos]
+        out[n] = b
+        n += 1
+        g.pos += 1
+        window = (window << 1) ^ g.table[b.to_int()]
+        if ((window & g.mask) == 0 and n >= g.min_size) or n >= g.max_size {
+            break
+        }
+    }
+    out[0..n]
+}
