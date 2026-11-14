@@ -1,0 +1,43 @@
+metallc := "go run ../../metallc"
+
+flags := "-I ../../lib"
+
+default: test
+
+# Compile every test without running it.
+#   opt:    none, safe, fast - see `CompilerOpts`
+#   target: native, wasm32, wasm64
+build opt="none" target="native":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    out="$(mktemp -d)"
+    trap 'rm -rf "$out"' EXIT
+    for file in lib/*_test.met; do
+        echo ">>> $file"
+        {{metallc}} build {{flags}} --opt {{opt}} --target {{target}} -o "$out/$(basename "$file" .met)" "$file"
+    done
+
+# Run every test.
+#   opt:    none, safe, fast - see `CompilerOpts`
+#   target: native, wasm32, wasm64
+test opt="none" target="native":
+    #!/usr/bin/env bash
+    set -uo pipefail
+    failed=0
+    out=$(mktemp)
+    trap 'rm -f "$out"' EXIT
+    for file in lib/*_test.met; do
+        echo ">>> $file"
+        # Capture to a file, see `test-lib` in the root justfile.
+        {{metallc}} run {{flags}} --opt {{opt}} --target {{target}} "$file" 2>&1 | tee "$out"
+        if [ "${PIPESTATUS[0]}" -ne 0 ] || grep -q "FAILED" "$out"; then
+            failed=1
+        fi
+        echo ""
+    done
+    if [ $failed -ne 0 ]; then
+        echo "At least one test FAILED"
+        exit 1
+    else
+        echo "All tests passed"
+    fi

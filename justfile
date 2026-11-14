@@ -36,7 +36,7 @@ fmt:
 
 # Run all tests.
 #   opt: none, safe, fast - see `CompilerOpts`
-test opt="none" target="native": (test-go opt target) (test-lib opt target)
+test opt="none" target="native": (test-go opt target) (test-lib opt target) (test-cling-sync opt target)
 
 # Run Go tests.
 #   opt:    none, safe, fast - run the E2E tests with this opt-level, see `CompilerOpts`
@@ -78,6 +78,12 @@ test-lib opt="none" target="native":
     else
         echo "All tests passed"
     fi
+
+# Run the tests of examples/cling-sync.
+#   opt:    none, safe, fast - see `CompilerOpts`
+#   target: native, wasm32, wasm64
+test-cling-sync opt="none" target="native":
+    just -f examples/cling-sync/justfile test {{opt}} {{target}}
 
 benchmarks *args:
     just -f benchmarks/justfile {{args}}

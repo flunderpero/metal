@@ -1,0 +1,37 @@
+--- # cling-sync's content-defined chunking
+
+    The block sizes and the table cling-sync cuts files into blocks with. ---
+use std.gearcdc.GearCDC
+use std.chacha20poly1305.XChaCha20Poly1305
+use std.crypto.Key
+use std.io
+
+pub let max_block_size = 8 * 1024 * 1024
+pub let max_block_data_size = max_block_size - 128 * 1024
+pub let default_min_block_size = max_block_data_size / 4
+pub let default_max_block_size = max_block_data_size
+-- About 2 to 4 MiB average block size.
+pub let default_mask U64 = (1 << 21) - 1
+
+--- Return a chunker with the block sizes cling-sync uses when it commits a file.
+
+    See `GearCDC.new()` for `table` and `buf`. ---
+pub fun new_with_defaults<R io.Reader<U8>>(src &mut R, table [256]U64, buf []mut U8) GearCDC<R> {
+    GearCDC<R>.new(src, default_mask, default_min_block_size, default_max_block_size, table, buf)
+}
+
+--- Return the table cling-sync derives from `key`: 256 numbers made by encrypting zeros. ---
+pub fun new_table(key &Key<32>) [256]U64 {
+    let cipher = XChaCha20Poly1305.new(key)
+    -- An all-zero nonce is fine, because `key` is used for this one
+    -- encryption only.
+    mut buf = [2064 of U8(0)]
+    let stream = cipher.encrypt([24 of U8(0)], b"", buf[0..2048], buf[..])
+    mut table = [256 of U64(0)]
+    for i in 0..256 {
+        for j in 0..8 {
+            table[i] = table[i] | (stream[8 * i + j].to_u64() << (8 * j).to_u64_wrapping())
+        }
+    }
+    table
+}
