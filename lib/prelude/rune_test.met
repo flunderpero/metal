@@ -33,6 +33,57 @@ fun main() void {
             try test.eq("😀", Str.from_utf8_lossy(rune.as_slice(), @local))
         }
     })
+    suite.test("decode_utf8", fun() !void {
+        let decode = fun(bytes []U8, rune ?Rune, len Int) !void {
+            let decoded = Rune.decode_utf8(bytes)
+            try test.eq(rune, decoded.rune)
+            try test.eq(len, decoded.len)
+        }
+        -- The bytes after the first rune are not looked at.
+        try decode(b"Ab", 'A', 1)
+        try decode(b"\x00", '\0', 1)
+        try decode(b"\xc3\xa4b", 'ä', 2)
+        try decode(b"\xe2\x82\xacb", '€', 3)
+        try decode(b"\xf0\x9f\x98\x80b", '😀', 4)
+        -- The smallest and largest rune of each length.
+        try decode(b"\x7f", '\u{7f}', 1)
+        try decode(b"\xc2\x80", '\u{80}', 2)
+        try decode(b"\xdf\xbf", '\u{7ff}', 2)
+        try decode(b"\xe0\xa0\x80", '\u{800}', 3)
+        try decode(b"\xef\xbf\xbf", '\u{ffff}', 3)
+        try decode(b"\xf0\x90\x80\x80", '\u{10000}', 4)
+        try decode(b"\xf4\x8f\xbf\xbf", '\u{10ffff}', 4)
+        -- The runes right next to the surrogates.
+        try decode(b"\xed\x9f\xbf", '\u{d7ff}', 3)
+        try decode(b"\xee\x80\x80", '\u{e000}', 3)
+
+        -- A byte that cannot start a sequence is invalid on its own.
+        try decode(b"\x80", None(), 1)
+        try decode(b"\xbf", None(), 1)
+        try decode(b"\xf8\x80", None(), 1)
+        try decode(b"\xff", None(), 1)
+        -- An overlong encoding is invalid, so no rune has two encodings. The second byte already
+        -- tells, so only the lead byte is invalid.
+        try decode(b"\xc0\x80", None(), 1)
+        try decode(b"\xc1\xbf", None(), 1)
+        try decode(b"\xe0\x80\x80", None(), 1)
+        try decode(b"\xe0\x9f\xbf", None(), 1)
+        try decode(b"\xf0\x80\x80\x80", None(), 1)
+        try decode(b"\xf0\x8f\xbf\xbf", None(), 1)
+        -- Surrogates and runes above U+10FFFF are invalid, and the second byte tells as well.
+        try decode(b"\xed\xa0\x80", None(), 1)
+        try decode(b"\xed\xbf\xbf", None(), 1)
+        try decode(b"\xf4\x90\x80\x80", None(), 1)
+        try decode(b"\xf5\x80\x80\x80", None(), 1)
+        -- A cut off sequence is invalid up to where it breaks off, so the next rune is not lost.
+        try decode(b"\xc3", None(), 1)
+        try decode(b"\xc3A", None(), 1)
+        try decode(b"\xe2\x82", None(), 2)
+        try decode(b"\xe2\x82A", None(), 2)
+        try decode(b"\xe2\xc3\xa4", None(), 1)
+        try decode(b"\xf0\x9f\x98", None(), 3)
+        try decode(b"\xf0\x9f\x98A", None(), 3)
+    })
     suite.test("is_ascii_whitespace", fun() !void {
         try test.eq(true, ' '.is_ascii_whitespace())
         try test.eq(true, '\n'.is_ascii_whitespace())

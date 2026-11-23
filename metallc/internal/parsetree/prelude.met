@@ -126,6 +126,69 @@ pub fun Rune.to_bytes(r Rune) RuneUTF8 {
     }
 }
 
+--- A rune decoded from utf8 and the number of bytes it took. ---
+pub struct DecodedRune {
+    --- The rune, or None if the bytes do not start with a valid sequence. ---
+    pub rune ?Rune
+    --- The number of bytes the rune takes.
+
+        For an invalid sequence, this is the number of bytes before the byte that breaks it, or
+        before the end of `bytes`, but at least 1. ---
+    pub len Int
+}
+
+--- Decode the rune at the start of `bytes`, which must not be empty.
+
+    An invalid sequence yields no rune, and skipping its `len` of `bytes` resumes at the byte that 
+    broke it. That is what Unicode recommends for replacing broken sequences with U+FFFD.
+    So "\xe2\x82x" yields an invalid sequence of 2 bytes, and "\xed\xa0\x80", a surrogate, yields
+    one of 1 byte. ---
+pub fun Rune.decode_utf8(bytes []U8) DecodedRune {
+    let b0 = bytes[0]
+    if b0 < 0x80 {
+        return DecodedRune(Rune(b0.to_u32()), 1)
+    }
+    -- Continuation bytes cannot start a sequence, 0xC0 and 0xC1 only start overlong ones, and
+    -- 0xF5 and above only start ones above U+10FFFF.
+    if b0 < 0xC2 or b0 > 0xF4 {
+        return DecodedRune(None(), 1)
+    }
+    let len = when {
+        case b0 < 0xE0: 2
+        case b0 < 0xF0: 3
+        else: 4
+    }
+    -- For these lead bytes, only part of the continuation bytes are allowed as the second byte.
+    -- The rest would make the sequence overlong, a surrogate or larger than U+10FFFF.
+    let min = when {
+        case b0 == 0xE0: U8(0xA0)
+        case b0 == 0xF0: U8(0x90)
+        else: U8(0x80)
+    }
+    let max = when {
+        case b0 == 0xED: U8(0x9F)
+        case b0 == 0xF4: U8(0x8F)
+        else: U8(0xBF)
+    }
+    mut value = when {
+        case len == 2: b0.to_u32() & 0x1F
+        case len == 3: b0.to_u32() & 0x0F
+        else: b0.to_u32() & 0x07
+    }
+    for i in 1..len {
+        if i == bytes.len {
+            return DecodedRune(None(), i)
+        }
+        let b = bytes[i]
+        let is_valid = if i == 1 { b >= min and b <= max } else { b >= 0x80 and b <= 0xBF }
+        if not is_valid {
+            return DecodedRune(None(), i)
+        }
+        value = value << 6 | (b.to_u32() & 0x3F)
+    }
+    DecodedRune(Rune(value), len)
+}
+
 pub fun Rune.fmt(r Rune, sw &mut StrWriter) void {
     unsafe sw.write_utf8_unchecked(r.to_bytes().as_slice())
 }
@@ -309,9 +372,9 @@ pub fun Str.from_utf8_lossy(data []U8, @a Arena) Str {
     mut copy_index = 0
     mut index = 0
 	for index < data.len {
-        let sequence_start = index
-        let valid = Str.check_rune_at(data, &mut index)
-        let bytes = if valid { data[sequence_start..index] } else { replacement_rune }
+        let decoded = Rune.decode_utf8(data[index..])
+        let bytes = if decoded.rune.is_none() { replacement_rune } else { data[index..index + decoded.len] }
+        index += decoded.len
         for b in bytes {
             if copy_index == copy.len {
                 mut copy2 = unsafe @a.slice_uninit.<U8>(copy.len + 32)
@@ -337,62 +400,13 @@ pub fun Str.from_utf8_lossy(data []U8, @a Arena) Str {
 pub fun Str.from_utf8_checked(data []U8, @a Arena) !Str {
     mut index = 0
 	for index < data.len {
-        let valid = Str.check_rune_at(data, &mut index)
-        if not valid {
+        let decoded = Rune.decode_utf8(data[index..])
+        if decoded.rune.is_none() {
             return UnicodeErr.malformed_utf8
         }
+        index += decoded.len
     }
     Str(data.copy(@a))
-}
-
-fun Str.check_rune_at(data []U8, index_out &mut Int) Bool {
-    mut index = index_out.*
-    let b0 = data[index]
-    index += 1
-    mut valid = false
-    when {
-    case b0 < 0x80:
-        valid = true
-    case b0 < 0xC0:
-        -- bare continuation byte, always invalid
-    case b0 < 0xE0:
-        if b0 >= 0xC2 and index < data.len and (data[index] & 0xC0) == 0x80 {
-            index += 1
-            valid = true
-        }
-    case b0 < 0xF0:
-        if index < data.len and (data[index] & 0xC0) == 0x80 {
-            index += 1
-            if index < data.len and (data[index] & 0xC0) == 0x80 {
-                index += 1
-                 let cp = (b0.to_u32() & 0x0F) << 12 |
-                    (data[index - 2].to_u32() & 0x3F) << 6 |
-                    (data[index - 1].to_u32() & 0x3F)
-                if cp < 0xD800 or cp > 0xDFFF {
-                    valid = true
-                }
-            }
-        }
-    case b0 < 0xF8:
-        if index < data.len and (data[index] & 0xC0) == 0x80 {
-            index += 1
-            if index < data.len and (data[index] & 0xC0) == 0x80 {
-                index += 1
-                if index < data.len and (data[index] & 0xC0) == 0x80 {
-                    index += 1
-                    let cp = (b0.to_u32() & 0x07) << 18 |
-                        (data[index - 3].to_u32() & 0x3F) << 12 |
-                        (data[index - 2].to_u32() & 0x3F) << 6 |
-                        (data[index - 1].to_u32() & 0x3F)
-                    if cp <= 0x10FFFF {
-                        valid = true
-                    }
-                }
-            }
-        }
-    }
-    index_out.* = index
-    return valid
 }
 
 pub fun Str.concat(s Str, other Str, @a Arena) Str {

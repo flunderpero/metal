@@ -163,6 +163,9 @@ fun main() void {
 
         -- overlong: U+0000 encoded as 2-byte [192, 128]
         try test.err(Str.from_utf8_checked([U8(192), 128][..], @local), UnicodeErr.malformed_utf8)
+        -- overlong: U+0000 encoded as 3-byte [224, 128, 128] and 4-byte [240, 128, 128, 128]
+        try test.err(Str.from_utf8_checked([U8(224), 128, 128][..], @local), UnicodeErr.malformed_utf8)
+        try test.err(Str.from_utf8_checked([U8(240), 128, 128, 128][..], @local), UnicodeErr.malformed_utf8)
 
         -- above U+10FFFF: [244, 144, 128, 128]
         try test.err(Str.from_utf8_checked([U8(244), 144, 128, 128][..], @local), UnicodeErr.malformed_utf8)
@@ -230,11 +233,12 @@ fun main() void {
         -- third continuation replaced by ASCII
         try test.eq("\u{FFFD}A", Str.from_utf8_lossy([U8(240), 157, 132, 65][..], @local))
 
-        -- surrogate halves
+        -- surrogate halves: the second byte already rules them out, so the lead byte is replaced on
+        -- its own and the two continuation bytes after it each as well, like Unicode recommends
         -- U+D800 = [237, 160, 128]
-        try test.eq("A\u{FFFD}B", Str.from_utf8_lossy([U8(65), 237, 160, 128, 66][..], @local))
+        try test.eq("A\u{FFFD}\u{FFFD}\u{FFFD}B", Str.from_utf8_lossy([U8(65), 237, 160, 128, 66][..], @local))
         -- U+DFFF = [237, 191, 191]
-        try test.eq("A\u{FFFD}B", Str.from_utf8_lossy([U8(65), 237, 191, 191, 66][..], @local))
+        try test.eq("A\u{FFFD}\u{FFFD}\u{FFFD}B", Str.from_utf8_lossy([U8(65), 237, 191, 191, 66][..], @local))
 
         -- valid sequences survive after recovery
         try test.eq("\u{FFFD}ä\u{FFFD}€\u{FFFD}", Str.from_utf8_lossy([U8(128), 195, 164, 128, 226, 130, 172, 128][..], @local))
@@ -245,11 +249,14 @@ fun main() void {
         try test.eq("\u{FFFD}\u{FFFD}", Str.from_utf8_lossy([U8(193), 191][..], @local))
         -- overlong in middle, valid chars around it
         try test.eq("A\u{FFFD}\u{FFFD}B", Str.from_utf8_lossy([U8(65), 192, 128, 66][..], @local))
+        -- overlong 3-byte and 4-byte: one replacement per byte, like the 2-byte ones
+        try test.eq("\u{FFFD}\u{FFFD}\u{FFFD}", Str.from_utf8_lossy([U8(224), 128, 128][..], @local))
+        try test.eq("\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}", Str.from_utf8_lossy([U8(240), 128, 128, 128][..], @local))
 
-        -- above U+10FFFF: [244, 144, 128, 128] → one replacement
-        try test.eq("\u{FFFD}", Str.from_utf8_lossy([U8(244), 144, 128, 128][..], @local))
+        -- above U+10FFFF: [244, 144, 128, 128] → one replacement per byte, like the surrogates
+        try test.eq("\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}", Str.from_utf8_lossy([U8(244), 144, 128, 128][..], @local))
         -- above U+10FFFF in middle
-        try test.eq("A\u{FFFD}B", Str.from_utf8_lossy([U8(65), 244, 144, 128, 128, 66][..], @local))
+        try test.eq("A\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}B", Str.from_utf8_lossy([U8(65), 244, 144, 128, 128, 66][..], @local))
     })
     suite.test("from_utf8_lossy copies", fun() !void {
         let @local = Arena()
