@@ -1,5 +1,6 @@
 use std.test
 use std.fs
+use std.io
 use std.os
 
 fun main() void {
@@ -47,6 +48,9 @@ fun main() void {
         try test.eq(0, mktemp.status)
         let tempdir = mktemp.output.trim()
         try os.chdir(fs.Path.from_str(tempdir))
+    })
+    chdir_suite.test("path with a NUL byte", fun() !void {
+        try test.err(os.chdir(fs.Path.from_str("a\x00b")), io.IOErr.invalid_path)
     })
     _ = chdir_suite.run()
 }

@@ -12,6 +12,7 @@ pub enum IOErr Err =
     | is_a_directory
     | no_space
     | name_too_long
+    | invalid_path
     | too_many_open_files
     | read_only_fs
     | would_block

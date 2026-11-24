@@ -4,18 +4,57 @@ use std.ffi.Ptr
 use std.ffi.PtrMut
 use std.posix
 use std.io
+use std.hex
 
 --- The default path delimiter. ---
 let path_separator = [U8('/')][..]
 let dot = [U8('.')][..]
 let dotdot = [U8('.'), '.'][..]
 
+--- A file system path, handled purely as text.
+
+    A path is a sequence of elements separated by "/":
+
+    - An absolute path starts with the element "/", so "/a" and "a" are different paths.
+    - Exactly two leading separators are the element "//", because POSIX lets a system give them a
+      meaning of their own, such as a network path on Cygwin. So "//a" and "/a" are different
+      paths, but "///a" and "/a" are the same.
+    - The empty path has no elements at all.
+    - Repeated separators and "." elements are ignored, so "a//./b" and "a/b" are the same path.
+    - A leading "." is kept, so "./a" and "a" are different paths. A program named "a" is looked
+      up in $PATH, but "./a" is not.
+    - A trailing separator ends the path with the element ".", so "a/" and "a/." are the same
+      path, but "a/" and "a" are not. If "a" is a symlink, "a" can name the symlink itself, but
+      "a/" always names its target. After "/", "." and "..", which are always directories, a
+      trailing separator changes nothing.
+    - ".." is an element like any other and is never resolved, so "a/../b" and "b" are different
+      paths. If "a" is a symlink, "a/.." is the parent of its target, which only the file system
+      knows.
+
+    So two spellings are the same path only if they always name the same file. `eq` and `cmp`
+    abide to these rules. Use `as_bytes()` to compare the exact spelling. ---
 pub struct Path {
     raw []U8
 }
 
 pub fun Path.as_bytes(p Path) []U8 {
     p.raw
+}
+
+--- Return whether the path starts with the root "/". ---
+pub fun Path.is_absolute(p Path) Bool {
+    p.raw.starts_with(path_separator)
+}
+
+--- Return the path as a 0-terminated C string.
+
+    A NUL byte would end the C string early and so name a different file, which is why such a
+    path is an `IOErr.invalid_path`. ---
+pub fun Path.to_cstr(p Path, @a Arena) !Ptr<U8> {
+    if p.raw.contains(b"\x00") {
+        return io.IOErr.invalid_path
+    }
+    ffi.cstr(p.raw, @a)
 }
 
 pub fun Path.from_str(s Str) Path {
@@ -26,87 +65,250 @@ pub fun Path.new(raw []U8) Path {
     Path(raw)
 }
 
---- Join two paths.
+--- Join two paths with a single separator.
 
-    This is a strictly lexicographic join and not a Posix path join
-    where `"parent".join("/absolute/path")` would yield `"/absolute/path"`. ---
+    A child that starts with "/" is still placed below `parent`, unlike a POSIX join where
+    `"parent".join("/absolute/path")` yields `"/absolute/path"`.
+
+    An empty parent yields the child, and an empty child yields `parent` with a trailing "/", which
+    names `parent` as a directory. ---
 pub fun Path.join(parent Path, child Path, @a Arena) Path {
-    let p =
-        if parent.raw.ends_with(path_separator) {
-            parent.raw[0..parent.raw.len-path_separator.len]
-        } else {
-            parent.raw
-        }
-    let c =
-        if child.raw.starts_with(path_separator) {
-            child.raw[path_separator.len..]
-        } else {
-            child.raw
-        }
+    if parent.raw.len == 0 {
+        return child
+    }
+    -- The root "//" keeps one separator here and gets the other one below.
+    let p = if parent.raw.eq(b"//") { path_separator } else { parent.raw.rtrim(path_separator) }
+    let c = child.raw.ltrim(path_separator)
     Path(p.concat([path_separator, c][..], @a))
 }
 
---- Return the directory part of a path. The directory part is everything up to the last
-    path separator. ---
+--- Return the path without its last element.
+
+    The directory of a single relative element is ".", the directory of the root is the root
+    itself, and an empty path stays empty. The last element of "a/" is ".", so its directory is
+    "a". ---
 pub fun Path.dir(p Path) Path {
-    if p.raw.len == 0 {
-        return Path(dot)
+    mut it = p.elements()
+    mut count = 0
+    mut last_end = 0
+    -- The end of the element before the last one.
+    mut dir_end = 0
+    for {
+        let start = it.i
+        let e = try it.next() else { break }
+        count += 1
+        dir_end = last_end
+        last_end = start + e.raw.len
     }
-    mut it = p.raw.rtrim(path_separator).rsplit(path_separator, 2)
-
-    -- First match is the base - ignore it. If nothing matched, return the path unchanged.
-    _ = try it.next() else { return p }
-
-    -- Second match is the dir part. 
-    -- If it is empty, it is either the root - i.e. `p` is something like `/` or `//`) - 
-    -- or the current dir if only a base name was given, e.g. `file.txt`.
-    let dir = try it.next() else {
-        if p.raw.starts_with(path_separator) {
-            return Path(path_separator)
-        }
-        return Path(dot)
+    when {
+        case count == 0: p
+        case count == 1 and p.is_absolute(): Path(p.raw[0..last_end])
+        case count == 1: Path(dot)
+        else: Path(p.raw[0..dir_end])
     }
-    if dir.len == 0 {
-        -- The last split is empty - this must have been a leading `/`.
-        return Path(path_separator)
-    }
-    -- Remove trailing `/` to compensate for `dir////file.txt`.
-    let trimmed_dir = dir.rtrim(path_separator)
-    if trimmed_dir.len == 0 {
-        -- Nothing else left, then it must be the root `/`.
-        return Path(path_separator)
-    }
-    return Path(trimmed_dir)
 }
 
---- Return the base part of a path. The base part is everything after the last
-    path separator. ---
+--- Return the last element of the path.
+
+    The last element of "a/" is ".", which names "a" as a directory. An empty path stays empty. ---
 pub fun Path.base(p Path) Path {
-    if p.raw.len == 0 {
+    mut last = p
+    for e in p.elements() {
+        last = e
+    }
+    last
+}
+
+--- Return the rest of `p` below `base`.
+
+    The result is None if `base` is neither `p` nor one of its parent directories. If `p` and
+    `base` are the same, the rest is empty. Paths are compared by their elements, so "a//b" and
+    "a/./b" are below "a", but "ab/c" and "./a/b" are not. A trailing separator of `base` only
+    says that it is a directory, so "a/b" is below "a/", but "a" is not. ".." is not resolved. If
+    the rest contains "..", the result is None as well, because the element before it may be a
+    symlink that leads anywhere. ---
+pub fun Path.strip_base(p Path, base Path) ?Path {
+    mut it = p.elements()
+    mut base_it = base.elements()
+    for {
+        -- The trailing "." of `base` stands for the "." that is implied between two elements of `p`.
+        if base_it.trailing_dot and it.i < it.raw.len {
+            break
+        }
+        let b = try base_it.next() else { break }
+        let e = try it.next() else { return None() }
+        if not e.eq(b) {
+            return None()
+        }
+    }
+    if it.trailing_dot {
         return Path(dot)
     }
-    mut it = p.raw.rtrim(path_separator).rsplit(path_separator, 2)
-    let base = try it.next() else { return p }
-    if base.len == 0 {
-        -- The last split is empty - this must have been a `/` or `//` etc.
-        return Path(path_separator)
+    let rest = Path(it.raw[it.i..])
+    for e in rest.elements() {
+        if e.raw.eq(dotdot) {
+            return None()
+        }
     }
-    Path(base)
+    rest
 }
 
+--- Iterate over the elements of the path.
+
+    Repeated separators are collapsed and "." elements are skipped, except for a leading ".". An
+    absolute path starts with the element "/", or "//" if it starts with exactly two separators,
+    and a trailing separator yields a last ".". So
+    "/a//b/" yields "/", "a", "b" and ".", and "./a/./b" yields ".", "a" and "b". ---
+pub fun Path.elements(p Path) PathElementIter {
+    PathElementIter(p.raw, 0, false)
+}
+
+pub struct PathElementIter {
+    raw []U8
+    --- The start of the next element, or `raw.len` if the rest of `raw` has none. ---
+    i Int
+    --- Whether the "." of a trailing separator comes next. ---
+    trailing_dot Bool
+}
+
+pub fun PathElementIter.next(it &mut PathElementIter) ?Path {
+    if it.trailing_dot {
+        it.trailing_dot = false
+        return Path(dot)
+    }
+    if it.i == it.raw.len {
+        return None()
+    }
+    let start = it.i
+    let is_root = start == 0 and it.raw[0] == '/'
+    if is_root {
+        -- POSIX leaves exactly two leading separators to the system, but more are the same as one.
+        let is_double = it.raw.len >= 2 and it.raw[1] == '/' and (it.raw.len == 2 or it.raw[2] != '/')
+        it.i = if is_double { 2 } else { 1 }
+    } else {
+        for it.i < it.raw.len and it.raw[it.i] != '/' {
+            it.i += 1
+        }
+    }
+    let element = it.raw[start..it.i]
+    let end = it.i
+    -- Skip ahead to the next element that is neither empty nor ".", so `i` always points to one.
+    for it.i < it.raw.len {
+        let is_dot = it.raw[it.i] == '.' and (it.i + 1 == it.raw.len or it.raw[it.i + 1] == '/')
+        if it.raw[it.i] != '/' and not is_dot {
+            break
+        }
+        it.i += 1
+    }
+    -- The root, "." and ".." are always directories, so a trailing separator adds nothing to them.
+    let is_dir = is_root or element.eq(dot) or element.eq(dotdot)
+    it.trailing_dot = it.i == it.raw.len and end < it.raw.len and not is_dir
+    Path(element)
+}
+
+--- Return whether both paths have the same elements. ---
 pub fun Path.eq(p Path, other Path) Bool {
-    p.raw.eq(other.raw)
+    p.cmp(other) == Ordering.equal
 }
 
+--- Return a hash of the elements, which is the same for paths that are `eq`. ---
+pub fun Path.hash(p Path) U64 {
+    mut state = U64(0)
+    for e in p.elements() {
+        for b in e.raw {
+            state ^= b.to_u64()
+            state *%= 0x0517C_C1B7_2722_0A95
+        }
+        -- Only a root contains "/", and it consists of nothing else, so a "/" after each element
+        -- tells "ab" and "a/b" apart.
+        state ^= U8('/').to_u64()
+        state *%= 0x0517C_C1B7_2722_0A95
+    }
+    state
+}
+
+--- Compare the elements of both paths in order.
+
+    "/", "//", "." and ".." come before all names, in this order. So absolute paths come before
+    relative ones, and "a/" comes right after "a", before everything below it. ---
 pub fun Path.cmp(p Path, other Path) Ordering {
-    p.raw.cmp(other.raw)
+    mut it = other.elements()
+    for e in p.elements() {
+        let o = try it.next() else { return Ordering.greater }
+        let e_rank = when {
+            case e.is_absolute(): 0
+            case e.raw.eq(dot): 1
+            case e.raw.eq(dotdot): 2
+            else: 3
+        }
+        let o_rank = when {
+            case o.is_absolute(): 0
+            case o.raw.eq(dot): 1
+            case o.raw.eq(dotdot): 2
+            else: 3
+        }
+        let res = if e_rank == o_rank { e.raw.cmp(o.raw) } else { e_rank.cmp(o_rank) }
+        if res != Ordering.equal {
+            return res
+        }
+    }
+    match it.next() {
+        case None: Ordering.equal
+        else: Ordering.less
+    }
 }
 
+--- Write the path in double quotes, escaped like a string literal.
+
+    `"` and `\` get a backslash, and newline, tab, carriage return and NUL are written as "\n",
+    "\t", "\r" and "\0". Other control characters and the bidi characters, which change the order
+    in which a terminal shows the text around them, are written as "\u{NN}". Bytes that are not
+    valid UTF-8 are written as "\xNN". ---
 pub fun Path.fmt(p Path, sw &mut StrWriter) void {
-    -- todo: We should escape non-utf8 characters.
-    let @local = Arena()
-    sw.write(Str.from_utf8_lossy(p.raw, @local))
+    sw.ensure_capacity(p.raw.len + 2)
+    sw.write("\"")
+    -- The bytes from `plain` up to the current rune need no escaping.
+    mut plain = 0
+    mut i = 0
+    for i < p.raw.len {
+        let start = i
+        let decoded = Rune.decode_utf8(p.raw[i..])
+        i += decoded.len
+        let valid = decoded.rune.is_some()
+        let c = decoded.rune.or_default('\0').to_u32()
+        let is_control = c < 0x20 or (c >= 0x7F and c < 0xA0)
+        let is_bidi = c == 0x061C or c == 0x200E or c == 0x200F or (c >= 0x202A and c <= 0x202E) or
+            (c >= 0x2066 and c <= 0x2069)
+        if valid and not is_control and not is_bidi and c != 0x22 and c != 0x5C {
+            continue
+        }
+        unsafe sw.write_utf8_unchecked(p.raw[plain..start])
+        when {
+            case not valid:
+                for b in p.raw[start..i] {
+                    mut buf = [U8(0), 0]
+                    sw.write("\\x")
+                    unsafe sw.write_utf8_unchecked(hex.encode([b][..], buf[..]))
+                }
+            case c == 0x22: sw.write("\\\"")
+            case c == 0x5C: sw.write("\\\\")
+            case c == 0x0A: sw.write("\\n")
+            case c == 0x09: sw.write("\\t")
+            case c == 0x0D: sw.write("\\r")
+            case c == 0: sw.write("\\0")
+            else:
+                sw.write("\\u{")
+                c.fmt_ext(sw, 16)
+                sw.write("}")
+        }
+        plain = i
+    }
+    unsafe sw.write_utf8_unchecked(p.raw[plain..])
+    sw.write("\"")
 }
+
+-- Wasm has no file system.
+#if not os.wasm
 
 pub nocopy unsync struct File {
     file_ptr PtrMut<void>
@@ -141,7 +343,8 @@ pub enum FileOpenMode(mode_str Str) U8 =
 pub fun File.open(path Path, mode FileOpenMode, @a Arena) !&mut File {
     let @local = Arena()
     posix.reset_errno()
-    let file_ptr = unsafe fopen(ffi.cstr(path.raw, @local), ffi.cstr(mode.mode_str.as_bytes(), @local))
+    let c_path = try path.to_cstr(@local)
+    let file_ptr = unsafe fopen(c_path, ffi.cstr(mode.mode_str.as_bytes(), @local))
     if file_ptr.is_null() {
         let errno = posix.errno()
         if errno.value == posix.ErrnoKind.einval.tag {
@@ -288,7 +491,8 @@ pub fun ReadDirIter.next(it &mut ReadDirIter) ?!DirEntry {
 pub fun read_dir(path Path, @a Arena) !ReadDirIter {
     let @local = Arena()
     posix.reset_errno()
-    let dir = unsafe opendir(ffi.cstr(path.raw, @local))
+    let c_path = try path.to_cstr(@local)
+    let dir = unsafe opendir(c_path)
     if dir.is_null() {
         return io.IOErr.from_errno(posix.errno())
     }
@@ -342,4 +546,6 @@ struct Dirent {
     name [256]U8
 }
 extern fun strlen(s Ptr<U8>) Int
+#end
+
 #end

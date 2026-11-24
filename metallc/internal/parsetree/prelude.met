@@ -514,6 +514,12 @@ pub fun Str.substr(s Str, i Int) Str {
     Str(s.data[i..])
 }
 
+pub fun Str.copy(s Str, @a Arena) Str {
+    let c = unsafe @a.slice_uninit.<U8>(s.data.len)
+    _ = c.set(s.data)
+    Str(c)
+}
+
 --- Find the first occasion of the given pattern in the underlying utf8 []U8 slice and return the start and
     end index.
 

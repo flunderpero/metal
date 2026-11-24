@@ -313,7 +313,8 @@ pub fun StrWriter.advance(sw &mut StrWriter, n Int) void {
     sw.len += n
 }
 
-fun StrWriter.ensure_capacity(sw &mut StrWriter, n Int) void {
+--- Make sure the backing buffer has at least `n` bytes available. ---
+pub fun StrWriter.ensure_capacity(sw &mut StrWriter, n Int) void {
     if sw.out.len - sw.len < n {
         sw.out = unsafe sw.@a.grow_uninit.<U8>(sw.out, (sw.len + n) * 2)
     }

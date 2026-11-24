@@ -3,6 +3,7 @@ use std.fs
 use std.io
 use std.os
 use std.iter
+use std.map.Map
 
 fun main() void {
     let @local = Arena()
@@ -11,79 +12,295 @@ fun main() void {
     path_suite.test("join", fun() !void {
         let @local = Arena()
         try test.eq(
-            fs.Path.from_str("dir/file.txt"),
-            fs.Path.from_str("dir").join(fs.Path.from_str("file.txt"), @local))
+            b"dir/file.txt",
+            fs.Path.from_str("dir").join(fs.Path.from_str("file.txt"), @local).as_bytes())
         try test.eq(
-            fs.Path.from_str("dir/file.txt"),
-            fs.Path.from_str("dir/").join(fs.Path.from_str("file.txt"), @local), "first already ends with /")
+            b"dir/file.txt",
+            fs.Path.from_str("dir/").join(fs.Path.from_str("file.txt"), @local).as_bytes(), "first already ends with /")
         try test.eq(
-            fs.Path.from_str("dir/file.txt"),
-            fs.Path.from_str("dir").join(fs.Path.from_str("/file.txt"), @local), "second already starts with /")
+            b"dir/file.txt",
+            fs.Path.from_str("dir").join(fs.Path.from_str("/file.txt"), @local).as_bytes(), "second already starts with /")
         try test.eq(
-            fs.Path.from_str("dir/file.txt"),
-            fs.Path.from_str("dir/").join(fs.Path.from_str("/file.txt"), @local), "both have /")
+            b"dir/file.txt",
+            fs.Path.from_str("dir/").join(fs.Path.from_str("/file.txt"), @local).as_bytes(), "both have /")
+        try test.eq(
+            b"dir/file.txt",
+            fs.Path.from_str("dir//").join(fs.Path.from_str("//file.txt"), @local).as_bytes(), "repeated / at the seam")
+        try test.eq(
+            b"/file.txt",
+            fs.Path.from_str("/").join(fs.Path.from_str("file.txt"), @local).as_bytes(), "root")
+        try test.eq(
+            b"//file.txt",
+            fs.Path.from_str("//").join(fs.Path.from_str("file.txt"), @local).as_bytes(), "the root // keeps both separators")
+        try test.eq(
+            b"/file.txt",
+            fs.Path.from_str("///").join(fs.Path.from_str("file.txt"), @local).as_bytes(), "more separators are the root /")
+        try test.eq(
+            b"file.txt",
+            fs.Path.from_str("").join(fs.Path.from_str("file.txt"), @local).as_bytes(), "an empty parent keeps the child relative")
+        try test.eq(
+            b"dir/",
+            fs.Path.from_str("dir").join(fs.Path.from_str(""), @local).as_bytes(), "an empty child leaves a trailing /")
     })
     path_suite.test("base", fun() !void {
         -- Standard files
-        try test.eq(fs.Path.from_str("file.txt"), fs.Path.from_str("/dir/file.txt").base())
-        try test.eq(fs.Path.from_str("file.txt"), fs.Path.from_str("dir/file.txt").base())
-        try test.eq(fs.Path.from_str("file.txt"), fs.Path.from_str("/file.txt").base())
-        try test.eq(fs.Path.from_str("file.txt"), fs.Path.from_str("file.txt").base())
+        try test.eq(b"file.txt", fs.Path.from_str("/dir/file.txt").base().as_bytes())
+        try test.eq(b"file.txt", fs.Path.from_str("dir/file.txt").base().as_bytes())
+        try test.eq(b"file.txt", fs.Path.from_str("/file.txt").base().as_bytes())
+        try test.eq(b"file.txt", fs.Path.from_str("file.txt").base().as_bytes())
 
         -- Deep nesting
-        try test.eq(fs.Path.from_str("file.txt"), fs.Path.from_str("/var/log/app/file.txt").base())
+        try test.eq(b"file.txt", fs.Path.from_str("/var/log/app/file.txt").base().as_bytes())
 
-        -- Trailing slashes (POSIX standard is to strip them before calculating base)
-        try test.eq(fs.Path.from_str("subdir"), fs.Path.from_str("/dir/subdir/").base())
-        try test.eq(fs.Path.from_str("subdir"), fs.Path.from_str("dir/subdir/").base())
-        try test.eq(fs.Path.from_str("file.txt"), fs.Path.from_str("file.txt/").base())
-        try test.eq(fs.Path.from_str("subdir"), fs.Path.from_str("/dir/subdir///").base())
+        -- Unlike POSIX basename, a trailing separator is kept as the last element ".". "subdir"
+        -- can name a symlink itself, but "subdir/" always names its target.
+        try test.eq(b".", fs.Path.from_str("/dir/subdir/").base().as_bytes())
+        try test.eq(b".", fs.Path.from_str("dir/subdir/").base().as_bytes())
+        try test.eq(b".", fs.Path.from_str("file.txt/").base().as_bytes())
+        try test.eq(b".", fs.Path.from_str("/dir/subdir///").base().as_bytes())
+        try test.eq(b".", fs.Path.from_str("a/b/.").base().as_bytes())
 
         -- Multiple slashes
-        try test.eq(fs.Path.from_str("file.txt"), fs.Path.from_str("/dir//file.txt").base())
-        try test.eq(fs.Path.from_str("file.txt"), fs.Path.from_str("//dir//file.txt").base())
+        try test.eq(b"file.txt", fs.Path.from_str("/dir//file.txt").base().as_bytes())
+        try test.eq(b"file.txt", fs.Path.from_str("//dir//file.txt").base().as_bytes())
 
         -- Edge cases (Root, Empty, Dots)
-        try test.eq(fs.Path.from_str("/"), fs.Path.from_str("/").base())
-        try test.eq(fs.Path.from_str("/"), fs.Path.from_str("//").base())
-        try test.eq(fs.Path.from_str("."), fs.Path.from_str("").base())
-        try test.eq(fs.Path.from_str("."), fs.Path.from_str(".").base())
-        try test.eq(fs.Path.from_str(".."), fs.Path.from_str("..").base())
-        try test.eq(fs.Path.from_str(".."), fs.Path.from_str("/dir/..").base())
+        try test.eq(b"/", fs.Path.from_str("/").base().as_bytes())
+        try test.eq(b"//", fs.Path.from_str("//").base().as_bytes())
+        try test.eq(b"/", fs.Path.from_str("///").base().as_bytes())
+        try test.eq(b"", fs.Path.from_str("").base().as_bytes())
+        try test.eq(b".", fs.Path.from_str(".").base().as_bytes())
+        try test.eq(b"..", fs.Path.from_str("..").base().as_bytes())
+        try test.eq(b"..", fs.Path.from_str("/dir/..").base().as_bytes())
+
+        -- "." elements in the middle do not count.
+        try test.eq(b"b", fs.Path.from_str("a/./b").base().as_bytes())
+        -- "/", "." and ".." are always directories, so a trailing separator changes nothing.
+        try test.eq(b".", fs.Path.from_str("./").base().as_bytes())
+        try test.eq(b"/", fs.Path.from_str("/./").base().as_bytes())
+        try test.eq(b"..", fs.Path.from_str("a/../").base().as_bytes())
     })
     path_suite.test("dir", fun() !void {
         -- Standard directories
-        try test.eq(fs.Path.from_str("/dir"), fs.Path.from_str("/dir/file.txt").dir())
-        try test.eq(fs.Path.from_str("dir"), fs.Path.from_str("dir/file.txt").dir())
-        try test.eq(fs.Path.from_str("/"), fs.Path.from_str("/file.txt").dir())
+        try test.eq(b"/dir", fs.Path.from_str("/dir/file.txt").dir().as_bytes())
+        try test.eq(b"dir", fs.Path.from_str("dir/file.txt").dir().as_bytes())
+        try test.eq(b"/", fs.Path.from_str("/file.txt").dir().as_bytes())
 
         -- Deep nesting
-        try test.eq(fs.Path.from_str("/var/log/app"), fs.Path.from_str("/var/log/app/file.txt").dir())
+        try test.eq(b"/var/log/app", fs.Path.from_str("/var/log/app/file.txt").dir().as_bytes())
 
         -- No directory component (Standard systems behavior is to return ".")
-        try test.eq(fs.Path.from_str("."), fs.Path.from_str("file.txt").dir())
+        try test.eq(b".", fs.Path.from_str("file.txt").dir().as_bytes())
 
-        -- Trailing slashes (Should return the parent of the directory the trailing slash implies)
-        try test.eq(fs.Path.from_str("/dir"), fs.Path.from_str("/dir/subdir/").dir())
-        try test.eq(fs.Path.from_str("dir"), fs.Path.from_str("dir/subdir/").dir())
-        try test.eq(fs.Path.from_str("."), fs.Path.from_str("file.txt/").dir())
-        try test.eq(fs.Path.from_str("/dir"), fs.Path.from_str("/dir/subdir///").dir())
+        -- The last element of a path with a trailing separator is ".", so joining the directory
+        -- and the base again gives the same path.
+        try test.eq(b"/dir/subdir", fs.Path.from_str("/dir/subdir/").dir().as_bytes())
+        try test.eq(b"dir/subdir", fs.Path.from_str("dir/subdir/").dir().as_bytes())
+        try test.eq(b"file.txt", fs.Path.from_str("file.txt/").dir().as_bytes())
+        try test.eq(b"/dir/subdir", fs.Path.from_str("/dir/subdir///").dir().as_bytes())
+        try test.eq(b"a/b", fs.Path.from_str("a/b/.").dir().as_bytes())
 
         -- Multiple slashes (Should collapse consecutive slashes in the returned directory)
-        try test.eq(fs.Path.from_str("/dir"), fs.Path.from_str("/dir//file.txt").dir())
-        try test.eq(fs.Path.from_str("/"), fs.Path.from_str("//file.txt").dir())
+        try test.eq(b"/dir", fs.Path.from_str("/dir//file.txt").dir().as_bytes())
+        -- Exactly two leading separators are a root of their own.
+        try test.eq(b"//", fs.Path.from_str("//file.txt").dir().as_bytes())
+        try test.eq(b"/", fs.Path.from_str("///file.txt").dir().as_bytes())
 
         -- Edge cases (Root, Empty, Dots)
-        try test.eq(fs.Path.from_str("/"), fs.Path.from_str("/").dir())
-        try test.eq(fs.Path.from_str("/"), fs.Path.from_str("//").dir())
-        try test.eq(fs.Path.from_str("."), fs.Path.from_str("").dir())
-        try test.eq(fs.Path.from_str("."), fs.Path.from_str(".").dir())
-        try test.eq(fs.Path.from_str("."), fs.Path.from_str("..").dir())
-        try test.eq(fs.Path.from_str("/dir"), fs.Path.from_str("/dir/..").dir())
-        try test.eq(fs.Path.from_str("."), fs.Path.from_str("").dir())
+        try test.eq(b"/", fs.Path.from_str("/").dir().as_bytes())
+        try test.eq(b"//", fs.Path.from_str("//").dir().as_bytes())
+        try test.eq(b"/", fs.Path.from_str("///").dir().as_bytes())
+        try test.eq(b"", fs.Path.from_str("").dir().as_bytes())
+        try test.eq(b".", fs.Path.from_str(".").dir().as_bytes())
+        try test.eq(b".", fs.Path.from_str("..").dir().as_bytes())
+        try test.eq(b"/dir", fs.Path.from_str("/dir/..").dir().as_bytes())
+
+        -- The directory ends before the last element, so "." elements do not count, except a
+        -- leading one.
+        try test.eq(b"a", fs.Path.from_str("a/./b").dir().as_bytes())
+        try test.eq(b".", fs.Path.from_str("./a").dir().as_bytes())
+        try test.eq(b"/", fs.Path.from_str("/./").dir().as_bytes())
+    })
+    path_suite.test("elements", fun() !void {
+        let @local = Arena()
+        let elements = fun(s Str, @a Arena) [][]U8 {
+            let it = fs.Path.from_str(s).elements()
+            iter.pipe(it).map(fun(e fs.Path) []U8 { e.as_bytes() }).collect(16, @a)
+        }
+        try test.eq([b"a", b"b"][..], elements("a/b", @local))
+        try test.eq(0, elements("", @local).len)
+        -- The root is an element, so an absolute path never yields the same as a relative one.
+        try test.eq([b"/", b"a", b"b"][..], elements("/a/b", @local))
+        try test.eq([b"/"][..], elements("/", @local))
+        -- POSIX lets a system give exactly two leading separators a meaning of their own, but more
+        -- than two are the same as one.
+        try test.eq([b"//", b"a"][..], elements("//a", @local))
+        try test.eq([b"//"][..], elements("//", @local))
+        try test.eq([b"/", b"a"][..], elements("///a", @local))
+        try test.eq([b"/", b"a"][..], elements("////a", @local))
+        -- Empty and "." elements are skipped, except for a leading ".".
+        try test.eq([b"a", b"b"][..], elements("a//./b", @local))
+        try test.eq([b".", b"a", b"b"][..], elements(".//a/./b", @local))
+        try test.eq([b"/", b"a"][..], elements("/./a", @local))
+        -- A trailing separator yields ".", because "b" can name a symlink itself, but "b/" always
+        -- names its target.
+        try test.eq([b"a", b"b", b"."][..], elements("a/b/", @local))
+        try test.eq([b"a", b"b", b"."][..], elements("a/b/.", @local))
+        try test.eq([b"a", b"b", b"."][..], elements("a/b//./", @local))
+        -- The root, "." and ".." are always directories, so a trailing separator adds nothing.
+        try test.eq([b"/"][..], elements("///", @local))
+        try test.eq([b"//"][..], elements("//./", @local))
+        try test.eq([b"/"][..], elements("/./", @local))
+        try test.eq([b"."][..], elements("./", @local))
+        try test.eq([b"a", b".."][..], elements("a/../", @local))
+        -- ".." is an element, and names that only start with "." are normal names.
+        try test.eq([b"a", b"..", b"..b", b".c"][..], elements("a/../..b/.c", @local))
+    })
+    path_suite.test("strip_base", fun() !void {
+        let strip_base = fun(p Str, base Str) ?[]U8 {
+            let rest = try fs.Path.from_str(p).strip_base(fs.Path.from_str(base)) else { return None() }
+            rest.as_bytes()
+        }
+        let some = fun(p Str) ?[]U8 {
+            p.as_bytes()
+        }
+        let none = Option<[]U8>(None())
+        try test.eq(some("b/c"), strip_base("a/b/c", "a"))
+        try test.eq(some("b"), strip_base("/a/b", "/a/"))
+        try test.eq(some("a"), strip_base("/a", "/"))
+        try test.eq(some(""), strip_base("a/b", "a/b"))
+        try test.eq(some("a"), strip_base("./a", "."))
+        -- An empty base has no elements, so nothing is stripped.
+        try test.eq(some("a"), strip_base("a", ""))
+        try test.eq(some("/a"), strip_base("/a", ""))
+        -- Empty and "." elements do not count.
+        try test.eq(some("c"), strip_base("a//b/./c", "a/./b//"))
+        -- A trailing separator of the base only says that it is a directory.
+        try test.eq(some("b"), strip_base("a/b", "a/"))
+        try test.eq(some(""), strip_base("a/", "a/."))
+        -- "a" can name a symlink itself, but "a/" always names its target.
+        try test.eq(none, strip_base("a", "a/"))
+        try test.eq(some("."), strip_base("a/", "a"))
+        try test.eq(some("b/"), strip_base("a/b/", "a"))
+        -- A leading "." is an element.
+        try test.eq(none, strip_base("./a/b", "a"))
+        try test.eq(none, strip_base("a", "."))
+        -- An element must match as a whole.
+        try test.eq(none, strip_base("ab/c", "a"))
+        try test.eq(none, strip_base("a", "a/b"))
+        -- An absolute path is never below a relative one and vice versa.
+        try test.eq(none, strip_base("/a/b", "a"))
+        try test.eq(none, strip_base("a/b", "/a"))
+        -- ".." is not resolved.
+        try test.eq(none, strip_base("a/../b", "b"))
+        -- After a ".." the path can lead anywhere, so it is not below the base.
+        try test.eq(none, strip_base("a/..", "a"))
+        try test.eq(none, strip_base("a/../b", "a"))
+        try test.eq(none, strip_base("a/b/../c", "a"))
+        try test.eq(none, strip_base("a/b/..", "a"))
+        -- A ".." inside the base is matched like any other element.
+        try test.eq(some("b"), strip_base("x/../a/b", "x/../a"))
+        -- A name that only starts with ".." is a normal name.
+        try test.eq(some("..b"), strip_base("a/..b", "a"))
+    })
+    path_suite.test("is_absolute", fun() !void {
+        try test.eq(true, fs.Path.from_str("/a").is_absolute())
+        try test.eq(true, fs.Path.from_str("//a").is_absolute())
+        try test.eq(true, fs.Path.from_str("/").is_absolute())
+        try test.eq(false, fs.Path.from_str("a/b").is_absolute())
+        try test.eq(false, fs.Path.from_str("./a").is_absolute())
+        try test.eq(false, fs.Path.from_str("").is_absolute())
+    })
+    path_suite.test("to_cstr", fun() !void {
+        let @local = Arena()
+        -- C would read the NUL byte as the end of the string and see "a".
+        try test.err(fs.Path.from_str("a\x00b").to_cstr(@local), io.IOErr.invalid_path)
+    })
+    path_suite.test("eq and cmp", fun() !void {
+        let path = fs.Path.from_str
+        -- Paths are compared by their elements, not by their spelling.
+        try test.eq(path("a/b"), path("a//./b"))
+        -- "a/b" can name a symlink itself, but "a/b/" always names its target.
+        try test.neq(path("a/b"), path("a/b/"))
+        try test.eq(path("a/b/"), path("a/b/."))
+        try test.eq(path("."), path("./"))
+        try test.eq(path(".."), path("../"))
+        try test.eq(path("/"), path("/./"))
+        -- Exactly two leading separators can mean something else than one, but more cannot.
+        try test.neq(path("//a"), path("/a"))
+        try test.eq(path("///a"), path("/a"))
+        try test.neq(path("a/b"), path("./a/b"))
+        try test.neq(path("a/b"), path("/a/b"))
+        try test.neq(path("b"), path("a/../b"))
+        try test.eq(path(""), path(""))
+        try test.neq(path(""), path("."))
+        -- A path comes before the paths below it, and elements are ordered as a whole, so "a/b"
+        -- comes before "a-b" although "/" sorts after "-".
+        try test.eq(Ordering.less, path("a").cmp(path("a/b")))
+        try test.eq(Ordering.greater, path("a/b").cmp(path("a")))
+        try test.eq(Ordering.less, path("a/b").cmp(path("a-b")))
+        try test.eq(Ordering.equal, path("a//b/").cmp(path("a/b/.")))
+        -- "/", "." and ".." come before all names, although "-" sorts before them as a byte. So
+        -- "a/" comes right after "a" and before everything below it, and absolute paths come first.
+        try test.eq(Ordering.less, path("a").cmp(path("a/")))
+        try test.eq(Ordering.less, path("a/").cmp(path("a/-x")))
+        try test.eq(Ordering.greater, path("a/-x").cmp(path("a/")))
+        try test.eq(Ordering.less, path("a/").cmp(path("a/..")))
+        try test.eq(Ordering.less, path("a/..").cmp(path("a/-x")))
+        try test.eq(Ordering.less, path("/z").cmp(path("//a")))
+        try test.eq(Ordering.less, path("//z").cmp(path("./a")))
+        try test.eq(Ordering.less, path("/z").cmp(path("./z")))
+        try test.eq(Ordering.less, path("./z").cmp(path("-x")))
+    })
+    path_suite.test("hash", fun() !void {
+        let @local = Arena()
+        let hash = fun(s Str) U64 { fs.Path.from_str(s).hash() }
+        -- Equal paths have the same hash, however they are spelled.
+        try test.eq(hash("a/b"), hash("a//./b"))
+        try test.eq(hash("a/b/"), hash("a/b/."))
+        try test.eq(hash("/a"), hash("///a"))
+        try test.eq(hash(""), hash(""))
+        -- Elements are hashed as a whole, so the same bytes split differently hash differently.
+        try test.neq(hash("ab"), hash("a/b"))
+        try test.neq(hash("a/b"), hash("a/b/"))
+        try test.neq(hash("/a"), hash("//a"))
+        try test.neq(hash("/a"), hash("a"))
+        -- A path can be a map key, and a different spelling of it finds the same entry.
+        let m = Map<fs.Path, Int>.new(4, @local)
+        m.set(fs.Path.from_str("a/b/"), 1)
+        try test.eq(Option<Int>(1), m.get(fs.Path.from_str("a//b/.")))
+        try test.eq(Option<Int>(None()), m.get(fs.Path.from_str("a/b")))
+    })
+    path_suite.test("fmt", fun() !void {
+        let @local = Arena()
+        let fmt = fun(raw []U8, @a Arena) Str {
+            let sw = StrWriter.new(32, @a)
+            sw.write(fs.Path.new(raw))
+            sw.as_str()
+        }
+        -- The quotes show where the path starts and ends, even when it is empty or ends in a space.
+        try test.eq("\"a b/ü \"", fmt(b"a b/ü ", @local))
+        try test.eq("\"\"", fmt(b"", @local))
+        -- A quote or "\" in a name is escaped, so the name cannot end the quotes early, and a file
+        -- literally named "\xff" prints differently from the byte 0xFF.
+        try test.eq("\"a\\\"b\"", fmt(b"a\"b", @local))
+        try test.eq("\"a\\\\xffb\"", fmt(b"a\\xffb", @local))
+        try test.eq("\"a\\xffb\"", fmt(b"a\xffb", @local))
+        -- A control character in a name must not end a line or steer the terminal.
+        try test.eq("\"a\\nb\\tc\\rd\\0\"", fmt(b"a\nb\tc\rd\x00", @local))
+        try test.eq("\"\\u{1b}\\u{7f}\\u{85}\"", fmt(b"\x1b\x7f\xc2\x85", @local))
+        -- A bidi character must not make a name that ends in ".exe" look like one that ends in
+        -- ".txt".
+        try test.eq("\"a\\u{202e}txt.exe\"", fmt(b"a\xe2\x80\xaetxt.exe", @local))
+        try test.eq("\"\\u{61c}\\u{200e}\\u{2069}\"", fmt(b"\xd8\x9c\xe2\x80\x8e\xe2\x81\xa9", @local))
+        -- Every byte of a broken sequence is escaped, and a valid rune right after it is not.
+        try test.eq("\"\\xe2\\x82x\"", fmt(b"\xe2\x82x", @local))
+        try test.eq("\"\\xe2ü\"", fmt(b"\xe2ü", @local))
+        try test.eq("\"\\x80\\xf8\"", fmt(b"\x80\xf8", @local))
     })
     _ = path_suite.run()
 
+    #if not os.wasm
     let file_suite = test.Suite.new("File", @local)
     file_suite.test("happy path", fun() !void {
         let @local = Arena()
@@ -102,6 +319,11 @@ fun main() void {
         let read_str = Str.from_utf8_lossy(read_bytes, @local)
         try sut.close()
         try test.eq(content, read_str)
+    })
+    file_suite.test("path with a NUL byte", fun() !void {
+        let @local = Arena()
+        let path = fs.Path.from_str("a\x00b")
+        try test.err(fs.File.open(path, fs.FileOpenMode.read, @local), io.IOErr.invalid_path)
     })
     file_suite.test("read non-existing file", fun() !void {
         let @local = Arena()
@@ -163,8 +385,12 @@ fun main() void {
             ][..],
             files)
     })
+    read_dir_suite.test("path with a NUL byte", fun[@local]() !void {
+        try test.err(fs.read_dir(fs.Path.from_str("a\x00b"), @local), io.IOErr.invalid_path)
+    })
     read_dir_suite.test("dir not found", fun[@local]() !void {
         try test.err(fs.read_dir(fs.Path.from_str("does not exist at all"), @local), io.IOErr.not_found)
     })
     _= read_dir_suite.run()
+    #end
 }

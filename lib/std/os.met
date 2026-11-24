@@ -110,7 +110,8 @@ pub fun shell_checked(cmd []Str, @a Arena) !void {
 pub fun chdir(dir fs.Path) !void {
     let @local = Arena()
     posix.reset_errno()
-    let res = unsafe c_chdir(ffi.cstr(dir.as_bytes(), @local)) 
+    let c_dir = try dir.to_cstr(@local)
+    let res = unsafe c_chdir(c_dir)
     if res != 0 {
         return io.IOErr.from_errno(posix.errno())
     }

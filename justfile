@@ -55,7 +55,7 @@ test-lib opt="none" target="native":
     trap 'rm -f "$out"' EXIT
     for file in lib/*/*_test.met; do
         case "{{target}}:$(basename "$file")" in
-            wasm*:fs_test.met|wasm*:os_test.met|wasm*:thread_test.met)
+            wasm*:os_test.met|wasm*:thread_test.met)
                 echo ">>> $file (skipped on {{target}})"
                 echo ""
                 continue
