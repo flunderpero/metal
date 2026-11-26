@@ -375,13 +375,13 @@ fun main() void {
         let it = try fs.read_dir(dir, @local)
         defer {it.close()}
         mut files = iter.pipe(it).map(
-            fun(a) fs.DirEntry { try a else {return fs.DirEntry(fs.Path.from_str(""), 0) }}).collect(16, @local)
+            fun(a) fs.DirEntry { try a else {return fs.DirEntry(fs.Path.from_str(""), fs.FileType.unknown) }}).collect(16, @local)
         files.sort_in_place(fs.DirEntry.cmp)
         try test.eq(
             [
-                fs.DirEntry(fs.Path.from_str("a.txt"), fs.dt_regular),
-                fs.DirEntry(fs.Path.from_str("b.txt"), fs.dt_regular),
-                fs.DirEntry(fs.Path.from_str("dir"), fs.dt_dir)
+                fs.DirEntry(fs.Path.from_str("a.txt"), fs.FileType.regular),
+                fs.DirEntry(fs.Path.from_str("b.txt"), fs.FileType.regular),
+                fs.DirEntry(fs.Path.from_str("dir"), fs.FileType.dir)
             ][..],
             files)
     })

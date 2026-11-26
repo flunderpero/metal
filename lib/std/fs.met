@@ -5,6 +5,7 @@ use std.ffi.PtrMut
 use std.posix
 use std.io
 use std.hex
+use std.enums
 
 --- The default path delimiter. ---
 let path_separator = [U8('/')][..]
@@ -420,23 +421,39 @@ pub fun read_file(path Path, @a Arena) ![]mut U8 {
     io.read_all(f, -1, @a)
 }
 
+--- The type of a file.
+
+    The tags are the `DT_*` values of `readdir`, which are the same on Linux and macOS. ---
+pub enum FileType U8 =
+    --- The file system did not say. ---
+    | unknown = 0
+    | fifo = 1
+    | char_device = 2
+    | dir = 4
+    | block_device = 6
+    | regular = 8
+    | symlink = 10
+    | socket = 12
+    --- A whiteout entry of a union mount, which hides a file of a lower layer. ---
+    | whiteout = 14
+
 pub struct DirEntry {
     pub name Path
-    pub type U8 -- todo: Once we have enums, use an enum.
+    pub type FileType
 }
 
 pub fun DirEntry.fmt(d DirEntry, sw &mut StrWriter) void {
-    sw.write(f#"DirEntry{name=#{d.name}, type=#{d.type}}"#)
+    sw.write(f#"DirEntry{name=#{d.name}, type=#{d.type.debug_name}}"#)
 }
 
 pub fun DirEntry.eq(d DirEntry, other DirEntry) Bool {
-    d.name.eq(other.name) and d.type.eq(other.type)
+    d.name.eq(other.name) and d.type == other.type
 }
 
 pub fun DirEntry.cmp(d DirEntry, other DirEntry) Ordering {
     let res = d.name.cmp(other.name)
     if res == Ordering.equal {
-        return d.type.cmp(other.type)
+        return d.type.tag.cmp(other.type.tag)
     }
     res
 }
@@ -484,7 +501,11 @@ pub fun ReadDirIter.next(it &mut ReadDirIter) ?!DirEntry {
     if name.eq(dot) or name.eq(dotdot) {
         return it.next()
     }
-    Result(DirEntry(Path(name), entry.type))
+    let file_type = match enums.from_tag.<FileType>(entry.type) {
+        case None: FileType.unknown
+        else t: t
+    }
+    Result(DirEntry(Path(name), file_type))
 }
 
 --- Read the entries of the given directory. ---
@@ -499,16 +520,6 @@ pub fun read_dir(path Path, @a Arena) !ReadDirIter {
     let closed = @a.new(false)
     ReadDirIter(dir, closed, @a)
 }
-
-pub let dt_unknown U8 = 0
-pub let dt_fifo U8 = 1
-pub let dt_chr U8 = 2
-pub let dt_dir U8 = 4
-pub let dt_block U8 = 6
-pub let dt_regular U8 = 8
-pub let dt_link U8 = 10
-pub let dt_socket U8 = 12
-pub let dt_wht U8 = 14
 
 -- On x86_64 macOS the plain symbols carry an older `dirent` whose inode is
 -- 32 bits, not the one Dirent describes. arm64 has no `$INODE64` symbol.

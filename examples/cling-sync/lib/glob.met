@@ -113,7 +113,7 @@ fun walk_dir(root fs.Path, path fs.Path, is_dir Bool, visit fun(fs.Path, Bool) !
     for entry in entries.iter() {
         let @local = Arena()
         let child = path.join(entry.name, @local)
-        try walk_dir(root, child, entry.type == fs.dt_dir, visit)
+        try walk_dir(root, child, entry.type == fs.FileType.dir, visit)
     }
 }
 
