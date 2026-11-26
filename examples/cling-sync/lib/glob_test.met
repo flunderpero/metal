@@ -1,0 +1,432 @@
+-- The comments in quotes are from the Git documentation at https://git-scm.com/docs/gitignore
+use std.test
+use std.io
+use std.list.List
+use local.glob
+use local.glob.ExtendedPattern
+use std.fs
+#if not os.wasm
+use std.os
+#end
+
+let paths = [
+    "README.md",
+    ".env",
+    "extra/trailing-space ",
+    "extra/ leading-space",
+    "extra/middle space",
+    "extra/with-tab\t",
+    "extra/#",
+    "extra/#hash",
+    "extra/!",
+    "extra/!important.txt",
+    "extra/*",
+    "extra/star*.txt",
+    "extra/?",
+    "extra/question?.txt",
+    "extra/^.txt",
+    "extra/\\.txt",
+    "extra/[",
+    "extra/bracket[.txt",
+    "extra/bracket].txt",
+    "extra/über.txt",
+    "extra/emoji😀.txt",
+    "extra/backslash\\",
+    "extra/with-dash-in-name.txt",
+    "extra/.env",
+    "extra/123.txt",
+    "lib/README.md",
+    "lib/path.go",
+    "lib/path_test.go",
+    "lib/extra/README.md",
+    "lib/extra/lib/README.md",
+    "lib/extra/lib/more/lib/extra/README.md",
+    "library/README.md",
+    "library/info.go",
+    "cli/extra"
+]
+
+#if not os.wasm
+
+shape Sut {
+    --- Write the given patterns to the given ignore file path. ---
+    fun Sut.ignore(s Sut, path Str, patterns []Str) !void
+    --- Walk the test directory and check that the expected paths are returned. ---
+    fun Sut.walk_dir_ignore(s Sut, expected []Str) !void
+}
+
+--- Wrap `s` in single quotes for the shell.
+
+    Every path used by the tests is free of single quotes, so quoting cannot break. ---
+fun quote(s Str, @a Arena) Str {
+    f"'{s}'".build(@a)
+}
+
+fun new_temp_dir(@a Arena) !Str {
+    let mktemp = try os.shell_output(["mktemp", "-d"][..], @a)
+    mktemp.trim()
+}
+
+fun remove_all(dir Str) !void {
+    let @local = Arena()
+    try os.shell_checked(["rm", "-rf", quote(dir, @local)][..], @local)
+}
+
+fun write_file(dir Str, path Str, content []U8) !void {
+    let @local = Arena()
+    let file = fs.Path.from_str(dir).join(fs.Path.from_str(path), @local)
+    let parent = Str.from_utf8_lossy(file.dir().as_bytes(), @local)
+    try os.shell_checked(["mkdir", "-p", quote(parent, @local)][..], @local)
+    try fs.write_file(file, content)
+}
+
+fun create_test_paths(dir Str) !void {
+    for path in paths {
+        try write_file(dir, path, b"test content")
+    }
+}
+
+fun ignore(dir Str, path Str, patterns []Str) !void {
+    let @local = Arena()
+    let file = fs.Path.from_str(dir).join(fs.Path.from_str(path), @local)
+    let sw = StrWriter.new(256, @local)
+    match fs.read_file(file, @local) {
+        case Err e if e == io.IOErr.not_found:
+        case Err e: return e
+        else content:
+            sw.write(Str.from_utf8_lossy(content, @local))
+            sw.write("\n")
+    }
+    for pattern, i in patterns {
+        if i > 0 {
+            sw.write("\n")
+        }
+        sw.write(pattern)
+    }
+    try fs.write_file(file, sw.as_str().as_bytes())
+}
+
+fun clean_ignore_files(dir Str) !void {
+    let @local = Arena()
+    for name in [".gitignore", ".clingignore"] {
+        try os.shell_checked(["find", quote(dir, @local), "-name", name, "-delete"][..], @local)
+    }
+}
+
+fun eq_sorted(expected []Str, actual []mut Str, dir Str) !void {
+    let @local = Arena()
+    mut want = expected.copy(@local)
+    want.sort_in_place(Str.cmp)
+    actual.sort_in_place(Str.cmp)
+    try test.eq(want, actual, f"dir {dir}".build(@local))
+}
+
+struct LibSut {
+    dir Str
+}
+
+fun LibSut.new(@a Arena) !LibSut {
+    let dir = try new_temp_dir(@a)
+    try create_test_paths(dir)
+    LibSut(dir)
+}
+
+fun LibSut.ignore(g LibSut, path Str, patterns []Str) !void {
+    try ignore(g.dir, path, patterns)
+}
+
+fun LibSut.walk_dir_ignore(g LibSut, expected []Str) !void {
+    let @local = Arena()
+    defer { _ = clean_ignore_files(g.dir) }
+    let actual = List<Str>.new(64, @local)
+    try glob.walk_dir_ignore(fs.Path.from_str(g.dir), fun[actual, @local](path fs.Path, is_dir Bool) !Bool {
+        if is_dir {
+            return true
+        }
+        actual.push(Str.from_utf8_lossy(path.as_bytes(), @local))
+        true
+    })
+    try eq_sorted(expected, actual.as_slice(), g.dir)
+}
+
+--- Lists the files `git ls-files` does not ignore in a fresh repository holding all test paths. ---
+struct GitSut {
+    dir Str
+}
+
+fun GitSut.new(@a Arena) !GitSut {
+    let @local = Arena()
+    let dir = try new_temp_dir(@a)
+    let quoted_dir = quote(dir, @local)
+    try os.shell_checked(["git", "-C", quoted_dir, "init"][..], @local)
+    -- Tell Git to treat paths as case-sensitive.
+    try os.shell_checked(["git", "-C", quoted_dir, "config", "core.ignorecase", "false"][..], @local)
+    -- Tell Git to print unicode characters as-is.
+    try os.shell_checked(["git", "-C", quoted_dir, "config", "core.quotepath", "false"][..], @local)
+    try create_test_paths(dir)
+    GitSut(dir)
+}
+
+fun GitSut.ignore(g GitSut, path Str, patterns []Str) !void {
+    try ignore(g.dir, path, patterns)
+}
+
+fun GitSut.walk_dir_ignore(g GitSut, expected []Str) !void {
+    let @local = Arena()
+    defer { _ = clean_ignore_files(g.dir) }
+    -- `-z` prints the paths raw instead of quoting the ones with tabs or backslashes.
+    let out = try os.shell_output(["git", "-C", quote(g.dir, @local), "ls-files", "-z", "--others", "--exclude-standard"][..], @local)
+    let actual = List<Str>.new(64, @local)
+    for path in out.lsplit("\x00") {
+        if path.is_empty() {
+            continue
+        }
+        actual.push(path)
+    }
+    try eq_sorted(expected, actual.as_slice(), g.dir)
+}
+
+fun walk_dir_ignore_tests<S Sut>(suite &mut test.Suite, g S, @a Arena) void {
+    suite.test("no ignore file", @a.closure(fun[g]() !void {
+        try g.walk_dir_ignore(paths[..])
+    }))
+
+    suite.test("happy path", @a.closure(fun[g]() !void {
+        try g.ignore(".gitignore", [".env", "extra", "*.go"][..])
+        try g.walk_dir_ignore([".gitignore", "README.md", "lib/README.md", "library/README.md"][..])
+    }))
+
+    suite.test(".gitignore in sub directories", @a.closure(fun[g]() !void {
+        try g.ignore(".gitignore", [".env", "extra", "*.go"][..])
+        try g.ignore("lib/.gitignore", ["/README.md"][..])
+        try g.walk_dir_ignore([".gitignore", "lib/.gitignore", "README.md", "library/README.md"][..])
+    }))
+
+    suite.test(".gitignore in parallel directories", @a.closure(fun[g]() !void {
+        try g.ignore(".gitignore", [".*", "extra"][..])
+        try g.ignore("lib/.gitignore", ["*.md"][..])
+        try g.ignore("library/.gitignore", ["*.go"][..])
+        try g.walk_dir_ignore(["README.md", "lib/path.go", "lib/path_test.go", "library/README.md"][..])
+    }))
+
+    -- "An optional prefix "!" which negates the pattern; any matching file excluded by a previous
+    -- pattern will become included again. It is not possible to re-include a file if a parent
+    -- directory of that file is excluded. Git doesn’t list excluded directories for performance
+    -- reasons, so any patterns on contained files have no effect, no matter where they are
+    -- defined. Put a backslash ("\") in front of the first "!" for patterns that begin with a
+    -- literal "!", for example, "\!important!.txt"."
+    suite.test("negation", @a.closure(fun[g]() !void {
+        try g.ignore(".gitignore", [".*", "extra", "*.go"][..]) -- Baseline
+        try g.ignore(".gitignore", ["*.md", "!library/README.md"][..])
+        try g.walk_dir_ignore(["library/README.md"][..])
+
+        -- "It is not possible to re-include a file if a parent directory of that file is excluded."
+        try g.ignore(".gitignore", [".*", "extra", "lib", "library", "!lib/README.md"][..])
+        try g.walk_dir_ignore(["README.md"][..])
+
+        -- "Put a backslash ("\") in front of the first "!" for patterns that begin with a literal "!",
+        -- for example, "\!important!.txt"."
+        try g.ignore(".gitignore", [".gitignore", "\\!important.txt"][..])
+        let @local = Arena()
+        let expected = List<Str>.new(paths.len, @local)
+        for path in paths {
+            if not path.ends_with("!important.txt") {
+                expected.push(path)
+            }
+        }
+        try g.walk_dir_ignore(expected.as_slice())
+    }))
+
+    suite.test(".gitignore in sub-directories can negate rules from parents", @a.closure(fun[g]() !void {
+        -- This also tests that the ignore files are applied in the correct order.
+        try g.ignore(".gitignore", [".*", "extra", "library", "*.md"][..]) -- Baseline
+        try g.ignore(".gitignore", ["*.go"][..])
+        try g.ignore("lib/.gitignore", ["!*.go"][..])
+        try g.walk_dir_ignore(["lib/path.go", "lib/path_test.go"][..])
+    }))
+
+    suite.test("multiple nested .gitignore files with cascading rules", @a.closure(fun[g]() !void {
+        try g.ignore(".gitignore", [".*", "extra", "cli"][..]) -- Baseline
+        try g.ignore(".gitignore", ["*.md"][..])
+        try g.ignore("lib/.gitignore", ["!README.md"][..])
+        try g.ignore("lib/extra/.gitignore", ["*.md"][..]) -- Re-ignores in deeper level
+        try g.walk_dir_ignore([
+            "lib/path.go",
+            "lib/path_test.go",
+            "lib/README.md", -- Re-included by lib/.gitignore
+            "library/info.go"
+        ][..])
+        -- lib/extra/README.md is ignored again by deeper .gitignore
+    }))
+
+    suite.test("nothing below an excluded directory can be included again", @a.closure(fun[g]() !void {
+        try g.ignore(".gitignore", [".*", "extra", "cli"][..]) -- Baseline
+        try g.ignore(".gitignore", ["lib/"][..])               -- Exclude entire directory
+        try g.ignore("lib/.gitignore", ["!*.go"][..])          -- This should have no effect
+        try g.walk_dir_ignore(["README.md", "library/README.md", "library/info.go"][..])
+    }))
+
+    suite.test("slash prefixes", @a.closure(fun[g]() !void {
+        try g.ignore(".gitignore", [".*", "/extra", "cli", "*.go"][..]) -- Baseline
+        try g.ignore(".gitignore", ["/README.md"][..])
+        try g.ignore("lib/.gitignore", ["/README.md", "/extra/lib/README.md"][..])
+        try g.walk_dir_ignore([
+            "lib/extra/README.md",
+            "lib/extra/lib/more/lib/extra/README.md",
+            "library/README.md"
+        ][..])
+    }))
+
+    suite.test("exclude all and selectively include directories", @a.closure(fun[g]() !void {
+        try g.ignore(".gitignore", ["/*", "!library"][..])
+        try g.walk_dir_ignore(["library/README.md", "library/info.go"][..])
+    }))
+
+    -- Some editors write a UTF-8 byte order mark at the start of a file. It is not part of the
+    -- first pattern.
+    suite.test("byte order mark", @a.closure(fun[g]() !void {
+        try g.ignore(".gitignore", ["\u{feff}.*", "extra", "*.go"][..])
+        try g.walk_dir_ignore(["README.md", "lib/README.md", "library/README.md"][..])
+    }))
+
+    suite.test("Windows line endings", @a.closure(fun[g]() !void {
+        try g.ignore(".gitignore", [".env\r", "extra\r", "*.go\r"][..])
+        try g.walk_dir_ignore([".gitignore", "README.md", "lib/README.md", "library/README.md"][..])
+    }))
+}
+
+#end
+
+fun main() void {
+    let @local = Arena()
+    let suite = test.Suite.new("glob", @local)
+
+    suite.test("ignore patterns", fun[@local]() !void {
+        let patterns = glob.Patterns.new(@local)
+        patterns.push(ExtendedPattern.new(b"*.md", fs.Path.new(b"")))
+        patterns.push(ExtendedPattern.new(b"!README.md", fs.Path.new(b"")))
+        try test.eq(false, patterns.ignores(fs.Path.new(b"README.md"), false))
+        try test.eq(true, patterns.ignores(fs.Path.new(b"TODO.md"), false))
+    })
+
+    suite.test("negation inside an ignored directory", fun[@local]() !void {
+        -- Only the path itself is checked, so a "!" pattern includes it even if its directory is
+        -- ignored.
+        let patterns = glob.Patterns.new(@local)
+        patterns.push(ExtendedPattern.new(b"build/", fs.Path.new(b"")))
+        patterns.push(ExtendedPattern.new(b"!build/keep.txt", fs.Path.new(b"")))
+        try test.eq(true, patterns.ignores(fs.Path.new(b"build"), true))
+        try test.eq(false, patterns.ignores(fs.Path.new(b"build/keep.txt"), false))
+    })
+
+    suite.test("patterns of a nested ignore file only apply below its directory", fun[@local]() !void {
+        -- A directory whose name merely starts with the base dir, like "library" for "lib", is not
+        -- below it.
+        let patterns = glob.Patterns.new(@local)
+        patterns.push_ignore_file(fs.Path.new(b"lib"), b"/README.md")
+        try test.eq(true, patterns.ignores(fs.Path.new(b"lib/README.md"), false))
+        try test.eq(false, patterns.ignores(fs.Path.new(b"library/README.md"), false))
+        try test.eq(false, patterns.ignores(fs.Path.new(b"README.md"), false))
+    })
+
+    suite.test("line with only a tab", fun[@local]() !void {
+        -- Only trailing spaces are trimmed, so a line with only a tab is a pattern.
+        let patterns = glob.Patterns.new(@local)
+        patterns.push_ignore_file(fs.Path.new(b""), b"\t")
+        try test.eq(true, patterns.ignores(fs.Path.new(b"\t"), false))
+    })
+
+    #if not os.wasm
+    suite.test("collect ignore patterns", fun() !void {
+        let @local = Arena()
+        let dir = try new_temp_dir(@local)
+        defer { _ = remove_all(dir) }
+        try write_file(dir, ".clingignore", b"*.png")
+        try write_file(dir, ".gitignore", b"vendor/")
+        try write_file(dir, "sub/.gitignore", b"*.log\nbuild/")
+        try write_file(dir, "sub/keep.txt", b"k")
+        let build_dir = f"'{dir}/sub/build'".build(@local)
+        try os.shell_checked(["mkdir", "-p", build_dir][..], @local)
+        -- `vendor` is ignored at the root, so its own ignore file must not be
+        -- collected. Nothing below an excluded directory can be re-included.
+        try write_file(dir, "vendor/.clingignore", b"!*.png")
+
+        let patterns = try glob.collect_ignore_patterns(fs.Path.from_str(dir), @local)
+
+        -- A root pattern reaches down into nested directories.
+        try test.eq(true, patterns.ignores(fs.Path.new(b"top.png"), false))
+        try test.eq(true, patterns.ignores(fs.Path.new(b"sub/deep/nested.png"), false))
+        -- A nested ignore file applies only within its own subtree.
+        try test.eq(true, patterns.ignores(fs.Path.new(b"sub/app.log"), false))
+        try test.eq(false, patterns.ignores(fs.Path.new(b"app.log"), false))
+        try test.eq(true, patterns.ignores(fs.Path.new(b"sub/build"), true))
+        try test.eq(true, patterns.ignores(fs.Path.new(b"sub/build/out.txt"), false))
+        -- Paths matched by no pattern are kept.
+        try test.eq(false, patterns.ignores(fs.Path.new(b"keep.txt"), false))
+        try test.eq(false, patterns.ignores(fs.Path.new(b"sub/keep.txt"), false))
+        -- The ignore file inside `vendor` was not collected, so `vendor` and its
+        -- contents stay ignored despite the negation.
+        try test.eq(true, patterns.ignores(fs.Path.new(b"vendor"), true))
+        try test.eq(true, patterns.ignores(fs.Path.new(b"vendor/lib.png"), false))
+    })
+    #end
+
+    _ = suite.run()
+
+    #if not os.wasm
+    let lib = try LibSut.new(@local) else e {
+        io.println("failed to create the test directory")
+        return void
+    }
+    defer { _ = remove_all(lib.dir) }
+    let lib_suite = test.Suite.new("lib", @local)
+    walk_dir_ignore_tests(lib_suite, lib, @local)
+    -- Git does not support .clingignore, so only the lib checks it.
+    lib_suite.test(".clingignore", fun[lib]() !void {
+        try lib.ignore(".clingignore", [".env", "extra", "*.go"][..])
+        try lib.ignore("lib/.clingignore", ["/README.md"][..])
+        try lib.walk_dir_ignore([".clingignore", "lib/.clingignore", "README.md", "library/README.md"][..])
+    })
+    -- Skipping "extra" must leave the file "cli/extra" and the directory "lib" alone, and a nested
+    -- directory like "lib/extra" can be skipped as well.
+    lib_suite.test("skipped directories are not entered", fun[lib]() !void {
+        let @local = Arena()
+        let actual = List<Str>.new(64, @local)
+        try glob.walk_dir_ignore(fs.Path.from_str(lib.dir), fun[actual, @local](path fs.Path, is_dir Bool) !Bool {
+            if is_dir {
+                return not path.eq(fs.Path.new(b"extra")) and not path.eq(fs.Path.new(b"lib/extra"))
+            }
+            actual.push(Str.from_utf8_lossy(path.as_bytes(), @local))
+            true
+        })
+        try eq_sorted([
+            "README.md",
+            ".env",
+            "lib/README.md",
+            "lib/path.go",
+            "lib/path_test.go",
+            "library/README.md",
+            "library/info.go",
+            "cli/extra"
+        ][..], actual.as_slice(), lib.dir)
+    })
+    _ = lib_suite.run()
+
+    let git_installed = match os.shell(["git", "--version"][..], @local) {
+        case Err: false
+        else result: result.status == 0
+    }
+    if git_installed {
+        let git = try GitSut.new(@local) else e {
+            io.println("failed to create the Git repository")
+            return void
+        }
+        defer { _ = remove_all(git.dir) }
+        let git_suite = test.Suite.new("git", @local)
+        walk_dir_ignore_tests(git_suite, git, @local)
+        _ = git_suite.run()
+        return void
+    }
+    io.println("Git not installed, skipping the Git tests")
+    #end
+}

@@ -1,3 +1,4 @@
+--- The comments in quotes are from the Git documentation at https://git-scm.com/docs/gitignore ---
 use std.test
 use std.glob
 use std.io
@@ -35,6 +36,7 @@ let paths = [
     "lib/README.md",
     "lib/path.go",
     "lib/path_test.go",
+    "lib/library.go",
     "lib/extra/README.md",
     "lib/extra/lib/README.md",
     "lib/extra/lib/more/lib/extra/README.md",
@@ -44,108 +46,737 @@ let paths = [
 ]
 
 shape Sut {
-    fun Sut.yes(s Sut, pattern Str, paths []Str) !void 
-    fun Sut.non(s Sut, pattern Str, paths []Str) !void 
+    --- Check that the given pattern matches all given paths. ---
+    fun Sut.yes(s Sut, pattern Str, paths []Str) !void
+    --- Check that the given pattern matches none of the given paths. ---
+    fun Sut.non(s Sut, pattern Str, paths []Str) !void
 }
 
-#if not os.wasm
+struct LibSut {}
 
+--- Return whether `path` is a directory, which it is if another test path lies below it. ---
+fun is_dir(path Str) Bool {
+    let p = path.as_bytes()
+    for other in paths {
+        let o = other.as_bytes()
+        if o.len > p.len and o.starts_with(p) and o[p.len] == '/' {
+            return true
+        }
+    }
+    false
+}
+
+fun LibSut.yes(g LibSut, pattern Str, paths []Str) !void {
+    let @local = Arena()
+    mut actual = @local.slice.<Str>(paths.len, "")
+    mut n = 0
+    let glob_pattern = glob.Pattern.new(pattern.as_bytes())
+    for path in paths {
+        if glob_pattern.matches(path.as_bytes(), is_dir(path)) {
+            actual[n] = path
+            n += 1
+        }
+    }
+    try test.eq(paths, actual[0..n], f"pattern {pattern}".build(@local))
+}
+
+fun LibSut.non(g LibSut, pattern Str, paths []Str) !void {
+    let @local = Arena()
+    mut actual = @local.slice.<Str>(paths.len, "")
+    mut n = 0
+    let glob_pattern = glob.Pattern.new(pattern.as_bytes())
+    for path in paths {
+        if glob_pattern.matches(path.as_bytes(), is_dir(path)) {
+            actual[n] = path
+            n += 1
+        }
+    }
+    try test.eq(paths[0..0], actual[0..n], f"pattern {pattern}".build(@local))
+}
+
+--- Checks patterns with `git check-ignore` in a fresh repository of its own. ---
 struct GitSut {
-    dir fs.Path
+    dir Str
+}
+
+--- Remove the repository of `sut`, if there is one. ---
+fun close_git_sut(sut ?GitSut) void {
+    match sut {
+        case None:
+        else g: _ = g.close()
+    }
+}
+
+#if os.wasm
+
+-- There is no Git on wasm. `new_git_sut_if_available` never creates a GitSut, so the
+-- methods only exist to let the tests compile.
+
+fun new_git_sut_if_available(@a Arena) ?GitSut {
+    None()
 }
 
 fun GitSut.new(@a Arena) !GitSut {
+    panic("Git is not available on wasm")
+}
+
+fun GitSut.close(g GitSut) !void {
+    panic("Git is not available on wasm")
+}
+
+fun GitSut.yes(g GitSut, pattern Str, paths []Str) !void {
+    panic("Git is not available on wasm")
+}
+
+fun GitSut.non(g GitSut, pattern Str, paths []Str) !void {
+    panic("Git is not available on wasm")
+}
+
+fun GitSut.check(g GitSut, pattern Str, paths []Str, @a Arena) ![]Str {
+    panic("Git is not available on wasm")
+}
+
+#end
+
+#if not os.wasm
+
+--- Create a Git repository holding the test paths, or return None if Git is not installed. ---
+fun new_git_sut_if_available(@a Arena) ?GitSut {
     let @local = Arena()
-    let dir = { 
-        let mktemp = try os.shell_output(["mktemp", "-d"][..], @a) 
-        fs.Path.from_str(mktemp.trim())
+    let git_installed = match os.shell(["git", "--version"][..], @local) {
+        case Err: false
+        else result: result.status == 0
     }
-    try os.chdir(dir)
-    try os.shell_checked(["git", "init"][..], @local)
-	-- Tell Git to treat paths as case-sensitive..
-    try os.shell_checked(["git", "config", "core.ignorecase", "false"][..], @local)
-	-- Tell Git to print unicode characters as-is.
-	try os.shell_checked(["git", "config", "core.quotepath", "false"][..], @local)
+    if not git_installed {
+        io.println("Git not installed, skipping the comparison with Git")
+        return None()
+    }
+    try GitSut.new(@a) else e {
+        panic("failed to create the Git repository")
+    }
+}
+
+--- Wrap `s` in single quotes for the shell.
+
+    Every path used by the tests is free of single quotes, so quoting cannot break. ---
+fun quote(s Str, @a Arena) Str {
+    f"'{s}'".build(@a)
+}
+
+--- Create a repository in a new temporary directory and fill it with the test paths. ---
+fun GitSut.new(@a Arena) !GitSut {
+    let @local = Arena()
+    let mktemp = try os.shell_output(["mktemp", "-d"][..], @a)
+    let dir = mktemp.trim()
+    let quoted_dir = quote(dir, @local)
+    try os.shell_checked(["git", "-C", quoted_dir, "init"][..], @local)
+    -- Tell Git to treat paths as case-sensitive.
+    try os.shell_checked(["git", "-C", quoted_dir, "config", "core.ignorecase", "false"][..], @local)
+    -- Tell Git to print unicode characters as-is.
+    try os.shell_checked(["git", "-C", quoted_dir, "config", "core.quotepath", "false"][..], @local)
     for path in paths {
-        let full_path = dir.join(fs.Path.from_str(path), @local)
+        let @local = Arena()
+        let file = fs.Path.from_str(dir).join(fs.Path.from_str(path), @local)
+        let parent = Str.from_utf8_lossy(file.dir().as_bytes(), @local)
+        try os.shell_checked(["mkdir", "-p", quote(parent, @local)][..], @local)
+        try fs.write_file(file, b"test content")
     }
     GitSut(dir)
 }
 
-fun GitSut.close() void {
-    
+fun GitSut.close(g GitSut) !void {
+    let @local = Arena()
+    try os.shell_checked(["rm", "-rf", quote(g.dir, @local)][..], @local)
 }
 
--- func createTestPaths(tb testing.TB, dir string) {
--- 	tb.Helper()
--- 	assert := NewAssert(tb)
--- 	for _, path := range paths {
--- 		fullPath := filepath.Join(dir, path)
--- 		if strings.HasSuffix(path, "/") {
--- 			assert.NoError(os.MkdirAll(fullPath, 0o700), "Failed to create directory %s", fullPath)
--- 		} else {
--- 			dirPath := filepath.Dir(fullPath)
--- 			assert.NoError(os.MkdirAll(dirPath, 0o700), "Failed to create directory %s", dirPath)
--- 			assert.NoError(os.WriteFile(fullPath, []byte("test content"), 0o600), "Failed to create file %s", fullPath)
--- 		}
--- 	}
--- }
---
-
-
-fun GitSut.yes(g &GitSut, pattern Str, paths[]Str) !void {
-
+fun GitSut.yes(g GitSut, pattern Str, paths []Str) !void {
+    let @local = Arena()
+    let actual = try g.check(pattern, paths, @local)
+    try test.eq(paths, actual, f"pattern {pattern}".build(@local))
 }
 
-fun GitSut.non(g &GitSut, pattern Str, paths[]Str) !void {
-
+fun GitSut.non(g GitSut, pattern Str, paths []Str) !void {
+    let @local = Arena()
+    let actual = try g.check(pattern, paths, @local)
+    try test.eq(paths[0..0], actual, f"pattern {pattern}".build(@local))
 }
----
-func (g *gitGlobTester) check(pattern string, paths ...string) []string {
-	assert := NewAssert(g.tb)
-	err := os.WriteFile(filepath.Join(g.dir, ".gitignore"), []byte(pattern), 0o600)
-	assert.NoError(err, "Failed to write .gitignore")
 
-	matches := []string{}
-	for _, path := range paths {
-		cmd := exec.Command("git", "check-ignore", path)
-		cmd.Dir = g.dir
-		err = cmd.Run()
-		switch cmd.ProcessState.ExitCode() {
-		case 0:
-			matches = append(matches, path)
-		case 1:
-		default:
-			g.tb.Fatalf(
-				"git check-ignore failed: expected no error, got exit status %d: %v",
-				cmd.ProcessState.ExitCode(),
-				err,
-			)
-		}
-	}
-	return matches
+fun GitSut.check(g GitSut, pattern Str, paths []Str, @a Arena) ![]Str {
+    let @local = Arena()
+    let dir = fs.Path.from_str(g.dir)
+    try fs.write_file(dir.join(fs.Path.new(b".gitignore"), @local), pattern.as_bytes())
+    mut matches = @a.slice.<Str>(paths.len, "")
+    let stdin = StrWriter.new(1024, @local)
+    for path in paths {
+        stdin.write(path)
+        stdin.write("\x00")
+    }
+    -- Inside `.git` the file cannot be ignored or matched itself.
+    let stdin_file = dir.join(fs.Path.new(b".git/check-ignore-paths"), @local)
+    try fs.write_file(stdin_file, stdin.as_str().as_bytes())
+    let quoted_stdin_file = quote(Str.from_utf8_lossy(stdin_file.as_bytes(), @local), @local)
+    -- `-z` passes the paths raw, unquoted, but Git only takes it with `--stdin`.
+    let result = try os.shell(["git", "-C", quote(g.dir, @local), "check-ignore", "-z", "--stdin", "<", quoted_stdin_file][..], @local)
+    -- Exit status 1 means that no path is ignored.
+    if result.status != 0 and result.status != 1 {
+        io.println(f"git check-ignore failed: expected no error, got exit status {result.status}: {result.output}")
+        return os.ShellErr.failed
+    }
+    mut n = 0
+    for path in paths {
+        for ignored in result.output.lsplit("\x00") {
+            if ignored == path {
+                matches[n] = path
+                n += 1
+                break
+            }
+        }
+    }
+    matches[0..n]
 }
----
 
 #end
 
-fun test_happy_path<S Sut>(sut S) !void {
+--- Add test cases that should run the same against Git or our impl. ---
+fun glob_match_tests<S Sut>(suite &mut test.Suite, g S, @a Arena) void {
+    -- "A blank line matches no files, so it can serve as a separator for readability."
+    suite.test("blank lines", @a.closure(fun[g]() !void {
+        try g.non("", ["README.md"][..])
+    }))
+
+    -- "A line starting with # serves as a comment. Put a backslash ("\") in front of
+    -- the first hash for patterns that begin with a hash."
+    suite.test("comments", @a.closure(fun[g]() !void {
+        try g.non("# This is a comment", ["README.md"][..])
+        try g.non("#hash", ["extra/#hash"][..])
+        try g.yes("\\#hash", ["extra/#hash"][..])
+        try g.yes("\\#", ["extra/#"][..])
+    }))
+
+    suite.test("literals", @a.closure(fun[g]() !void {
+        try g.yes("README.md", ["README.md", "lib/README.md"][..])
+
+        -- Match a directory and thus all files under it.
+        try g.yes("lib", ["lib", "lib/README.md", "lib/extra/README.md"][..])
+    }))
+
+    -- "Trailing spaces are ignored unless they are quoted with backslash ("\")."
+    suite.test("trailing spaces", @a.closure(fun[g]() !void {
+        try g.yes("README.md   ", ["README.md"][..])
+        try g.non("trailing-space ", ["extra/trailing-space "][..])
+        try g.yes("trailing-space\\ ", ["extra/trailing-space "][..])
+        -- This is not escaping the last space.
+        try g.non("trailing-space\\\\ ", ["extra/trailing-space "][..])
+
+        -- Leading and intermediate spaces are matched as-is.
+        try g.yes(" leading-space", ["extra/ leading-space"][..])
+        try g.yes("middle space", ["extra/middle space"][..])
+    }))
+
+    -- "The slash "/" is used as the directory separator. Separators may occur at
+    -- the beginning, middle or end of the .gitignore search pattern."
+    suite.test("slash", @a.closure(fun[g]() !void {
+        -- "If there is a separator at the beginning or middle (or both) of the pattern,
+        -- then the pattern is relative to the directory level of the particular
+        -- .gitignore file itself. Otherwise the pattern may also match at any level
+        -- below the .gitignore level."
+        -- In this test we only test a single .gitignore file at the root so all paths are
+        -- relative to the root.
+        try g.yes("/README.md", ["README.md"][..])
+        try g.non("/README.md", ["lib/README.md"][..])
+        try g.yes("lib/extra", ["lib/extra/README.md", "lib/extra/lib/more/lib/extra/README.md"][..])
+
+        -- "If there is a separator at the end of the pattern then the pattern will only match
+        -- directories, otherwise the pattern can match both files and directories.
+        -- For example, a pattern doc/frotz/ matches doc/frotz directory, but not a/doc/frotz
+        -- directory; however frotz/ matches frotz and a/frotz that is a directory (all paths are
+        -- relative from the .gitignore file)."
+        try g.yes("extra/", ["lib/extra", "lib/extra/lib", "lib/extra/lib/README.md"][..])
+        try g.non("extra/", ["cli/extra"][..]) -- `cli/extra` is a file.
+        try g.non("README.md/", ["README.md"][..])
+
+        -- If a pattern contains a slash, it has to match from the beginning.
+        try g.yes("lib/extra/README.md", ["lib/extra/README.md"][..])
+        try g.non("lib/extra/README.md", ["lib/extra/lib/more/lib/extra/README.md"][..])
+
+        -- Empty path components do not match.
+        try g.non("lib//path.go", ["lib/path.go"][..])
+    }))
+
+    -- "An asterisk "*" matches anything except a slash. The character "?" matches any one
+    -- character except "/". The range notation, e.g. [a-zA-Z], can be used to match one of the
+    -- characters in a range. See fnmatch(3) and the FNM_PATHNAME flag for a more detailed
+    -- description."
+    suite.test("asterisk", @a.closure(fun[g]() !void {
+        try g.yes("*.md", ["README.md", "lib/README.md"][..])
+        try g.yes("li*", ["lib", "lib/extra", "lib/extra/README.md"][..])
+        try g.non("li*", ["cli"][..])
+        try g.yes("li*/README.md", ["lib/README.md"][..])
+        try g.non("li*/README.md", ["lib/path.go"][..])
+        try g.yes("li*/", ["lib"][..])
+
+        -- A leading "*" works at any depth too. `*tra/` ignores every directory ending in "tra",
+        -- but not the file `cli/extra`.
+        try g.yes("*tra/", ["extra/.env", "lib/extra/README.md", "lib/extra/lib/more/lib/extra/README.md"][..])
+        try g.non("*tra/", ["cli/extra", "library/README.md"][..])
+
+        -- Trailing `*/` should only match directories, not files.
+        try g.non("*/", ["README.md", ".env"][..])
+        -- Trailing `**/` should only match directories, not files.
+        try g.non("**/", ["README.md", ".env"][..])
+        -- They still ignore files below the top level, because ignoring a directory
+        -- ignores everything inside it.
+        try g.yes("*/", ["lib/README.md", "extra/.env"][..])
+        try g.yes("**/", ["lib/README.md", "extra/.env"][..])
+        -- A "*/" needs a "/" in the path, so it does not match a file whose name already ends
+        -- where the "*" starts.
+        try g.non("README.md*/*", ["README.md"][..])
+
+        try g.yes("lib/*.go", ["lib/path.go"][..])
+        try g.non("lib/*.go", ["lib/README.md"][..])
+        try g.non("lib*.go", ["lib/path.go"][..]) -- * does not match slashes.
+        -- An escaped "/" is still a "/", so the "*" before it does not reach past it either.
+        try g.yes("lib*\\/README.md", ["lib/README.md"][..])
+        try g.non("lib*\\/README.md", ["lib/extra/README.md"][..])
+
+        -- An asterisk "*" matches exactly one path component.
+        try g.yes("lib/*/README.md", ["lib/extra/README.md"][..])
+        try g.non("lib/*/README.md", ["lib/README.md", "lib/extra/lib/more/lib/extra/README.md"][..])
+
+        -- Just to make sure that .* has no special meaning.
+        try g.yes(".*", [".env", "extra/.env"][..])
+        try g.non(".*", ["library/README.md"][..])
+
+        -- A trailing "*" matches everything.
+        try g.yes("lib*", ["lib/README.md", "lib/extra/README.md"][..])
+
+        -- Regression test: This caused a panic because we were reading past
+        -- the end of the pattern.
+        try g.yes("README.*d", ["README.md"][..])
+
+        try g.yes("R*D*.*", ["README.md"][..])
+        try g.yes("*D*", ["README.md"][..])
+    }))
+
+    suite.test("question mark", @a.closure(fun[g]() !void {
+        try g.yes("READM?.md", ["README.md"][..])
+        try g.non("lib?path.go", ["lib/path.go"][..])
+        try g.yes("README.m?", ["README.md"][..])
+        try g.non("README.me?", ["README.md"][..])
+    }))
+
+    suite.test("character class", @a.closure(fun[g]() !void {
+        try g.yes("lib/p[a]th.go", ["lib/path.go"][..])
+        try g.yes("lib/p[ba]th.go", ["lib/path.go"][..])
+        try g.yes("lib/path.g[ao]", ["lib/path.go"][..])
+        try g.yes("lib/pa[a-z]h.go", ["lib/path.go"][..])
+        try g.yes("lib/p[ba-z]th.go", ["lib/path.go"][..])
+        try g.non("lib/p[b-z]th.go", ["lib/path.go"][..])
+
+        -- Character class at beginning and end.
+        try g.yes("[al]ib/path.g[ao]", ["lib/path.go"][..])
+        try g.yes("[p]*[o]", ["lib/path.go"][..])
+
+        -- Empty character class.
+        try g.non("lib/pat[].go", ["lib/path.go"][..])
+        try g.non("lib/pat[!].go", ["lib/path.go"][..])
+        try g.non("[^].txt", ["extra/^.txt"][..])
+
+        -- Character class with only negation.
+        try g.non("lib/path[!].go", ["lib/path.go"][..])
+
+        -- Escaped backslash in character class.
+        try g.yes("extra/[\\\\].txt", ["extra/\\.txt"][..])
+        try g.non("extra/[\\].txt", ["extra/\\.txt"][..])
+
+        -- Multiple ranges in character class.
+        try g.yes("lib/p[a-ce-g]th.go", ["lib/path.go"][..])
+        try g.yes("lib/p[e-ga-c]th.go", ["lib/path.go"][..])
+
+        -- A backwards range is empty, only its first character matches, because Git takes it as
+        -- a member before it sees the "-".
+        try g.non("lib/p[z-a]th.go", ["lib/path.go"][..])
+        try g.yes("lib/pa[t-a]h.go", ["lib/path.go"][..])
+
+        -- Negated character class.
+        try g.yes("[!0-9]*", ["README.md"][..])
+        try g.non("[0-9]*", ["README.md"][..])
+        try g.yes("[!a]ath.go", ["lib/path.go"][..])
+        try g.non("[a]ath.go", ["lib/path.go"][..])
+        -- Negation means that a character must not match any literal or range.
+        try g.non("[!ap]ath.go", ["lib/path.go"][..])
+        try g.non("[!a-oo-q]ath.go", ["lib/path.go"][..])
+        -- A class never matches "/", not even `[/]` or a negated class.
+        try g.non("lib[/]path.go", ["lib/path.go"][..])
+        try g.non("lib[!a]path.go", ["lib/path.go"][..])
+        -- A "/" inside a class is only a member that never matches, the others still do.
+        try g.yes("lib/p[/a]th.go", ["lib/path.go"][..])
+        -- A class failing at a "/" fails only this attempt, so `lib[r]ary.go` still matches
+        -- the file in the directory `lib`.
+        try g.yes("lib[r]ary.go", ["lib/library.go"][..])
+        -- ^ also negates according to Git's source code at
+        -- https://github.com/git/git/blob/master/wildmatch.c#L177
+        -- I couldn't find any documentation on this though.
+        try g.yes("^.txt", ["extra/^.txt"][..])
+        try g.yes("[^a].txt", ["extra/^.txt"][..])
+
+        -- Escape inside character class.
+        try g.yes("[\\!]*", ["extra/!important.txt"][..])
+        try g.yes("with[a\\-z]dash-in-name.txt", ["extra/with-dash-in-name.txt"][..])
+        try g.non("with[a-z]dash-in-name.txt", ["extra/with-dash-in-name.txt"][..])
+        -- A "-" right before the closing "]" is a member, not the start of a range.
+        try g.yes("with[a-]dash-in-name.txt", ["extra/with-dash-in-name.txt"][..])
+        try g.yes("bracket[\\]].txt", ["extra/bracket].txt"][..])
+        -- A "]" right after the opening "[" or "[!" is a member, not the end of the class.
+        try g.yes("bracket[]].txt", ["extra/bracket].txt"][..])
+        try g.yes("lib/pa[!]]h.go", ["lib/path.go"][..])
+        -- Escaping is lax, i.e. a backslash can precede any character.
+        try g.yes("star[\\*].txt", ["extra/star*.txt"][..])
+        try g.yes("[\\p]ath.go", ["lib/path.go"][..])
+
+        -- Character class is not closed.
+        try g.non("bracket[.txt", ["extra/bracket[.txt"][..])
+        try g.non("bracket[\\].txt", ["extra/bracket].txt"][..])
+        -- An unclosed class never matches, the rest of the pattern does not become its content.
+        try g.non("extr[a", ["extra/.env", "lib/extra/README.md"][..])
+        -- Negation does not turn an unclosed class into a match.
+        try g.non("extr[!b", ["extra/.env", "lib/extra/README.md"][..])
+
+        -- Understand that this is no regex, so `*` does not mean
+        -- `match the previous expression 0 or more times`.
+        try g.yes("lib/[p]*.go", ["lib/path_test.go"][..])
+    }))
+
+    suite.test("POSIX character classes", @a.closure(fun[g]() !void {
+        -- According to https://github.com/git/git/blob/master/wildmatch.c#L228
+        -- the following character classes are supported by Git:
+        -- "alnum" "alpha" "blank" "cntrl" "digit" "graph" "lower" "print" "punct" "space" "upper" "xdigit"
+
+        -- [:alnum:]
+        try g.yes("[[:alnum:]]*", ["README.md"][..])
+        try g.yes("extra/[[:alnum:]]*", ["extra/123.txt"][..])
+        try g.non("extra/[[:alnum:]]*", ["extra/ leading-space"][..])
+
+        -- [:alpha:]
+        try g.yes("R[[:alpha:]]ADME.md", ["README.md"][..])
+        try g.yes("*[[:alpha:]]", ["README.md"][..])
+        try g.non("extra/[[:alpha:]]*", ["extra/123.txt"][..])
+        -- Unicode characters don't fall into [[:alpha:]].
+        try g.non("[[:alpha:]]ber.txt", ["extra/über.txt"][..])
+        -- Just verify that we are working with bytes and not runes.
+        try g.yes("??ber.txt", ["extra/über.txt"][..])
+
+        -- [:blank:]
+        try g.yes("*[[:blank:]]", ["extra/trailing-space ", "extra/with-tab\t"][..])
+        try g.non("[[:blank:]]*", ["README.md"][..])
+
+        -- [:cntrl:]
+        try g.yes("*[[:cntrl:]]", ["extra/with-tab\t"][..])
+        try g.non("[[:cntrl:]]*", ["README.md"][..])
+        try g.non("[[:cntrl:]]*", ["extra/!important.txt"][..])
+
+        -- [:digit:]
+        try g.yes("extra/[[:digit:]]*", ["extra/123.txt"][..])
+        try g.non("[[:digit:]]*", ["README.md"][..])
+
+        -- [:graph:]
+        try g.yes("[[:graph:]]*", ["README.md"][..])
+        try g.yes("extra/[[:graph:]]*", ["extra/!important.txt"][..])
+        try g.yes("extra/[[:graph:]]*", ["extra/123.txt"][..])
+        try g.non("extra/*[[:graph:]]", ["extra/with-tab\t"][..])
+        try g.non("extra/*[[:graph:]]", ["extra/trailing-space "][..])
+        try g.non("extra/[[:graph:]]*", ["extra/über.txt"][..]) -- This is not ASCII.
+
+        -- [:lower:]
+        try g.yes("lib/[[:lower:]]*", ["lib/path.go"][..])
+        try g.non("[[:lower:]]*", ["README.md"][..])
+
+        -- [:print:]
+        try g.yes("[[:print:]]*", ["README.md"][..])
+        try g.yes("extra/[[:print:]]*", ["extra/ leading-space"][..])
+        try g.non("extra/*[[:print:]]", ["extra/with-tab\t"][..])
+
+        -- [:punct:]
+        try g.yes("extra/[[:punct:]]*", ["extra/!important.txt"][..])
+        try g.non("extra/[[:punct:]]*", ["extra/ leading-space"][..])
+        try g.non("[[:punct:]]*", ["README.md"][..])
+
+        -- [:space:]
+        try g.yes("[[:space:]]*", ["extra/ leading-space"][..])
+        try g.yes("extra/*[[:space:]]", ["extra/with-tab\t"][..])
+
+        -- [:upper:]
+        try g.yes("[[:upper:]]*", ["README.md"][..])
+        try g.non("[[:upper:]]ath.go", ["lib/path.go"][..])
+
+        -- [:xdigit:]
+        try g.yes("R[[:xdigit:]]ADME.md", ["README.md"][..])
+        try g.non("READ[[:xdigit:]]E.md", ["README.md"][..])
+
+        -- Negation.
+        try g.non("[^[:alpha:]]*", ["README.md"][..])
+        try g.yes("[^[:digit:]]*", ["README.md"][..])
+
+        -- Combinations.
+        try g.yes("[[:upper:][:alpha:]]*", ["README.md"][..])         -- Both match.
+        try g.yes("[[:lower:][:alpha:]]*", ["README.md"][..])         -- Only the last matches.
+        try g.yes("[[:digit:][:lower:]R]EADME.md", ["README.md"][..]) -- Only the explicit "R" matches.
+
+        -- Unknown POSIX character classes.
+        try g.non("[[:beta:]]*", ["README.md"][..])
+
+        -- An escaped "[" is a plain member and starts no POSIX class. The class then ends at the
+        -- first "]", and the second "]" is a literal.
+        try g.yes("bracke[\\[:t:]].txt", ["extra/bracket].txt"][..])
+        try g.non("lib/pat[\\[:alpha:]].go", ["lib/path.go"][..])
+
+        -- Malformed: an opening POSIX class marker `[[:` without a body or
+        -- closing `]` must not match and must not panic.
+        try g.non("[[:", ["README.md"][..])
+        try g.non("*[[:", ["README.md"][..])
+        -- The "]" of a POSIX class only closes the POSIX class. If nothing follows, the outer
+        -- class stays unclosed and never matches.
+        try g.yes("extr[[:alpha:]]", ["extra/.env", "lib/extra/README.md"][..])
+        try g.non("extr[[:alpha:]", ["extra/.env", "lib/extra/README.md"][..])
+        -- A "]" right after "[:" closes the class, so "[[:]" holds "[" and ":". A later ":]" does
+        -- not turn it into a POSIX class.
+        try g.yes("bracket[[:].txt", ["extra/bracket[.txt"][..])
+        try g.yes("bracket[[:].[t:]xt", ["extra/bracket[.txt"][..])
+    }))
+
+    -- "Two consecutive asterisks ("**") in patterns matched against full
+    -- pathname may have special meaning:"
+    suite.test("double asterisk", @a.closure(fun[g]() !void {
+        -- "A leading "**" followed by a slash means match in all directories. For example, "**/foo"
+        -- matches file or directory "foo" anywhere, the same as pattern "foo". "**/foo/bar" matches
+        -- file or directory "bar" anywhere that is directly under directory "foo"."
+        try g.yes("**/README.md", [
+            "README.md", -- `**` also matches no directory at all.
+            "lib/extra/README.md",
+            "lib/extra/lib/more/lib/extra/README.md"
+        ][..])
+        -- An escaped "/" after "**" works like "/", except that it does not match zero directories.
+        try g.yes("**\\/README.md", ["lib/README.md", "lib/extra/README.md"][..])
+        try g.non("**\\/README.md", ["README.md"][..])
+        -- More asterisks at the start of the pattern are still a "**".
+        try g.yes("*****/README.md", ["README.md", "lib/README.md", "lib/extra/lib/more/lib/extra/README.md"][..])
+        try g.non("*****/README.md", ["lib/path.go"][..])
+
+        -- "A trailing "/**" matches everything inside. For example, "abc/**" matches all files
+        -- inside directory "abc", relative to the location of the .gitignore file, with infinite
+        -- depth."
+        try g.yes("lib/**", [
+            "lib/README.md",
+            "lib/path.go", "lib/path_test.go",
+            "lib/extra/README.md",
+            "lib/extra/lib/more/lib/extra/README.md"
+        ][..])
+
+        -- "A slash followed by two consecutive asterisks then a slash matches zero or more
+        -- directories. For example, "a/**/b" matches "a/b", "a/x/b", "a/x/y/b" and so on."
+        try g.yes("lib/**/README.md", ["lib/README.md", "lib/extra/README.md", "lib/extra/lib/more/lib/extra/README.md"][..])
+
+        -- "Other consecutive asterisks are considered regular asterisks and will match according
+        -- to the previous rules."
+        try g.yes("lib/***/README.md", ["lib/README.md", "lib/extra/README.md", "lib/extra/lib/more/lib/extra/README.md"][..])
+        try g.yes("lib/**extra/README.md", ["lib/extra/README.md"][..])
+        try g.non("lib/**extra/README.md", ["lib/extra/lib/more/lib/extra/README.md"][..])
+        try g.yes("lib/******extra/README.md", ["lib/extra/README.md"][..])
+        try g.non("lib/**nextra/README.md", ["lib/extra/README.md"][..])
+        -- Without a "/" right before it, "**/" is a regular "*/", so it does not reach into
+        -- deeper directories.
+        try g.yes("lib**/README.md", ["lib/README.md", "library/README.md"][..])
+        try g.non("lib**/README.md", ["lib/extra/README.md"][..])
+        -- Any number of asterisks there is still a single "*".
+        try g.yes("li*******/README.md", ["lib/README.md", "library/README.md"][..])
+        try g.non("li*******/README.md", ["lib/extra/README.md"][..])
+        -- A leading "**" without a "/" right after it is a regular asterisk as well. `**tra/` ignores
+        -- every directory ending in "tra" at any depth, but not the file `cli/extra`.
+        try g.yes("**tra/", ["extra/.env", "lib/extra/README.md", "lib/extra/lib/more/lib/extra/README.md"][..])
+        try g.non("**tra/", ["cli/extra", "library/README.md"][..])
+
+        -- ** at the very end without trailing /
+        try g.yes("lib**", ["lib", "library", "lib/path.go", "library/README.md"][..])
+
+        -- Multiple ** parts.
+        try g.yes("lib/**/lib/**/README.md", ["lib/extra/lib/more/lib/extra/README.md"][..])
+        try g.non("lib/**/lib/**/README.md", ["lib/extra/README.md"][..])
+    }))
+
+    suite.test("more escaping", @a.closure(fun[g]() !void {
+        -- Escaping any regular character does not do anything.
+        try g.yes("\\README.md", ["README.md"][..])
+        try g.yes("REA\\DME.md", ["README.md"][..])
+
+        -- Backslash at the end fails.
+        try g.non("README.md\\", ["README.md"][..])
+        try g.non("backslash\\", ["extra/backslash\\"][..])
+        try g.yes("backslash\\\\", ["extra/backslash\\"][..])
+
+        -- Escape "*".
+        try g.yes("\\*", ["extra/*"][..])
+        try g.non("\\*", ["README.md", "extra/star*.txt"][..])
+        try g.yes("star\\*.txt", ["extra/star*.txt"][..])
+        try g.non("sta\\*.txt", ["extra/star*.txt"][..])
+
+        -- Escape "?".
+        try g.yes("\\?", ["extra/?"][..])
+        try g.non("\\?", ["README.md", "extra/question?.txt"][..])
+        try g.yes("question\\?.txt", ["extra/question?.txt"][..])
+
+        -- Escape "[".
+        try g.yes("\\[", ["extra/["][..])
+        try g.non("[", ["extra/["][..])
+        try g.non("\\[", ["README.md", "extra/bracket[.txt"][..])
+        try g.yes("bracket\\[.txt", ["extra/bracket[.txt"][..])
+    }))
+
+    suite.test("hidden files are not special", @a.closure(fun[g]() !void {
+        -- Hidden files are not ignored by default.
+        try g.non("", [".env"][..])
+
+        -- Wildcards match dot.
+        try g.yes("?env", [".env"][..])
+        try g.yes("*env", [".env"][..])
+        try g.yes("[.a]env", [".env"][..])
+        try g.non("[!.]env", [".env"][..])
+    }))
+
+    suite.test("matches are case sensitive", @a.closure(fun[g]() !void {
+        try g.yes("README.md", ["README.md"][..])
+        try g.non("readme.md", ["README.md"][..])
+    }))
+
+    suite.test("Unicode character handling", @a.closure(fun[g]() !void {
+        -- Git uses fnmatch which matches based on byte patterns, not graphical characters.
+
+        -- Literal unicode matching.
+        try g.yes("über.txt", ["extra/über.txt"][..])
+        try g.yes("emoji😀.txt", ["extra/emoji😀.txt"][..])
+
+        -- "*" wildcards should be unaffected.
+        try g.yes("*😀.txt", ["extra/emoji😀.txt"][..])
+
+        -- "?" wildcards should not work because ü and 😀 are not ASCII.
+        try g.non("?ber.txt", ["extra/über.txt"][..])
+        try g.non("emoji?.txt", ["extra/emoji😀.txt"][..])
+
+        -- Character classes also operate on bytes.
+        try g.yes("[ü]*.txt", ["extra/über.txt"][..])
+        try g.yes("[a-ä]*.txt", ["extra/über.txt"][..])
+    }))
 }
 
 fun main() void {
     let @local = Arena()
-    let suite = test.Suite.new("match", @local)
-    suite.test("pattern", fun() !void {
-        let @local = Arena()
-        try test.eq("abc", Str.from_utf8_lossy(glob.Pattern.new("abc ").text, @local))
+
+    let suite = test.Suite.new("glob", @local)
+
+    suite.test("Pattern.new", fun() !void {
+        try test.eq(b"", glob.Pattern.new(b" ").text)
+
+        try test.eq(b"a", glob.Pattern.new(b"a").text)
+        try test.eq(b"a", glob.Pattern.new(b"a ").text)
+        try test.eq(b"a", glob.Pattern.new(b"a  ").text)
+        try test.eq(b"a", glob.Pattern.new(b"a   ").text)
+
+        try test.eq(b" a", glob.Pattern.new(b" a").text)
+        try test.eq(b" a", glob.Pattern.new(b" a ").text)
+
+        try test.eq(b"a\\ ", glob.Pattern.new(b"a\\ ").text)
+        try test.eq(b"\\ ", glob.Pattern.new(b"\\ ").text)
+
+        try test.eq(b"a\\\\", glob.Pattern.new(b"a\\\\ ").text)
+
+        -- Each pair of backslashes is an escaped backslash, so a trailing space is escaped only if an
+        -- odd number of backslashes comes right before it.
+        try test.eq(b"a\\\\\\ ", glob.Pattern.new(b"a\\\\\\ ").text)
     })
 
-    #if not os.wasm
-    let git_sut = try GitSut.new(@local) else e { io.println("failed to create git_sut") return void }
-    suite.test("happy_path", fun[&git_sut]() !void {
-        try test_happy_path(git_sut)
+    -- This test is modeled after:
+    -- https://github.com/git/git/blob/master/t/unit-tests/u-ctype.c
+    suite.test("POSIX character classes", fun() !void {
+        fun run_class(f fun(U8) Bool, matches [][]U8) !void {
+            let @local = Arena()
+            for b in 0..128 {
+                let c = b.to_u8_clamped()
+                mut should_match = false
+                for m in matches {
+                    if m.contains([c][..]) {
+                        should_match = true
+                        break
+                    }
+                }
+                try test.eq(should_match, f(c), f"byte {b}".build(@local))
+            }
+        }
+
+        let digit = b"0123456789"
+        let lower = b"abcdefghijklmnopqrstuvwxyz"
+        let upper = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        let punct = b"!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
+        let cntrl = b"\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x7f"
+        let space = b" \n\r\t"
+
+        -- According to https://github.com/git/git/blob/master/wildmatch.c#L228
+        -- the following character classes are supported by Git:
+        -- "alnum" "alpha" "blank" "cntrl" "digit" "graph" "lower" "print" "punct" "space" "upper" "xdigit"
+
+        -- The expectations are directly taken from:
+        -- https://github.com/git/git/blob/master/t/unit-tests/u-ctype.c
+        try run_class(glob.is_alnum, [lower, upper, digit][..])
+        try run_class(glob.is_alpha, [lower, upper][..])
+        try run_class(glob.is_blank, [b" \t"][..])
+        try run_class(glob.is_cntrl, [cntrl][..])
+        try run_class(glob.is_digit, [digit][..])
+        try run_class(glob.is_graph, [lower, upper, digit, punct][..])
+        try run_class(glob.is_lower, [lower][..])
+        try run_class(glob.is_print, [lower, upper, digit, punct, b" "][..])
+        try run_class(glob.is_punct, [punct][..])
+        try run_class(glob.is_space, [space][..])
+        try run_class(glob.is_upper, [upper][..])
+        try run_class(glob.is_xdigit, [digit, b"abcdefABCDEF"][..])
     })
-    #end
+
+    suite.test("previous fuzz findings", fun() !void {
+        -- Backtracking the ** looped forever because we were past the end of the text.
+        try test.eq(false, glob.Pattern.new(b"a**/a").matches(b"a", false))
+
+        -- Entering a character class with no more text to match read past the end of the text.
+        try test.eq(false, glob.Pattern.new(b"a[a]").matches(b"a", true))
+
+        -- Ending with an escape sequence read past the end of the text.
+        try test.eq(false, glob.Pattern.new(b"a\\a").matches(b"a", false))
+
+        -- This read past the end of the text during backtracking of the "*".
+        try test.eq(false, glob.Pattern.new(b"/*\\/a").matches(b"a/", true))
+
+        -- Escaping after asterisk tried to read past the end of the text.
+        try test.eq(false, glob.Pattern.new(b"*\\?").matches(b"a", true))
+
+        -- **<anything> read past the end of the pattern.
+        try test.eq(false, glob.Pattern.new(b"**b").matches(b"aa", false))
+    })
 
     _ = suite.run()
+
+    let lib_suite = test.Suite.new("lib", @local)
+    glob_match_tests(lib_suite, LibSut(), @local)
+    -- Git does not support empty input, so only the lib checks it.
+    lib_suite.test("empty input", fun() !void {
+        let g = LibSut()
+        try g.non("", [""][..])
+        try g.non("*.md", [""][..])
+    })
+    _ = lib_suite.run()
+
+    let git = new_git_sut_if_available(@local)
+    defer { close_git_sut(git) }
+    match git {
+        case None:
+        else g:
+            let git_suite = test.Suite.new("git", @local)
+            glob_match_tests(git_suite, g, @local)
+            _ = git_suite.run()
+    }
 }

@@ -1,0 +1,157 @@
+--- # cling-sync's ignore files
+
+    Git-style `.gitignore` and `.clingignore` files and the directory walk that respects them. ---
+use std.glob.Pattern
+use std.list.List
+use std.fs
+#if not os.wasm
+use std.io
+#end
+
+let ignore_file_names = [b".gitignore", b".clingignore"]
+
+pub struct ExtendedPattern {
+    pub pattern Pattern
+    --- If a negation pattern is detected by the "!" prefix, this is set to true
+        AND the leading "!" is removed from the pattern. ---
+    pub is_negate Bool
+    --- The directory of the ignore file, relative to the walked root. The root itself is the empty
+        path. ---
+    pub base_dir fs.Path
+}
+
+pub fun ExtendedPattern.new(pattern []U8, base_dir fs.Path) ExtendedPattern {
+    if pattern.len == 0 {
+        return ExtendedPattern(Pattern(pattern), false, base_dir)
+    }
+    let is_negate = pattern[0] == '!'
+    let text = if is_negate { pattern[1..] } else { pattern }
+    ExtendedPattern(Pattern.new(text), is_negate, base_dir)
+}
+
+--- The patterns of all ignore files seen so far, later ones win. ---
+pub struct Patterns {
+    list &mut List<ExtendedPattern>
+    @a Arena
+}
+
+pub fun Patterns.new(@a Arena) Patterns {
+    Patterns(List<ExtendedPattern>.new(16, @a), @a)
+}
+
+pub fun Patterns.push(p Patterns, pattern ExtendedPattern) void {
+    p.list.push(pattern)
+}
+
+--- Parse the content of a `.gitignore` or `.clingignore` file located in `dir`. ---
+pub fun Patterns.push_ignore_file(p Patterns, dir fs.Path, content []U8) void {
+    let base_dir = fs.Path.new(dir.as_bytes().copy(p.@a))
+    -- Some editors write a UTF-8 byte order mark at the start of a file.
+    let content = if content.starts_with(b"\u{feff}") { content[3..] } else { content }
+    for line in content.lsplit(b"\n") {
+        -- A line may end with "\r\n" instead of "\n", so the split left a "\r".
+        let pattern = if line.ends_with(b"\r") { line[0..line.len - 1] } else { line }
+        if pattern.len == 0 {
+            continue
+        }
+        if pattern[0] == '#' {
+            continue
+        }
+        p.list.push(ExtendedPattern.new(pattern, base_dir))
+    }
+}
+
+pub fun Patterns.ignores(p Patterns, path fs.Path, is_dir Bool) Bool {
+    mut matched = false
+    for pattern in p.list.iter() {
+        let rel_path = try path.strip_base(pattern.base_dir) else { continue }
+        if pattern.pattern.matches(rel_path.as_bytes(), is_dir) {
+            matched = not pattern.is_negate
+        }
+    }
+    matched
+}
+
+#if not os.wasm
+
+--- Read and parse the `.gitignore` and `.clingignore` files located directly in `dir` below `root`. ---
+pub fun Patterns.read_ignore_files(p Patterns, root fs.Path, dir fs.Path) !void {
+    for name in ignore_file_names {
+        let @local = Arena()
+        let ignore_file_path = root.join(dir, @local).join(fs.Path.new(name), @local)
+        let content = try fs.read_file(ignore_file_path, p.@a) else e {
+            if e == io.IOErr.not_found {
+                continue
+            }
+            return e
+        }
+        p.push_ignore_file(dir, content)
+    }
+}
+
+--- Walk `root` depth-first and call `visit` with every path relative to `root`, starting with the
+    empty path for `root` itself. A directory comes before its contents, but the order of siblings
+    is unspecified.
+
+    Directories are only entered if `visit` returns true. ---
+fun walk_dir(root fs.Path, path fs.Path, is_dir Bool, visit fun(fs.Path, Bool) !Bool) !void {
+    let descend = try visit(path, is_dir)
+    if not descend or not is_dir {
+        return void
+    }
+    let @local = Arena()
+    let entries = List<fs.DirEntry>.new(16, @local)
+    -- Close the directory before descending, so a deep tree holds one open file descriptor and not
+    -- one per level.
+    {
+        let it = try fs.read_dir(root.join(path, @local), @local)
+        defer { it.close() }
+        for entry in it {
+            entries.push(try entry)
+        }
+    }
+    for entry in entries.iter() {
+        let @local = Arena()
+        let child = path.join(entry.name, @local)
+        try walk_dir(root, child, entry.type == fs.dt_dir, visit)
+    }
+}
+
+--- Walk `root` like `walk_dir`, but respect all `.gitignore` and `.clingignore` files along the way.
+
+    Directories are only entered if `f` returns true. ---
+pub fun walk_dir_ignore(root fs.Path, f fun(fs.Path, Bool) !Bool) !void {
+    let @local = Arena()
+    let patterns = Patterns.new(@local)
+    try walk_dir(root, fs.Path.new(b""), true, fun[patterns, root, f](path fs.Path, is_dir Bool) !Bool {
+        if is_dir {
+            try patterns.read_ignore_files(root, path)
+        }
+        if patterns.ignores(path, is_dir) {
+            -- No need to recurse. If a directory is ignored, none
+            -- of its contents can be included again.
+            return false
+        }
+        try f(path, is_dir)
+    })
+}
+
+--- Walk `root` and collect every ignore pattern from the `.gitignore` and `.clingignore`
+    files found along the way, respecting nested ignores (an ignored directory's
+    contents are not visited). ---
+pub fun collect_ignore_patterns(root fs.Path, @a Arena) !Patterns {
+    let patterns = Patterns.new(@a)
+    try walk_dir(root, fs.Path.new(b""), true, fun[patterns, root](path fs.Path, is_dir Bool) !Bool {
+        if not is_dir {
+            return true
+        }
+        if patterns.ignores(path, true) {
+            return false
+        }
+        try patterns.read_ignore_files(root, path)
+        true
+    })
+    patterns
+}
+
+#end

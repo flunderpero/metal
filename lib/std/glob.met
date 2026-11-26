@@ -1,23 +1,26 @@
+--- A glob pattern.
+
+    Glob patterns and glob matching is case-sensitive. ---
 pub struct Pattern {
-    text []U8
+    pub text []U8
 }
 
 --- Take the given pattern and trim trailing spaces to have nice normalized pattern. ---
-pub fun Pattern.new(pattern Str) Pattern {
-    let text = pattern.as_bytes()
+pub fun Pattern.new(text []U8) Pattern {
     mut pend = text.len
-    mut i = pend - 1
+    mut i = text.len - 1
     for i >= 0 {
         if text[i] != ' ' {
             break
         }
-        if i == 0 {
-            pend = 0
-            break
+        -- Each pair of backslashes is an escaped backslash, so the space at `i` is escaped only if an
+        -- odd number of backslashes comes right before it.
+        mut backslashes = 0
+        for i - 1 - backslashes >= 0 and text[i - 1 - backslashes] == '\\' {
+            backslashes += 1
         }
-        if text[i - 1] == '\\' {
-            pend = i
-            continue
+        if backslashes % 2 == 1 {
+            break
         }
         pend = i
         i -= 1
@@ -28,6 +31,401 @@ pub fun Pattern.new(pattern Str) Pattern {
 --- Match Git-style glob pattern according to
     https://git-scm.com/docs/gitignore#_pattern_format
     and https://github.com/git/git/blob/master/wildmatch.c ---
-pub fun Pattern.match_(p Pattern, text Str, isDir Bool) Bool {
-    false
+pub fun Pattern.matches(pattern Pattern, text []U8, is_dir Bool) Bool {
+    let pat = pattern.text
+    if pat.len == 0 or text.len == 0 {
+        return false
+    }
+    if pat[0] == '#' {
+        return false
+    }
+
+    mut p = 0
+    mut t = 0
+
+    -- Backtracking positions for "*".
+    mut star_p = -1
+    mut star_t = -1
+
+    -- Backtracking positions for "**".
+    mut star_star_p = -1
+    mut star_star_t = -1
+
+    mut pend = pat.len - 1
+    let tend = text.len - 1
+    mut must_match_dir = false
+    if pat[pat.len - 1] == '/' {
+        -- The pattern must match the path up to the end
+        -- but the terminal "/" is not part of the actual pattern.
+        pend -= 1
+        must_match_dir = true
+    }
+
+    when {
+        case pat[0] == '/':
+            -- The pattern must match the path from the beginning
+            -- but the initial "/" is not part of the actual pattern.
+            p += 1
+        case not pat[0..pat.len - 1].contains(b"/"):
+            -- A pattern that does not start with a slash is treated as
+            -- a pattern starting with "**/".
+            star_star_p = 0
+            star_star_t = 0
+        else:
+    }
+
+    mut matched = true
+    for {
+        if not matched {
+            if star_p >= 0 {
+                -- We are currently trying to match a single asterisk. Let it consume one
+                -- more character and reset the pattern. A "*" never consumes a "/", so it
+                -- gives up at a "/" and at the end of the text.
+                if star_t > tend or text[star_t] == '/' {
+                    star_p = -1
+                    star_t = -1
+                } else {
+                    star_t += 1
+                    t = star_t
+                    p = star_p
+                    matched = true
+                }
+            }
+            if star_p < 0 and star_star_p >= 0 {
+                -- We are currently trying to match a double asterisk.
+                -- Try to advance text to the next path component and reset pattern.
+                t = star_star_t
+                p = star_star_p
+                for t < tend and text[t] != '/' {
+                    t += 1
+                }
+                if t >= tend {
+                    return false
+                }
+                t += 1
+                star_star_t = t
+                matched = true
+            }
+            if star_p < 0 and star_star_p < 0 {
+                return false
+            }
+        }
+
+        if p > pend {
+            if t > tend {
+                return not must_match_dir or is_dir
+            }
+            if text[t] == '/' {
+                -- Pattern matched a directory component.
+                return true
+            }
+            -- Pattern is exhausted but text isn't, we might need to backtrack.
+            matched = false
+            continue
+        }
+
+        let pc = pat[p]
+        when pc {
+            case '\\':
+                -- Escaping is lax, i.e. a backslash can precede any character.
+                p += 1
+                if p > pend or t > tend {
+                    return false
+                }
+                matched = text[t] == pat[p]
+                if matched {
+                    p += 1
+                    t += 1
+                }
+            case '?':
+                p += 1
+                if t > tend {
+                    return false
+                }
+                matched = text[t] != '/'
+                if matched {
+                    t += 1
+                }
+            case '[':
+                p += 1
+                if p > pend or t > tend {
+                    return false
+                }
+
+                mut negate = false
+                let first = pat[p]
+                -- Even though not mentioned in the Git documentation, "^" also negates.
+                if first == '!' or first == '^' {
+                    negate = true
+                    p += 1
+                }
+                -- We need to remember where the members of a character class start,
+                -- so we can decide on a "]" whether we treat it as a character or the
+                -- end of the class. `[]]` is the character class that contains `]`.
+                let members_start = p
+
+                mut range_start = U8(0)
+                let tc = text[t]
+                matched = false
+                if tc == '/' {
+                    -- '/' can never match any character class not even a negated one, e.g.
+                    -- [!a] does not match '/'.
+                    matched = false
+                    continue
+                } 
+                mut escaped = false
+                mut closed = false
+
+                for p <= pend {
+                    let cc = pat[p]
+                    p += 1
+                    when {
+                        case cc == '\\' and not escaped:
+                            escaped = true
+                            continue
+                        case cc == ']' and not escaped and p - 1 > members_start:
+                            closed = true
+                            break
+                        else:
+                    }
+                    when {
+                        case range_start > 0:
+                            -- A range ("a-z") has been started. We already know the
+                            -- lower bound. The upper bound is the current pattern character.
+                            let range_end = cc
+                            if tc >= range_start and tc <= range_end {
+                                matched = true
+                            }
+                            range_start = 0
+                        case p < pend and pat[p] == '-' and pat[p + 1] != ']':
+                            -- A "-" right before the closing "]" starts no range, so in "[a-]"
+                            -- both characters are plain members. The lower bound of a range is a
+                            -- member on its own as well. That only matters for a backwards range
+                            -- like "z-a", which is empty otherwise.
+                            if tc == cc {
+                                matched = true
+                            }
+                            p += 1
+                            range_start = cc
+                        case not escaped and p <= pend and cc == '[' and pat[p] == ':':
+                            -- This might be a POSIX character class. An escaped "[" never starts one.
+                            let posix_start_p = p
+                            p += 1
+                            for p <= pend and pat[p] != ']' {
+                                p += 1
+                            }
+                            -- A POSIX class has the form "[:name:]", so it needs a closing ":]" after
+                            -- the "[:".
+                            if p > pend or pat[p - 1] != ':' or p - 1 == posix_start_p {
+                                -- Not a POSIX character class, treat it like a normal character.
+                                p = posix_start_p
+                                if tc == cc {
+                                    matched = true
+                                }
+                                continue
+                            }
+                            p += 1
+                            when pat[(posix_start_p + 1)..(p - 2)] {
+                                case b"alnum":
+                                    if is_alnum(tc) {
+                                        matched = true
+                                    }
+                                case b"alpha":
+                                    if is_alpha(tc) {
+                                        matched = true
+                                    }
+                                case b"blank":
+                                    if is_blank(tc) {
+                                        matched = true
+                                    }
+                                case b"cntrl":
+                                    if is_cntrl(tc) {
+                                        matched = true
+                                    }
+                                case b"digit":
+                                    if is_digit(tc) {
+                                        matched = true
+                                    }
+                                case b"graph":
+                                    if is_graph(tc) {
+                                        matched = true
+                                    }
+                                case b"lower":
+                                    if is_lower(tc) {
+                                        matched = true
+                                    }
+                                case b"print":
+                                    if is_print(tc) {
+                                        matched = true
+                                    }
+                                case b"punct":
+                                    if is_punct(tc) {
+                                        matched = true
+                                    }
+                                case b"space":
+                                    if is_space(tc) {
+                                        matched = true
+                                    }
+                                case b"upper":
+                                    if is_upper(tc) {
+                                        matched = true
+                                    }
+                                case b"xdigit":
+                                    if is_xdigit(tc) {
+                                        matched = true
+                                    }
+                                else:
+                                    -- An unknown POSIX character class fails the whole pattern.
+                                    -- See https://github.com/git/git/blob/master/wildmatch.c#L267
+                                    return false
+                            }
+                        case cc == tc:
+                            matched = true
+                        else:
+                    }
+                    escaped = false
+                }
+                if not closed {
+                    -- An unclosed class never matches anything.
+                    return false
+                }
+                if negate {
+                    matched = not matched
+                }
+                t += 1
+            case '*':
+                let star_start = p
+                p += 1
+                if star_start > 0 and pat[star_start - 1] != '/' {
+                    -- Only a "**" at the start of a path component is special. Any other run
+                    -- of asterisks, like the one in "lib**/", is a regular "*".
+                    for p <= pend and pat[p] == '*' {
+                        p += 1
+                    }
+                }
+                if p > pend {
+                    -- A trailing "*" matches everything up to the next "/". If the rest of the
+                    -- text contains one, the matched component is a directory and everything
+                    -- inside is ignored.
+                    return not must_match_dir or is_dir or text[t..].contains(b"/")
+                }
+                when pat[p] {
+                    case '/':
+                        p += 1
+                        -- Match everything until the next path component.
+                        for t < tend and text[t] != '/' {
+                            t += 1
+                        }
+                        if t >= tend {
+                            -- The text contains no further "/". It may even have ended
+                            -- before the "*".
+                            return false
+                        }
+                        t += 1
+                    case '*':
+                        p += 1
+                        if p > pend {
+                            -- A trailing "**" matches everything. If the rest of the text contains
+                            -- a "/", the component before it is a directory and everything inside
+                            -- is ignored.
+                            return not must_match_dir or is_dir or text[t..].contains(b"/")
+                        }
+                        for p < pend and pat[p] == '*' {
+                            p += 1
+                        }
+                        when {
+                            case pat[p] == '/':
+                                -- "**/" matches all path components.
+                                p += 1
+                                star_star_p = p
+                                star_star_t = t
+                            case pat[p] == '\\' and p < pend and pat[p + 1] == '/':
+                                -- Git takes "**\/" as "**/" too, except that it does not
+                                -- match zero directories. Failing right away makes the first
+                                -- real attempt start at the next path component.
+                                p += 2
+                                star_star_p = p
+                                star_star_t = t
+                                matched = false
+                                continue
+                            else:
+                                -- If anything else comes next, we treat the "**" as a single "*".
+                                star_p = p
+                                star_t = t
+                        }
+                    else:
+                        star_p = p
+                        star_t = t
+                }
+            else:
+                if t > tend {
+                    matched = false
+                    continue
+                }
+                let tc = text[t]
+                if tc == '/' {
+                    if pc == '/' {
+                        t += 1
+                        p += 1
+                    } else {
+                        matched = false
+                    }
+                } else {
+                    matched = tc == pc
+                    if matched {
+                        t += 1
+                        p += 1
+                    }
+                }
+        }
+    }
+    panic("unreachable")
+}
+
+pub fun is_alnum(c U8) Bool {
+    is_alpha(c) or is_digit(c)
+}
+
+pub fun is_alpha(c U8) Bool {
+    is_lower(c) or is_upper(c)
+}
+
+pub fun is_blank(c U8) Bool {
+    c == ' ' or c == '\t'
+}
+
+pub fun is_cntrl(c U8) Bool {
+    c <= 0x1f or c == 0x7f
+}
+
+pub fun is_digit(c U8) Bool {
+    c >= '0' and c <= '9'
+}
+
+pub fun is_graph(c U8) Bool {
+    is_print(c) and c != ' '
+}
+
+pub fun is_lower(c U8) Bool {
+    c >= 'a' and c <= 'z'
+}
+
+pub fun is_print(c U8) Bool {
+    c >= 0x20 and c <= 0x7e
+}
+
+pub fun is_punct(c U8) Bool {
+    (c >= 0x21 and c <= 0x2f) or (c >= 0x3a and c <= 0x40) or (c >= 0x5b and c <= 0x60) or (c >= 0x7b and c <= 0x7e)
+}
+
+pub fun is_space(c U8) Bool {
+    c == ' ' or c == '\t' or c == '\n' or c == '\r'
+}
+
+pub fun is_upper(c U8) Bool {
+    c >= 'A' and c <= 'Z'
+}
+
+pub fun is_xdigit(c U8) Bool {
+    is_digit(c) or (c >= 'a' and c <= 'f') or (c >= 'A' and c <= 'F')
 }
