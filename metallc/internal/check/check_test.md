@@ -3358,8 +3358,8 @@ test.met:3:21: type mismatch: expected Str, got Int
 `Nope` does not exist, so `tag` has no type and no mismatch is reported for
 the argument that fills it. The rest of `store` is written independently of
 that typo: `h` is a `Handle` taken by value, `Handle` is `nocopy`, and passing
-it is a copy. `missing_tag` is an expression of its own and is reported for
-the name it does not have.
+it is a copy because `h` is read again afterwards. `missing_tag` is an
+expression of its own and is reported for the name it does not have.
 
 ```metall module
 nocopy struct Handle { id Int }
@@ -3369,6 +3369,7 @@ fun store(h Handle, tag Nope) void {}
 fun main() void {
     let h = Handle(1)
     store(h, missing_tag)
+    DebugIntern.print_int(h.id)
 }
 ```
 
@@ -3383,13 +3384,13 @@ test.met:7:11: cannot copy value of nocopy type test.Handle
         let h = Handle(1)
         store(h, missing_tag)
               ^
-    }
+        DebugIntern.print_int(h.id)
 
 test.met:7:14: unknown identifier: missing_tag
         let h = Handle(1)
         store(h, missing_tag)
                  ^^^^^^^^^^^
-    }
+        DebugIntern.print_int(h.id)
 ```
 
 **An unknown parameter type does not change how many parameters a function takes**
@@ -6513,7 +6514,9 @@ A nocopy value has exactly one owner, so every use that would duplicate it is
 an error. Movement is not duplication: a value nothing else still owns may be
 handed on freely. A FRESH value (a construction, a call result) has no other
 owner yet. A PLACE (a name, a field read) is owned by whatever it was read
-out of, and reading it out again would leave two owners of one resource.
+out of, and reading it out again would leave two owners of one resource. A
+name that is named only once owns nothing after that one use, so the use
+hands its value on like a fresh value does.
 
 **A fresh nocopy value may be bound, passed, and stored**
 
@@ -6639,9 +6642,10 @@ test.met:14:15: cannot copy value of nocopy type test.Handle
 
 **Binding a nocopy name to a second name is a copy**
 
-`h` is a place, owned by the binding it was read out of, so `let h2 = h` would
-leave two owners of one `Handle`. That copy is the whole story: `h2` is still
-a name the rest of the function may use, so reading it below is not reported.
+`h` is a place, owned by the binding it was read out of, and it is read again
+below, so `let h2 = h` would leave two owners of one `Handle`. That copy is
+the whole story: `h2` is still a name the rest of the function may use, so
+reading it below is not reported.
 
 ```metall module
 nocopy struct Handle { id Int }
@@ -6649,7 +6653,7 @@ nocopy struct Handle { id Int }
 fun main() void {
     let h = Handle(1)
     let h2 = h
-    DebugIntern.print_int(h2.id)
+    DebugIntern.print_int(h.id + h2.id)
 }
 ```
 
@@ -6658,7 +6662,7 @@ test.met:5:14: cannot copy value of nocopy type test.Handle
         let h = Handle(1)
         let h2 = h
                  ^
-        DebugIntern.print_int(h2.id)
+        DebugIntern.print_int(h.id + h2.id)
 ```
 
 **Passing, constructing, and capturing a nocopy place are all copies**
@@ -6740,6 +6744,147 @@ test.met:21:33: cannot copy value of nocopy type test.Handle
     }
 ```
 
+**A nocopy name named only once hands its value on**
+
+Each name below is named exactly once, so nothing reads it after that use and
+the value never has a second owner: bound to a second name, passed, stored in
+a struct, an array and a union, taken as a by-value receiver, assigned to a
+place, matched by value, unwrapped with `try`, and passed on by a parameter.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Wrapper { h Handle }
+
+union Resource = Handle | Int
+
+fun take(h Handle) Int { h.id }
+
+fun forward(h Handle) Int { take(h) }
+
+fun Handle.get(h Handle) Int { h.id }
+
+fun main() void {
+    let a = Handle(1)
+    let a2 = a
+    let b = Handle(2)
+    DebugIntern.print_int(take(b))
+    let c = Handle(3)
+    let w = Wrapper(c)
+    let d = Handle(4)
+    let arr = [d]
+    let e = Handle(5)
+    let r = Resource(e)
+    let f = Handle(6)
+    DebugIntern.print_int(f.get())
+    let g = Handle(7)
+    mut h = Handle(8)
+    h = g
+    let maybe ?Handle = Handle(9)
+    match maybe {
+        case Handle m: DebugIntern.print_int(take(m))
+        case None: DebugIntern.print_int(0)
+    }
+    let found ?Handle = Handle(11)
+    let t = try found else { return void }
+    DebugIntern.print_int(forward(Handle(10)))
+    DebugIntern.print_int(a2.id + w.h.id + arr[0].id + h.id + t.id)
+}
+```
+
+```error
+```
+
+**A nocopy name named anywhere else is copied where it is handed on**
+
+A borrow after the hand-off and a deferred read both name the value again, so
+`take(a)` and `take(b)` would leave it with a second owner. A use inside a
+loop runs once per round, so `take(c)` copies a name declared before the
+loop. `d` is declared inside the loop, a new name every round, and its one use
+hands it on.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun take(h Handle) Int { h.id }
+
+fun peek(h &Handle) Int { h.id }
+
+fun main() void {
+    let a = Handle(1)
+    DebugIntern.print_int(take(a))
+    DebugIntern.print_int(peek(&a))
+    let b = Handle(2)
+    defer { DebugIntern.print_int(peek(&b)) }
+    DebugIntern.print_int(take(b))
+    let c = Handle(3)
+    for i in 0..2 {
+        DebugIntern.print_int(take(c))
+        let d = Handle(4)
+        DebugIntern.print_int(take(d))
+    }
+}
+```
+
+```error
+test.met:9:32: cannot copy value of nocopy type test.Handle
+        let a = Handle(1)
+        DebugIntern.print_int(take(a))
+                                   ^
+        DebugIntern.print_int(peek(&a))
+
+test.met:13:32: cannot copy value of nocopy type test.Handle
+        defer { DebugIntern.print_int(peek(&b)) }
+        DebugIntern.print_int(take(b))
+                                   ^
+        let c = Handle(3)
+
+test.met:16:36: cannot copy value of nocopy type test.Handle
+        for i in 0..2 {
+            DebugIntern.print_int(take(c))
+                                       ^
+            let d = Handle(4)
+```
+
+**A generic body that names a by-value parameter once can take a nocopy type**
+
+`wrap` names `v` once, where it builds the `Box`, and `forward` names its `v`
+once, where it hands it to `wrap`. `or_else` names `o` once, where `try` takes
+its payload, and `fallback` once, where it returns it. None of them copies a
+`T`, so all take a `Res`. `twice` names `v` twice, so it is reported where
+`Res` is put in for its `T`.
+
+```metall module
+nocopy struct Res { id Int }
+
+struct Box<T> { v T }
+
+fun wrap<T>(v T) Box<T> { Box(v) }
+
+fun forward<T>(v T) Box<T> { wrap(v) }
+
+fun or_else<T>(o ?T, fallback T) T {
+    try o else { return fallback }
+}
+
+fun twice<T>(v T) [2]T { [v, v] }
+
+fun main() void {
+    let b = forward(Res(1))
+    let e = or_else(Option(Res(3)), Res(4))
+    let t = twice(Res(2))
+    DebugIntern.print_int(b.v.id + e.id)
+}
+```
+
+```error
+test.met:18:13: cannot copy value of nocopy type test.Res: twice copies its T at test.met:13:27
+        let e = or_else(Option(Res(3)), Res(4))
+        let t = twice(Res(2))
+                ^^^^^^^^^^^^^
+        DebugIntern.print_int(b.v.id + e.id)
+```
+
 **An unknown field or parameter type does not excuse copying a nocopy value**
 
 `Handle` is `nocopy`, so it can never be copied. `Pair(h, h)` copies `h`
@@ -6818,9 +6963,9 @@ test.met:13:13: cannot copy value of nocopy type test.Handle
 **A struct or union that holds a nocopy value is nocopy too**
 
 `Wrapper` has a `Handle` field and `Resource` has a `Handle` variant, so both
-are nocopy without saying so. `let w2 = w` and `let r2 = r` are two separate
-copies and each is reported. `w2` is still a usable name, so reading it on the
-last line adds nothing.
+are nocopy without saying so. `w` and `r` are read again on the last line, so
+`let w2 = w` and `let r2 = r` are two separate copies and each is reported.
+`w2` and `r2` are still usable names, so reading them adds nothing.
 
 ```metall module
 nocopy struct Handle { id Int }
@@ -6829,27 +6974,29 @@ struct Wrapper { h Handle }
 
 union Resource = Handle | Int
 
+fun peek(r &Resource) Int { 0 }
+
 fun main() void {
     let w = Wrapper(Handle(1))
     let w2 = w
     let r = Resource(1)
     let r2 = r
-    DebugIntern.print_int(w2.h.id)
+    DebugIntern.print_int(w.h.id + w2.h.id + peek(&r) + peek(&r2))
 }
 ```
 
 ```error
-test.met:9:14: cannot copy value of nocopy type test.Wrapper
+test.met:11:14: cannot copy value of nocopy type test.Wrapper
         let w = Wrapper(Handle(1))
         let w2 = w
                  ^
         let r = Resource(1)
 
-test.met:11:14: cannot copy value of nocopy type test.Resource
+test.met:13:14: cannot copy value of nocopy type test.Resource
         let r = Resource(1)
         let r2 = r
                  ^
-        DebugIntern.print_int(w2.h.id)
+        DebugIntern.print_int(w.h.id + w2.h.id + peek(&r) + peek(&r2))
 ```
 
 **Returning a nocopy read through a reference is a copy, returning a local is not**
@@ -7075,7 +7222,7 @@ fun main() void {
 ```error
 ```
 
-**A nocopy binding may not be assigned from another name**
+**A nocopy binding may not be assigned from a name that is read again**
 
 ```metall module
 nocopy struct Handle { id Int }
@@ -7083,7 +7230,7 @@ fun foo() void {
     let a = Handle(1)
     mut h = Handle(2)
     h = a
-    _ = h
+    DebugIntern.print_int(a.id + h.id)
 }
 ```
 
@@ -7092,10 +7239,10 @@ test.met:5:9: cannot copy value of nocopy type test.Handle
         mut h = Handle(2)
         h = a
             ^
-        _ = h
+        DebugIntern.print_int(a.id + h.id)
 ```
 
-**Wrapping a nocopy name into a union is a copy**
+**Wrapping a nocopy name into a union is a copy when the name is read again**
 
 ```metall module
 nocopy struct Handle { id Int }
@@ -7103,7 +7250,7 @@ union Resource = Handle | Int
 fun foo() void {
     let h = Handle(1)
     let r = Resource(h)
-    _ = r
+    DebugIntern.print_int(h.id)
 }
 ```
 
@@ -7112,15 +7259,16 @@ test.met:5:22: cannot copy value of nocopy type test.Handle
         let h = Handle(1)
         let r = Resource(h)
                          ^
-        _ = r
+        DebugIntern.print_int(h.id)
 ```
 
 **Binding a nocopy payload by value copies it out of a subject that keeps it**
 
 Each `h` takes a `Handle` out of the value it is bound from, while that value
-goes on holding it: what `r` points at, the field `b.maybe`, the local
-`maybe`. In `from_try` the `else` binds the `Handle` that `try` leaves behind
-in what `r` points at. `borrow` binds a reference instead, which is no copy.
+goes on holding it: what `r` points at, the field `b.maybe`, the local `maybe`
+that is read again afterwards. In `from_try` the `else` binds the `Handle`
+that `try` leaves behind in what `r` points at. `borrow` binds a reference
+instead, which is no copy.
 
 ```metall module
 nocopy struct Handle { id Int }
@@ -7147,9 +7295,13 @@ fun from_field(b &Box) Int {
 
 fun from_local() Int {
     let maybe ?Handle = Handle(1)
-    match maybe {
+    let first = match maybe {
         case Handle h: h.id
         case None: 0
+    }
+    match &maybe {
+        case Handle &h: first + h.id
+        case None: first
     }
 }
 
@@ -7182,12 +7334,12 @@ test.met:19:14: cannot copy value of nocopy type test.Handle
         }
 
 test.met:26:21: cannot copy value of nocopy type test.Handle
-        match maybe {
+        let first = match maybe {
             case Handle h: h.id
                         ^
             case None: 0
 
-test.met:32:26: cannot copy value of nocopy type test.Handle
+test.met:36:26: cannot copy value of nocopy type test.Handle
     fun from_try(r &Reply) Int {
         let n = try r.* else h {
                              ^
@@ -7591,12 +7743,12 @@ fun main() void {
 **A generic function that copies a value of its type parameter cannot take a nocopy type**
 
 A generic body is checked once, for whichever type it is given. `dup` reads
-`x` twice, so `dup(Res(1))` would leave two owners of one `Res`. `push` stores
-`v` into the list and `get` hands back an element the list still holds, so
-both copy a `T` too. Taking `dup` as a value with `Res` puts `Res` in just
-the same. Each is reported where `Res` is put in for `T`, with the line in the
-generic that copies. Creating the list copies no `T`, so `List<Res>.new` is
-fine.
+`x` twice, so `dup(Res(1))` would leave two owners of one `Res`. `get` hands
+back an element the list still holds, so it copies a `T` too. `push` names
+`v` only where it stores it, so it moves the `Res` into the list and copies
+nothing. Taking `dup` as a value with `Res` puts `Res` in just the same. Each
+is reported where `Res` is put in for `T`, with the line in the generic that
+copies. Creating the list copies no `T`, so `List<Res>.new` is fine.
 
 ```metall module
 nocopy struct Res {
@@ -7644,12 +7796,6 @@ test.met:31:13: cannot copy value of nocopy type test.Res: dup copies its T at t
         let r = dup(Res(1))
                 ^^^^^^^^^^^
         let @local = Arena()
-
-test.met:34:5: cannot copy value of nocopy type test.Res: List.push copies its T at test.met:16:21
-        mut l = List<Res>.new(32, @local)
-        l.push(Res(2))
-        ^^^^^^^^^^^^^^
-        let first = l.get(0)
 
 test.met:35:17: cannot copy value of nocopy type test.Res: List.get copies its T at test.met:21:5
         l.push(Res(2))
@@ -8077,7 +8223,7 @@ test.met:53:20: cannot copy value of nocopy type test.Res: capture copies its T 
                        ^^^^^^^^^^^^^^^
         let spread_out = spread(Res(5), @a)
 
-test.met:54:22: cannot copy value of nocopy type test.Res: spread copies its T at test.met:43:17
+test.met:54:22: cannot copy value of nocopy type test.Res: spread copies its T at test.met:43:5
         let captured = capture(Res(4))
         let spread_out = spread(Res(5), @a)
                          ^^^^^^^^^^^^^^^^^^

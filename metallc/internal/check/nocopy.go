@@ -20,12 +20,32 @@ import (
 // it out again would leave two owners of one resource, which is exactly the
 // mistake `nocopy` exists to catch. Borrowing a place with `&` is always fine:
 // a reference is not a second owner.
+//
+// A name that owns its value and is named only once hands the value on where
+// it is named, like a fresh value does: nothing reads the name afterwards, so
+// the value never has a second owner. A use inside a loop that the name is
+// declared outside of runs more than once, so it stays a copy:
+//
+//	let h = Handle(1)
+//	take(h)               -- the only use of h: moves
+//	let g = Handle(2)
+//	take(g)               -- copies, g is named again below
+//	g.peek()
+//
+// How often a name is named is known once the function declaring it is
+// checked, so the verdict on a by-value use of one waits until then.
 
 // checkNocopy reports an expression that would copy a value whose type forbids
 // it, and returns whether the use is allowed.
+//
+// A use whose verdict waits counts as allowed here. A copy it turns out to be
+// is reported once the function declaring the name is checked.
 func (c *Checker) checkNocopy(e hir.Expr) bool {
 	allowed := true
 	for _, copied := range c.findNocopyCopies(e, false, nil) {
+		if c.deferMove(copied, copied.Span(), c.info.Types[copied]) {
+			continue
+		}
 		allowed = c.checkCopy(copied.Span(), c.info.Types[copied]) && allowed
 	}
 	return allowed
@@ -69,8 +89,96 @@ func (c *Checker) checkNocopyTemporary(e hir.Expr) bool {
 // second owner:
 //
 //	match r.* { case Res res: res.id }   -- r is a `&?Res`: res is a copy
+//
+// A subject that is a name named nowhere else hands its value on to the
+// binding, so its verdict waits like any by-value use of a name.
 func (c *Checker) checkPayloadCopy(at base.Span, subject hir.Expr, t *types.Type) bool {
-	return len(c.findNocopyCopies(subject, false, nil)) == 0 || c.checkCopy(at, t)
+	copies := c.findNocopyCopies(subject, false, nil)
+	if len(copies) == 0 || (len(copies) == 1 && c.deferMove(copies[0], at, t)) {
+		return true
+	}
+	return c.checkCopy(at, t)
+}
+
+// A by-value use of a name, which moves the value if it is the name's only use
+// and copies it otherwise. Where the copy would be reported is kept, so a copy
+// it turns out to be reads in the order the checker found it.
+type pendingMove struct {
+	binding *Binding
+	// The loops enclosing the use.
+	loops int
+	fun   *hir.Fun
+	at    base.Span
+	t     *types.Type
+	// The position among the diagnostics a copy is reported at, and its place
+	// among the copies a generic body makes.
+	diag int
+	seq  int
+}
+
+// Count a node that names a binding. A node is counted once however often it
+// is checked.
+func (c *Checker) countUse(at hir.Node, b *Binding) {
+	if c.countedUses[at] {
+		return
+	}
+	c.countedUses[at] = true
+	c.nameUses[b]++
+}
+
+// Defer the verdict on a copy that is a by-value use of a name owning its
+// value, and report whether it was deferred.
+func (c *Checker) deferMove(copied hir.Expr, at base.Span, t *types.Type) bool {
+	ident, isIdent := copied.(*hir.Ident)
+	if !isIdent || !isOwnedName(c.info.Bindings[ident]) {
+		return false
+	}
+	c.copySeq++
+	c.pendingMoves = append(c.pendingMoves, pendingMove{
+		binding: c.info.Bindings[ident],
+		loops:   c.loops,
+		fun:     c.funDecl,
+		at:      at,
+		t:       t,
+		diag:    len(c.diags),
+		seq:     c.copySeq,
+	})
+	return true
+}
+
+// isOwnedName reports whether a binding owns its value: a local, a parameter,
+// or a match or try-else binding. A global outlives every use of it, and a
+// capture lives in a closure that may run again and read it once more. A
+// for-in binding never holds a nocopy value: iterating one by value is
+// refused.
+func isOwnedName(b *Binding) bool {
+	switch b.Decl.(type) {
+	case *hir.Let, *hir.Param, *hir.Block:
+		return true
+	default:
+		return false
+	}
+}
+
+// Settle the uses deferred since from: one that is its name's only use moves
+// the value, every other one is the copy it looked like.
+func (c *Checker) settleMoves(from int) {
+	pending := slices.Clone(c.pendingMoves[from:])
+	c.pendingMoves = c.pendingMoves[:from]
+	// Backwards, so a diagnostic put in leaves the positions recorded before
+	// it where they were.
+	for i := len(pending) - 1; i >= 0; i-- {
+		p := pending[i]
+		if c.nameUses[p.binding] == 1 && p.loops == c.bindingLoops[p.binding] {
+			continue
+		}
+		if !c.isCopyable(p.t) {
+			d := *base.NewDiagnostic(p.at, "cannot copy value of nocopy type %s", c.qualify(p.t))
+			c.diags = slices.Insert(c.diags, p.diag, d)
+			continue
+		}
+		c.registerTypeParamCopiesAt(p.fun, p.at, p.t, p.seq)
+	}
 }
 
 // Report a copy of a value whose type forbids it, and return whether the copy
@@ -176,7 +284,7 @@ func (c *Checker) isDeclaredNocopy(t *types.Type) bool {
 // wraps it into a union, is nocopy or holds a type param that may stand for a
 // nocopy type: `OpenErr.denied` returned from a function returning `!Handle`
 // is a copyable enum value. A construction, a call result and an array built
-// here are fresh, so is a `try` of a fresh value, and an expression that
+// here are fresh, a `try` has checked its own payload, and an expression that
 // never produces a value hands nothing on. A block, an `if`, a `match` and a
 // `when` hand on what their branches produce, so each branch is a part of
 // its own:
@@ -200,9 +308,9 @@ func (c *Checker) findNocopyCopies(e hir.Expr, returned bool, found []hir.Expr) 
 		// reports a copy its parts did not.
 		return found
 	case *hir.Try:
-		if len(c.findNocopyCopies(e.Subject, false, nil)) == 0 {
-			return found
-		}
+		// The try checks taking its payload out of the subject where it is
+		// written, so what it hands on is accounted for already.
+		return found
 	case *hir.Ident:
 		if _, isGlobal := c.info.Bindings[e].Decl.(*hir.GlobalLet); returned && !isGlobal {
 			return found
@@ -243,6 +351,8 @@ func (c *Checker) findNocopyCopies(e hir.Expr, returned bool, found []hir.Expr) 
 type TypeParamCopy struct {
 	Held *types.Type
 	At   base.Span
+	// When the checker found the copy, which decides which one is first.
+	seq int
 }
 
 // One generic function instantiated with Args, in FunTypeParams order, where
@@ -268,12 +378,23 @@ type ShapeUse struct {
 // associated type t holds by value, keeping the first copy of each, and return
 // whether one was new.
 func (c *Checker) registerTypeParamCopies(fun *hir.Fun, at base.Span, t *types.Type) bool {
+	c.copySeq++
+	return c.registerTypeParamCopiesAt(fun, at, t, c.copySeq)
+}
+
+// Register a copy like registerTypeParamCopies does, for one found when seq was
+// counted. That may be before a copy registered already, which it then
+// replaces as the first.
+func (c *Checker) registerTypeParamCopiesAt(fun *hir.Fun, at base.Span, t *types.Type, seq int) bool {
 	registered := false
 	for _, held := range findHeldTypeParams(t, nil) {
-		known := slices.ContainsFunc(c.typeParamCopies[fun], func(p TypeParamCopy) bool { return p.Held == held })
-		if !known {
-			c.typeParamCopies[fun] = append(c.typeParamCopies[fun], TypeParamCopy{Held: held, At: at})
+		i := slices.IndexFunc(c.typeParamCopies[fun], func(p TypeParamCopy) bool { return p.Held == held })
+		switch {
+		case i < 0:
+			c.typeParamCopies[fun] = append(c.typeParamCopies[fun], TypeParamCopy{Held: held, At: at, seq: seq})
 			registered = true
+		case seq < c.typeParamCopies[fun][i].seq:
+			c.typeParamCopies[fun][i] = TypeParamCopy{Held: held, At: at, seq: seq}
 		}
 	}
 	return registered

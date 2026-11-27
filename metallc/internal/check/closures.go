@@ -274,6 +274,7 @@ func (c *Checker) resolveCapture(capture *hir.Capture) (*Binding, *types.Type, b
 		c.errorf(capture, "cannot reference %q from outer scope", capture.Name)
 		return nil, nil, false
 	}
+	c.countUse(capture, outer)
 	if isError(outer.Type) {
 		// The declaration this name resolves to has an error reported where
 		// it was written, and capturing it hands the error type on.

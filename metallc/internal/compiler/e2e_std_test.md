@@ -944,3 +944,82 @@ test.met:5:29: method holder.Holder<Int>.secret is not public
                                 ^^^^^^
     }
 ```
+## Nocopy
+
+**a nocopy value moves into a generic container and out again with `mem.replace`**
+
+`push` names `value` once, so the `Handle` moves into the stack, and so does
+`two`, which `main` names only where it pushes it. `pop` takes each one out of
+its slot with `mem.replace`, which leaves a `None` behind, so the handles come
+out in reverse order. Replacing the field of `b` hands back the old handle and
+leaves the new one in the field. `is_some`, `is_none`, `is_ok` and `is_err`
+only borrow, so `slot` and `res` are asked about while a handle is inside, and
+`mem.replace` still takes the handle out of `slot` afterwards.
+
+```metall
+use std.mem
+
+nocopy struct Handle { id Int }
+
+struct Stack<T> {
+    slots []mut ?T
+    len Int
+}
+
+fun Stack.new(capacity Int, @a Arena) Stack {
+    Stack(@a.slice.<?T>(capacity, None()), 0)
+}
+
+fun Stack.push(s &mut Stack, value T) void {
+    s.slots[s.len] = Option(value)
+    s.len += 1
+}
+
+fun Stack.pop(s &mut Stack) ?T {
+    if s.len == 0 {
+        return None()
+    }
+    s.len -= 1
+    mem.replace(&mut s.slots[s.len], None())
+}
+
+struct Box { h Handle }
+
+fun take(h Handle) Int { h.id }
+
+fun main() void {
+    let @a = Arena()
+    mut s = Stack<Handle>.new(4, @a)
+    s.push(Handle(1))
+    let two = Handle(2)
+    s.push(two)
+    for {
+        let top = try s.pop() else { break }
+        DebugIntern.print_int(take(top))
+    }
+    mut b = Box(Handle(3))
+    let old = mem.replace(&mut b.h, Handle(4))
+    DebugIntern.print_int(take(old))
+    DebugIntern.print_int(b.h.id)
+    mut slot = Option(Handle(5))
+    DebugIntern.print_bool(slot.is_some())
+    let five = mem.replace(&mut slot, None()).or_default(Handle(0))
+    DebugIntern.print_int(take(five))
+    DebugIntern.print_bool(slot.is_none())
+    let res !Handle = Handle(6)
+    DebugIntern.print_bool(res.is_ok())
+    DebugIntern.print_bool(res.is_err())
+}
+```
+
+```output
+2
+1
+3
+4
+true
+5
+true
+true
+false
+```

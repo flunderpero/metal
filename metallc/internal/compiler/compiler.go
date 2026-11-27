@@ -285,6 +285,8 @@ func Compile(ctx context.Context, source *base.Source, opts CompileOpts) error {
 			intrinsics.OS = m
 		case "std::debug":
 			intrinsics.Debug = m
+		case "std::mem":
+			intrinsics.Mem = m
 		}
 		modulesHIR = append(modulesHIR, m)
 	}

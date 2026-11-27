@@ -321,6 +321,21 @@ type Checker struct {
 	// Members named through a shape constraint, each one more generic that an
 	// instance of the body hands its params on to.
 	shapeUses []ShapeUse
+	// Counts what the checker found that copies a type param's value, so the
+	// copy found first stays first however late it is registered.
+	copySeq int
+
+	// How often each binding is named, by an identifier or a capture, and the
+	// nodes already counted, so a node checked twice still counts once.
+	nameUses    map[*Binding]int
+	countedUses map[hir.Node]bool
+	// How many loops enclose the point being checked, and how many enclosed
+	// each binding where it was declared.
+	loops        int
+	bindingLoops map[*Binding]int
+	// By-value uses of names that copy the value unless they turn out to be
+	// the name's only use, settled once the declaring function is checked.
+	pendingMoves []pendingMove
 
 	// module is the name of the module whose declarations are being checked,
 	// the namespace open-enum-subset variant debug names are qualified with.
@@ -408,6 +423,7 @@ func (c *Checker) CheckExpr(e hir.Expr) *types.Type {
 	// declare enums like a module can, so both are finished here and
 	// downstream lowering sees a complete Info.
 	c.checkDemandedPreludeBodies()
+	c.settleMoves(0)
 	c.completeTypeParamCopies()
 	c.reportNocopyTypeArgs()
 	c.updateEnumTags()
@@ -450,7 +466,7 @@ func (s *scope) bind(b *Binding) {
 	s.bindings[b.Name] = b
 }
 
-func New(reg *types.Registry) *Checker {
+func New(reg *types.Registry) *Checker { //nolint:funlen // one initializer per field
 	return &Checker{
 		reg: reg,
 		info: &Info{
@@ -498,6 +514,12 @@ func New(reg *types.Registry) *Checker {
 		typeParamCopies:    map[*hir.Fun][]TypeParamCopy{},
 		genericUses:        nil,
 		shapeUses:          nil,
+		copySeq:            0,
+		nameUses:           map[*Binding]int{},
+		countedUses:        map[hir.Node]bool{},
+		loops:              0,
+		bindingLoops:       map[*Binding]int{},
+		pendingMoves:       nil,
 		module:             "",
 		typeParams:         map[hir.Node][]*types.Type{},
 		typeParamsResolved: map[hir.Node]bool{},
@@ -528,6 +550,7 @@ func (c *Checker) Diagnostics() base.Diagnostics { return c.diags }
 func (c *Checker) CheckModules(mods ...*hir.Module) {
 	c.checkModules(mods...)
 	c.checkDemandedPreludeBodies()
+	c.settleMoves(0)
 	c.completeTypeParamCopies()
 	c.reportNocopyTypeArgs()
 	c.updateEnumTags()
@@ -573,6 +596,7 @@ func (c *Checker) CheckProgram(prelude *hir.Module, mods []*hir.Module, program 
 	c.checkModules(program)
 	c.leaveScope()
 	c.checkDemandedPreludeBodies()
+	c.settleMoves(0)
 	c.completeTypeParamCopies()
 	c.reportNocopyTypeArgs()
 	c.updateEnumTags()
@@ -830,6 +854,7 @@ func (c *Checker) bindAt(span base.Span, b *Binding) {
 		c.errorAt(span, "symbol already defined: %s", b.Name)
 		return
 	}
+	c.bindingLoops[b] = c.loops
 	c.scope.bind(b)
 }
 
@@ -1818,6 +1843,9 @@ const (
 	// intrinsics whose MIR nodes carry the type argument's variant set.
 	BuiltinEnumVariants
 	BuiltinEnumFromTag
+	// BuiltinReplace is std.mem's replace(place, value): the old value is
+	// read out of the place and the new one stored in its stead.
+	BuiltinReplace
 )
 
 // resolveArenaBuiltinKind identifies the prelude's arena intrinsics by their
@@ -2373,10 +2401,14 @@ func (c *Checker) checkFunBody(d *hir.Fun) {
 		c.genericParams = append(c.genericParams, c.info.FunTypeParams[d])
 	}
 	// The body opens a scope of its own so a local may shadow a parameter.
+	pending := len(c.pendingMoves)
 	got, bodyOK := c.check(d.Body, sig.Return)
 	if bodyOK {
 		c.checkNocopyReturn(findLastExprOrBlock(d.Body))
 	}
+	// The parameters and every name the body declares are named only inside
+	// the body, so how often each one is named is known now.
+	c.settleMoves(pending)
 	if generic {
 		c.genericFun--
 		c.genericParams = c.genericParams[:len(c.genericParams)-1]

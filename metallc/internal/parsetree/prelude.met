@@ -1259,14 +1259,14 @@ pub fun Option.hash<U HasHash>(o Option<U>) U64 {
     }
 }
 
-pub fun Option.is_none(o Option) Bool {
+pub fun Option.is_none(o &Option) Bool {
     match o {
         case None: true
         else: false
     }
 }
 
-pub fun Option.is_some(o Option) Bool {
+pub fun Option.is_some(o &Option) Bool {
     match o {
         case None: false
         else: true
@@ -1313,14 +1313,14 @@ pub fun Result.hash<U HasHash>(r Result<U>) U64 {
     } 
 }
 
-pub fun Result.is_err(r Result) Bool {
+pub fun Result.is_err(r &Result) Bool {
     match r {
     case Err: true
     else: false
     }
 }
 
-pub fun Result.is_ok(r Result) Bool {
+pub fun Result.is_ok(r &Result) Bool {
     match r {
     case Err: false
     else: true

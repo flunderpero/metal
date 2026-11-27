@@ -23,11 +23,13 @@ import (
 //	std.enums   the variants and from_tag intrinsics
 //	std.os      args, which reads what main's prologue stored
 //	std.debug   location, which is the call site's own span
+//	std.mem     replace, which moves a value out of a place
 type Intrinsics struct {
 	FFI   *hir.Module
 	Enums *hir.Module
 	OS    *hir.Module
 	Debug *hir.Module
+	Mem   *hir.Module
 }
 
 // Lower turns the checked program into MIR. The prelude contributes only its
@@ -90,6 +92,7 @@ func Lower( //nolint:funlen // linear declaration and lowering phases
 	lw.registerEnumsBuiltins(intrinsics.Enums)
 	lw.registerOSBuiltins(intrinsics.OS)
 	lw.registerDebugBuiltins(intrinsics.Debug)
+	lw.registerMemBuiltins(intrinsics.Mem)
 	lw.lowerEnumTables()
 	for _, d := range prelude.Decls {
 		if g, isGlobal := d.(*hir.GlobalLet); isGlobal {
@@ -539,6 +542,18 @@ func (lw *mirLowerer) registerEnumsBuiltins(enums *hir.Module) {
 			lw.builtins[fun] = check.BuiltinEnumVariants
 		case "from_tag":
 			lw.builtins[fun] = check.BuiltinEnumFromTag
+		}
+	}
+}
+
+// registerMemBuiltins assigns the interception kind to std.mem's replace.
+func (lw *mirLowerer) registerMemBuiltins(mem *hir.Module) {
+	if mem == nil {
+		return
+	}
+	for _, d := range mem.Decls {
+		if fun, isFun := d.(*hir.Fun); isFun && fun.Owner.Name == "" && fun.Name.Name == "replace" {
+			lw.builtins[fun] = check.BuiltinReplace
 		}
 	}
 }
@@ -2565,6 +2580,26 @@ func (lw *mirLowerer) lowerBuiltinCall(e *hir.Call, kind check.BuiltinKind) Expr
 			Place: &DerefPlace{newNode(value.Type(), e.Origin()), lw.lowerExpr(args[0])},
 			Value: value,
 		}
+	case check.BuiltinReplace:
+		// Both arguments are evaluated before the place is read, as they
+		// would be for a call.
+		t := lw.lookupType(e)
+		o := e.Origin()
+		ref := lw.lowerExpr(args[0])
+		refLocal := lw.declareTemp(ref.Type(), o)
+		newLocal := lw.declareTemp(t, o)
+		oldLocal := lw.declareTemp(t, o)
+		local := func(l *Local) Place { return &LocalPlace{newNode(l.Type, o), l} }
+		load := func(p Place) Expr { return &Load{newNode(p.Type(), o), p} }
+		target := func() Place { return &DerefPlace{newNode(t, o), load(local(refLocal))} }
+		store := func(p Place, v Expr) Expr { return &Store{node: newNode(lw.reg.Void, o), Place: p, Value: v} }
+		return &Block{node: n, Scope: false, Exprs: []Expr{
+			store(local(refLocal), ref),
+			store(local(newLocal), lw.lowerExpr(args[1])),
+			store(local(oldLocal), load(target())),
+			store(target(), load(local(newLocal))),
+			load(local(oldLocal)),
+		}}
 	case check.BuiltinPtrOffset:
 		return &PtrOffset{node: n, Ptr: lw.lowerExpr(args[0]), Offset: lw.lowerExpr(args[1])}
 	case check.BuiltinPtrAsSlice:

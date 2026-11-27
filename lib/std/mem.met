@@ -125,6 +125,15 @@ pub fun PoolIterHandle.to_handle(ph PoolIterHandle) PoolHandle<T> {
     PoolHandle(ph.pool, ph.index, ph.pool.slot_gen[ph.index])
 }
 
+--- Put `value` into `place` and return what `place` held before.
+
+    This is how a nocopy value gets out of a place that goes on existing,
+    such as a field or a slice element: the place never stops holding a
+    value, so the old one has no second owner. ---
+pub fun replace<T>(place &mut T, value T) T {
+    panic("implemented by the compiler")
+}
+
 --- Fill the whole memory the slice occupies with zeros.
     
     It is guaranteed that the compiler will not eliminate the writes
