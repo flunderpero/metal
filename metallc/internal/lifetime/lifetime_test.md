@@ -5645,6 +5645,311 @@ test.met:6:9: reference escaping its allocation scope (via mutation of outer var
         }
 ```
 
+## What is read through a `noescape` result may go back into the object
+
+A `noescape` result is a borrowed view of an object. The reference dies with
+the block of the call. What is read through it may be stored back into the
+object, which is everything the reference reaches, and nowhere else.
+
+**a field read through a `noescape` result may be written to another field of the same object**
+
+`v.a` and `v.b` are read through the result of `view` and written back into
+the `Pair` they came from.
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    fun view(p &mut Pair) noescape &mut Pair { p }
+    fun swap(p &mut Pair) void {
+        let v = view(p)
+        let tmp = v.a
+        v.a = v.b
+        v.b = tmp
+    }
+}
+```
+
+```error
+```
+
+**it may be written into what the object points at**
+
+`v.shared` is reached through `v`, so `v.extra` stays inside the object there.
+
+```metall
+{
+    struct Shared { back &Int }
+    struct Obj {
+        extra &Int
+        shared &mut Shared
+    }
+    fun view(o &mut Obj) noescape &mut Obj { o }
+    fun link(o &mut Obj) void {
+        let v = view(o)
+        v.shared.back = v.extra
+    }
+}
+```
+
+```error
+```
+
+**such a write is still held to how long the parts of the object live**
+
+`link` is fine on its own. In `f`, `local.extra` points at `tmp` and `s`
+outlives `tmp`, so the write would leave `s.back` pointing at storage that is
+gone.
+
+```metall
+{
+    struct Shared { back &Int }
+    struct Obj {
+        extra &Int
+        shared &mut Shared
+    }
+    fun view(o &mut Obj) noescape &mut Obj { o }
+    fun link(o &mut Obj) void {
+        let v = view(o)
+        v.shared.back = v.extra
+    }
+    fun f(s &mut Shared) void {
+        let tmp = 7
+        mut local = Obj(&tmp, s)
+        link(&mut local)
+    }
+}
+```
+
+```error
+test.met:14:25: reference escaping its allocation scope (via mutation of outer variable)
+            let tmp = 7
+            mut local = Obj(&tmp, s)
+                            ^^^^
+            link(&mut local)
+    trace:
+      test.met:14:25: borrowed here
+                mut local = Obj(&tmp, s)
+                                ^^^^
+      test.met:14:9: stored into `local` here
+                mut local = Obj(&tmp, s)
+                ^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:15:14: passed to `test.__stmt.link` here
+                link(&mut local)
+                     ^^^^^^^^^^
+      test.met:15:9: escapes here
+                link(&mut local)
+                ^^^^^^^^^^^^^^^^
+```
+
+**a method may allocate in the object's arena and keep the result in the object**
+
+`write` allocates in `w.@a` and stores the slice into `w.d`. Called through
+the `noescape` result `v`, both belong to the one `Writer`.
+
+```metall
+{
+    struct Data { bytes []U8 }
+    struct Writer {
+        @a Arena
+        d &mut Data
+    }
+    fun Writer.write(w &mut Writer) void {
+        w.d.bytes = w.@a.slice(4, U8(65))
+    }
+    fun view(w &mut Writer) noescape &mut Writer { w }
+    fun fill(w &mut Writer) void {
+        let v = view(w)
+        v.write()
+    }
+}
+```
+
+```error
+```
+
+**an element read through a `noescape` slice may be written to another element**
+
+```metall
+{
+    fun view(xs []mut &Int) noescape []mut &Int { xs }
+    fun swap(xs []mut &Int) void {
+        let v = view(xs)
+        let tmp = v[0]
+        v[0] = v[1]
+        v[1] = tmp
+    }
+}
+```
+
+```error
+```
+
+**it may not be written into another object**
+
+`other` is not the `Pair` that `v.a` was read from.
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    fun view(p &mut Pair) noescape &mut Pair { p }
+    fun leak(p &mut Pair, other &mut Pair) void {
+        let v = view(p)
+        other.a = v.a
+    }
+}
+```
+
+```error
+test.met:9:9: reference escaping its allocation scope (via mutation of outer variable)
+            let v = view(p)
+            other.a = v.a
+            ^^^^^^^^^^^^^
+        }
+```
+
+**a destination that may be another object is rejected**
+
+`dst` is the object or `other`, depending on `flag`.
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    fun view(p &mut Pair) noescape &mut Pair { p }
+    fun leak(p &mut Pair, other &mut Pair, flag Bool) void {
+        let v = view(p)
+        let dst = if flag { v } else { other }
+        dst.a = v.b
+    }
+}
+```
+
+```error
+test.met:10:9: reference escaping its allocation scope (via mutation of outer variable)
+            let dst = if flag { v } else { other }
+            dst.a = v.b
+            ^^^^^^^^^^^
+        }
+```
+
+**a reference into the object itself may not be stored, not even into what the object points at**
+
+`&v.n` is good for this block only, like `v`. `v.shared` would keep it for
+longer.
+
+```metall
+{
+    struct Shared { back &Int }
+    struct Obj {
+        n Int
+        shared &mut Shared
+    }
+    fun view(o &mut Obj) noescape &mut Obj { o }
+    fun pin(o &mut Obj) void {
+        let v = view(o)
+        v.shared.back = &v.n
+    }
+}
+```
+
+```error
+test.met:10:25: reference escaping its allocation scope (via mutation of outer variable)
+            let v = view(o)
+            v.shared.back = &v.n
+                            ^^^^
+        }
+    trace:
+      test.met:9:9: stored into `v` here
+                let v = view(o)
+                ^^^^^^^^^^^^^^^
+      test.met:10:9: escapes here
+                v.shared.back = &v.n
+                ^^^^^^^^^^^^^^^^^^^^
+```
+
+**a method that keeps a reference to its receiver cannot be called through a `noescape` result**
+
+`pin` stores `&o.n` into `o.shared`, which is the store of the case before.
+
+```metall
+{
+    struct Shared { back &Int }
+    struct Obj {
+        n Int
+        shared &mut Shared
+    }
+    fun Obj.pin(o &mut Obj) void {
+        o.shared.back = &o.n
+    }
+    fun view(o &mut Obj) noescape &mut Obj { o }
+    fun f(o &mut Obj) void {
+        let v = view(o)
+        v.pin()
+    }
+}
+```
+
+```error
+test.met:13:9: reference escaping its allocation scope (via mutation of outer variable)
+            let v = view(o)
+            v.pin()
+            ^^^^^^^
+        }
+    trace:
+      test.met:12:9: stored into `v` here
+                let v = view(o)
+                ^^^^^^^^^^^^^^^
+      test.met:13:9: passed to `test.__stmt.Obj.pin` here
+                v.pin()
+                ^
+      test.met:13:9: escapes here
+                v.pin()
+                ^^^^^^^
+```
+
+**memory nobody can see is no part of the object**
+
+`h.a` points into memory an extern handed back, and so does `other`. To the
+compiler all such memory is one piece, but `other` is another `Holder` and no
+part of `h`.
+
+```metall module
+struct Holder {
+    a &Int
+}
+
+extern fun get_int() &Int
+extern fun get_holder() &mut Holder
+
+fun Holder.view(h &mut Holder) noescape &mut Holder {
+    h
+}
+
+fun main() void {
+    let first = unsafe get_int()
+    mut h = Holder(first)
+    let other = unsafe get_holder()
+    let v = h.view()
+    other.a = v.a
+}
+```
+
+```error
+test.met:17:5: reference escaping its allocation scope (via mutation of outer variable)
+        let v = h.view()
+        other.a = v.a
+        ^^^^^^^^^^^^^
+    }
+```
+
 ## Generic instantiation
 
 A generic function is checked once for every set of type arguments it is called
@@ -8274,6 +8579,377 @@ parameter where `with_writer` has only one.
     fun write_into(sw &mut StrWriter, fill fun(noescape &mut StrWriter) void) void {
         fill(sw)
     }
+}
+```
+
+```error
+```
+
+## What a fun value may do with a `noescape` argument
+
+A call through a fun value cannot see the body. Of a `noescape` argument it
+counts on two things and no more: the body may have allocated in an arena the
+argument reaches, and the struct the argument points at may hold its
+references in other fields than before. A body that stores a reference it got
+through a `noescape` parameter back into that parameter in any other way is
+rejected, because no caller would hear of that store.
+
+**a closure may grow a `noescape` argument**
+
+`w.d.bytes` gets a slice allocated in `w.@a`. `d` and `@a` are both handed to
+`grow`, so neither is known to die before the other.
+
+```metall
+{
+    struct Data { bytes []U8 }
+    struct Writer {
+        @a Arena
+        d &mut Data
+    }
+    fun fill(f fun(noescape &mut Writer) void, w &mut Writer) void {
+        f(w)
+    }
+    fun grow(d &mut Data, @a Arena) void {
+        mut w = Writer(@a, d)
+        fill(fun(w &mut Writer) void {
+            w.d.bytes = w.@a.slice(4, U8(65))
+        }, &mut w)
+    }
+}
+```
+
+```error
+```
+
+**a call counts on the closure having grown it**
+
+`leak` cannot see what `f` does, so `d` may hold a slice from `w.@a` after
+`fill`. That arena dies with `leak` and `d` does not.
+
+```metall
+{
+    struct Data { bytes []U8 }
+    struct Writer {
+        @a Arena
+        d &mut Data
+    }
+    fun fill(f fun(noescape &mut Writer) void, w &mut Writer) void {
+        f(w)
+    }
+    fun leak(f fun(noescape &mut Writer) void, d &mut Data) void {
+        let @a = Arena()
+        mut w = Writer(@a, d)
+        fill(f, &mut w)
+    }
+}
+```
+
+```error
+test.met:13:9: reference escaping its allocation scope (via mutation of outer variable)
+            mut w = Writer(@a, d)
+            fill(f, &mut w)
+            ^^^^^^^^^^^^^^^
+        }
+    trace:
+      test.met:11:18: arena created here
+                let @a = Arena()
+                         ^^^^^^^
+      test.met:11:9: stored into `@a` here
+                let @a = Arena()
+                ^^^^^^^^^^^^^^^^
+      test.met:12:9: stored into `w` here
+                mut w = Writer(@a, d)
+                ^^^^^^^^^^^^^^^^^^^^^
+      test.met:13:17: passed to `test.__stmt.fill` here
+                fill(f, &mut w)
+                        ^^^^^^
+      test.met:13:9: escapes here
+                fill(f, &mut w)
+                ^^^^^^^^^^^^^^^
+```
+
+**a closure may not store a reference from the argument back into the argument**
+
+The closure stores `o.extra` into what `o.shared` points at. Whether that
+`Shared` dies before the `Int` does, only a caller knows, and a caller of
+`apply` cannot see the store.
+
+```metall
+{
+    struct Shared { back &Int }
+    struct Obj {
+        extra &Int
+        shared &mut Shared
+    }
+    fun apply(f fun(noescape &mut Obj) void, o &mut Obj) void {
+        f(o)
+    }
+    fun link(o &mut Obj) void {
+        apply(fun(o &mut Obj) void {
+            o.shared.back = o.extra
+        }, o)
+    }
+}
+```
+
+```error
+test.met:11:19: a closure must not store a reference it got through noescape parameter "o" back into "o"
+        fun link(o &mut Obj) void {
+            apply(fun(o &mut Obj) void {
+                      ^^^^^^^^^^
+                o.shared.back = o.extra
+```
+
+**a reference to the argument itself is no different**
+
+```metall
+{
+    struct Shared { back &Int }
+    struct Obj {
+        n Int
+        shared &mut Shared
+    }
+    fun apply(f fun(noescape &mut Obj) void, o &mut Obj) void {
+        f(o)
+    }
+    fun pin(o &mut Obj) void {
+        apply(fun(o &mut Obj) void {
+            o.shared.back = &o.n
+        }, o)
+    }
+}
+```
+
+```error
+test.met:11:19: a closure must not store a reference it got through noescape parameter "o" back into "o"
+        fun pin(o &mut Obj) void {
+            apply(fun(o &mut Obj) void {
+                      ^^^^^^^^^^
+                o.shared.back = &o.n
+```
+
+**a reference found deeper in the argument may not go into its struct either**
+
+`o.extra` would come to point at what `o.shared.back` points at. That cannot
+dangle, but a caller would go on taking `o.extra` for what it stored there
+itself.
+
+```metall
+{
+    struct Shared { back &Int }
+    struct Obj {
+        extra &Int
+        shared &mut Shared
+    }
+    fun apply(f fun(noescape &mut Obj) void, o &mut Obj) void {
+        f(o)
+    }
+    fun unlink(o &mut Obj) void {
+        apply(fun(o &mut Obj) void {
+            o.extra = o.shared.back
+        }, o)
+    }
+}
+```
+
+```error
+test.met:11:19: a closure must not store a reference it got through noescape parameter "o" back into "o"
+        fun unlink(o &mut Obj) void {
+            apply(fun(o &mut Obj) void {
+                      ^^^^^^^^^^
+                o.extra = o.shared.back
+```
+
+**a closure may hand a reference from one field of the argument to another**
+
+The struct `p` points at held both references before, so it holds nothing new.
+
+```metall
+{
+    struct Inner { back &Int }
+    struct Pair {
+        a &mut Inner
+        b &mut Inner
+    }
+    fun apply(f fun(noescape &mut Pair) void, p &mut Pair) void {
+        f(p)
+    }
+    fun trade(p &mut Pair) void {
+        apply(fun(p &mut Pair) void {
+            p.a = p.b
+        }, p)
+    }
+}
+```
+
+```error
+```
+
+**a call counts on the fields having traded places**
+
+`leak` cannot see what `f` does, so `p.a` may be `long` after `apply`, and
+`long` outlives `tmp`.
+
+```metall
+{
+    struct Inner { back &Int }
+    struct Pair {
+        a &mut Inner
+        b &mut Inner
+    }
+    fun apply(f fun(noescape &mut Pair) void, p &mut Pair) void {
+        f(p)
+    }
+    fun leak(f fun(noescape &mut Pair) void, long &mut Inner, zero &Int) void {
+        mut scratch = Inner(zero)
+        mut p = Pair(&mut scratch, long)
+        apply(f, &mut p)
+        let tmp = 7
+        p.a.back = &tmp
+    }
+}
+```
+
+```error
+test.met:15:20: reference escaping its allocation scope (via mutation of outer variable)
+            let tmp = 7
+            p.a.back = &tmp
+                       ^^^^
+        }
+```
+
+**what a closure allocates may not hold a reference to the argument itself**
+
+Allocating in `o.@a` is fine, and so is storing the `Box` into `o.shared`. But
+the `Box` holds `&o.n`, and the struct `o` points at may die before the arena
+does.
+
+```metall
+{
+    struct Box { n &Int }
+    struct Shared { keep &Box }
+    struct Obj {
+        n Int
+        @a Arena
+        shared &mut Shared
+    }
+    fun apply(f fun(noescape &mut Obj) void, o &mut Obj) void {
+        f(o)
+    }
+    fun pin(o &mut Obj) void {
+        apply(fun(o &mut Obj) void {
+            o.shared.keep = o.@a.new(Box(&o.n))
+        }, o)
+    }
+}
+```
+
+```error
+test.met:13:19: a closure must not store a reference it got through noescape parameter "o" back into "o"
+        fun pin(o &mut Obj) void {
+            apply(fun(o &mut Obj) void {
+                      ^^^^^^^^^^
+                o.shared.keep = o.@a.new(Box(&o.n))
+```
+
+**a named function used as a fun value is held to the same**
+
+`link(o)` is fine: that call sees what `link` does. Passed to `apply`, `link`
+is a fun value like any closure.
+
+```metall
+{
+    struct Shared { back &Int }
+    struct Obj {
+        extra &Int
+        shared &mut Shared
+    }
+    fun apply(f fun(noescape &mut Obj) void, o &mut Obj) void {
+        f(o)
+    }
+    fun link(o noescape &mut Obj) void {
+        o.shared.back = o.extra
+    }
+    fun f(o &mut Obj) void {
+        link(o)
+        apply(link, o)
+    }
+}
+```
+
+```error
+test.met:15:15: `test.__stmt.link` stores a reference it got through its noescape parameter "o" back into "o", so it cannot be a fun value
+            link(o)
+            apply(link, o)
+                  ^^^^
+        }
+```
+
+**nor can it be a fun value whose type does not say `noescape`**
+
+`link` has the type `fun(noescape &mut Obj) void` wherever it is used, and
+every value of that type has to keep what the type says.
+
+```metall
+{
+    struct Shared { back &Int }
+    struct Obj {
+        extra &Int
+        shared &mut Shared
+    }
+    fun apply(f fun(&mut Obj) void, o &mut Obj) void {
+        f(o)
+    }
+    fun link(o noescape &mut Obj) void {
+        o.shared.back = o.extra
+    }
+    fun f(o &mut Obj) void {
+        apply(link, o)
+    }
+}
+```
+
+```error
+test.met:14:15: `test.__stmt.link` stores a reference it got through its noescape parameter "o" back into "o", so it cannot be a fun value
+        fun f(o &mut Obj) void {
+            apply(link, o)
+                  ^^^^
+        }
+```
+
+**a call through a fun value does not assume such a store**
+
+`s` lives in `main` and `s.back` points at `g0`, which lives longer. The
+closure only counts, and `apply` does not assume it stored one into the other,
+so `main` compiles.
+
+```metall module
+struct Shared {
+    back &Int
+}
+
+struct Obj {
+    count Int
+    extra &Int
+    shared &mut Shared
+}
+
+let g0 = 0
+
+fun apply(f fun(noescape &mut Obj) void, o &mut Obj) void {
+    f(o)
+}
+
+fun count(s &mut Shared, long &Int) void {
+    mut local = Obj(0, long, s)
+    apply(fun(o &mut Obj) void {
+        o.count += 1
+    }, &mut local)
+}
+
+fun main() void {
+    mut s = Shared(&g0)
+    count(&mut s, &g0)
 }
 ```
 

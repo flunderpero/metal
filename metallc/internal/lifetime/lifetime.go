@@ -179,6 +179,25 @@
 //
 // A `noescape` parameter is checked on the solved effects.
 //
+// A `noescape` result is a borrowed view of an object. The reference dies
+// with the block the call sits in, and what is read through it may be stored
+// back into the object it points at and nowhere else.
+//
+//	let s = names.as_slice()
+//	s[0] = s[1]          -- back into the list: fine
+//	keep = s[1]          -- out of the list: rejected
+//
+// A call through a fun value cannot see the body. Of a `noescape` argument it
+// assumes two things and no more: the storage the argument points at may hold
+// its references in other places than before, and the body may have allocated
+// in an arena the argument reaches. A fun value's body that stores a reference
+// it got through a `noescape` parameter back into that parameter in any other
+// way is rejected.
+//
+//	fun(p noescape &mut Pair) void { p.a = p.b }                 -- fine
+//	fun(l noescape &mut List) void { l.push(1) }                 -- fine
+//	fun(o noescape &mut Obj) void { o.shared.back = o.extra }    -- rejected
+//
 // Union tag stability is the one rule here that is not about storage
 // outliving a reference. A `case A &mut x` binding reads the matched storage
 // AS the variant the arm selected, so the tag has to stay put while the
@@ -236,6 +255,7 @@ func Analyze(prog *mir.Program) base.Diagnostics {
 		reported:    map[reportKey]bool{},
 		diags:       nil,
 		allocations: map[mir.Expr]*allocation{},
+		unseen:      &allocation{id: -1, t: nil},
 	}
 	var funs []*mir.Fun
 	if prog.ConstInit != nil {
@@ -273,6 +293,9 @@ type analysis struct {
 	diags    base.Diagnostics
 	// Every expression met so far that allocates in an arena.
 	allocations map[mir.Expr]*allocation
+	// What a body nobody can see allocated in an arena it was handed. One
+	// name for all of them keeps what callers replay small.
+	unseen *allocation
 }
 
 // An expression that allocates in an arena. What it allocated keeps this name
@@ -346,22 +369,26 @@ type Region struct {
 	// Whether the env (kindEnv) belongs to the closure an f-string was lowered
 	// to. A report then speaks of the f-string, which is what was written.
 	fstring bool
+	// What the `noescape` result points at whose content this region stands
+	// for (kindConfinedRead).
+	object Regions
 }
 
 type regionKind uint8
 
 const (
-	kindSlot     regionKind = iota // a local's slot
-	kindTemp                       // an array value only a subslice ever names
-	kindArena                      // an arena, which its handle points at
-	kindAlloc                      // what one expression allocated in an arena
-	kindEnv                        // a closure's captures, as its maker sees them
-	kindContext                    // a closure's captures, as its own body sees them
-	kindConfined                   // a `noescape` call result
-	kindArm                        // the arm a by-reference match binding lives in
-	kindCaller                     // caller storage behind a parameter
-	kindGlobal                     // a module-level let
-	kindUnknown                    // memory nobody can see
+	kindSlot         regionKind = iota // a local's slot
+	kindTemp                           // an array value only a subslice ever names
+	kindArena                          // an arena, which its handle points at
+	kindAlloc                          // what one expression allocated in an arena
+	kindEnv                            // a closure's captures, as its maker sees them
+	kindContext                        // a closure's captures, as its own body sees them
+	kindConfined                       // a `noescape` call result
+	kindConfinedRead                   // what was read through a `noescape` call result
+	kindArm                            // the arm a by-reference match binding lives in
+	kindCaller                         // caller storage behind a parameter
+	kindGlobal                         // a module-level let
+	kindUnknown                        // memory nobody can see
 )
 
 func (a *analysis) newRegion(kind regionKind, scope *mir.Block) *Region {
@@ -370,6 +397,7 @@ func (a *analysis) newRegion(kind regionKind, scope *mir.Block) *Region {
 		id: a.regions, kind: kind, scope: scope,
 		at:   slot{index: -1, part: 0, behind: 0, depth: 0, alloc: nil, allocPart: 0},
 		path: nil, whole: nil, reach: Regions{}, anchor: nil, boundBy: nil, fstring: false,
+		object: nil,
 	}
 }
 
@@ -866,6 +894,21 @@ func (g *graph) reach(e mir.Expr) Regions { //nolint:gocyclo,funlen // one case 
 	case *mir.ClosureMake:
 		return g.reachClosureMake(e)
 	case *mir.FunValue:
+		// A call through the value cannot see the body, so the body is held
+		// to what such a call assumes of a `noescape` argument. The value
+		// has its function's type wherever it ends up, so it is held to that
+		// even where the fun type asked for does not say `noescape`. A
+		// function with no body is foreign and has none to hold to it.
+		if callee := g.graphs[e.Fun]; g.report && callee != nil {
+			for i, p := range e.Fun.Params {
+				if e.Fun.IsNoescape(i) && callee.effects.storesBackInto(i) {
+					g.reportAt(e.Span(), fmt.Sprintf(
+						"`%s` stores a reference it got through its noescape parameter %q back into %q, "+
+							"so it cannot be a fun value",
+						e.Fun.Name, p.Name, p.Name), nil)
+				}
+			}
+		}
 		// A named fun captures nothing, so its value points at no storage.
 		return Regions{}
 	case *mir.ArenaCreate:
@@ -1103,10 +1146,17 @@ func (g *graph) borrow(storage Regions, span base.Span, narrate bool) Regions {
 //	    keep = &z     -- the slot of z dies before the slot of keep: rejected
 //	}
 //
-// The rule has no exceptions. A global and memory behind an ffi pointer are
-// storage no Metall declaration describes, and they outlive every block, so
-// the rule already lets every long-lived value land there and no short-lived
-// one.
+// A global and memory behind an ffi pointer are storage no Metall declaration
+// describes, and they outlive every block, so the rule already lets every
+// long-lived value land there and no short-lived one.
+//
+// The rule has one exception. What was read through a `noescape` result may
+// be stored into the object the result points at, however long that lives,
+// because there it has not left the object.
+//
+//	let s = names.as_slice()    -- a `noescape` slice of a list of Str
+//	s[0] = s[1]                 -- an element goes back into the list: fine
+//	out.* = s[1]                -- an element leaves the list: rejected
 //
 // A store that is rejected does not happen: only what passes the check joins
 // the destination's reach. That is what keeps one bad store from being
@@ -1124,10 +1174,22 @@ func (g *graph) store(dst, val Regions, channel string, site base.Span, step str
 				kept[x] = val[x]
 				continue
 			}
-			if g.report && !reported {
-				g.escape(x, val[x], channel, site)
-				reported = true
+			if !g.report || reported {
+				continue
 			}
+			// What was read through a `noescape` result goes back into the
+			// object it was read from. It is the object's own again there, so
+			// the destination keeps only where it really points, and there is
+			// nothing to report. Memory nobody can see and the module's lets
+			// are no part of any object, though an object may point there:
+			// each is one region standing for everything of its kind.
+			if x.kind == kindConfinedRead && d != g.unknown && d != g.global {
+				if _, own := x.object.reachable()[d]; own {
+					continue
+				}
+			}
+			g.escape(x, val[x], channel, site)
+			reported = true
 		}
 		if step != "" {
 			kept = kept.step(site, step)
@@ -1508,7 +1570,7 @@ func (g *graph) apply(site mir.Expr, f *mir.Fun, args []Reach, spans []base.Span
 		g.lump(named(target))
 	}
 	if f.NoescapeReturn && carries(site.Type()) {
-		confined := g.confine(site)
+		confined := g.confine(site, out.all())
 		for j := range out {
 			out[j].add(confined)
 		}
@@ -1570,7 +1632,8 @@ type narration struct {
 // captured into an argument. So what its captures point at is in play for the
 // result alone, and only the arguments' own types say where a write can land.
 //
-// A `noescape` parameter is written through but not read. The result also
+// A `noescape` parameter is written through and read for one thing: the body
+// may grow the object, in an arena the object reaches. The result also
 // reaches unknown memory: an extern function returns memory the language
 // declares eternal, and a fun value may return a closure of its own.
 //
@@ -1600,6 +1663,9 @@ func (g *graph) unknownCall( //nolint:funlen // one linear rule, split by commen
 	// safe way. nil is also an allocator's, which really does take anything.
 	writable := Regions{}
 	holds := map[*Region]*types.Type{}
+	// The storage reached through an allocator, which is what a body can
+	// allocate in.
+	arenas := Regions{}
 	readAny := func(rs Regions) {
 		for x, h := range rs {
 			note(x, h, nil)
@@ -1609,17 +1675,22 @@ func (g *graph) unknownCall( //nolint:funlen // one linear rule, split by commen
 	// it readably after a `noescape` parameter reached it unreadably does, so
 	// the two are different visits.
 	type visitKey struct {
-		t        *types.Type
-		r        *Region
-		readable bool
+		t                *types.Type
+		r                *Region
+		readable, inside bool
 	}
 	seen := map[visitKey]bool{}
-	var visit func(t *types.Type, r *Region, hop *Hop, readable bool)
-	visit = func(t *types.Type, r *Region, hop *Hop, readable bool) {
-		if seen[visitKey{t, r, readable}] {
+	// Whether the walk stays inside one object: memory nobody can see and the
+	// module's lets are no part of it.
+	inObject := false
+	// readable says whether the pointer itself is read, inside whether what
+	// it points at is.
+	var visit func(t *types.Type, r *Region, hop *Hop, readable, inside bool)
+	visit = func(t *types.Type, r *Region, hop *Hop, readable, inside bool) {
+		if seen[visitKey{t, r, readable, inside}] || (inObject && (r == g.unknown || r == g.global)) {
 			return
 		}
-		seen[visitKey{t, r, readable}] = true
+		seen[visitKey{t, r, readable, inside}] = true
 		if readable {
 			note(r, hop, t)
 		}
@@ -1634,12 +1705,13 @@ func (g *graph) unknownCall( //nolint:funlen // one linear rule, split by commen
 			}
 			for _, leaf := range pointerLeaves(elem) {
 				for _, x := range r.reach.sorted() {
-					visit(leaf, x, r.reach[x], readable)
+					visit(leaf, x, r.reach[x], inside, inside)
 				}
 			}
 		case allocator:
 			writable[r] = hop
 			holds[r] = nil
+			arenas[r] = hop
 		case isFunType(t):
 			// A fun value the body received is a value like any other: it can
 			// be handed back whole, so the context travels with it. What the
@@ -1654,7 +1726,7 @@ func (g *graph) unknownCall( //nolint:funlen // one linear rule, split by commen
 		a = a.step(argExprs[i].Span(), steps.passed)
 		for _, leaf := range pointerLeaves(ft.Params[i]) {
 			for _, r := range a.sorted() {
-				visit(leaf, r, a[r], !ft.IsNoescape(i))
+				visit(leaf, r, a[r], !ft.IsNoescape(i), !ft.IsNoescape(i))
 			}
 		}
 	}
@@ -1686,6 +1758,45 @@ func (g *graph) unknownCall( //nolint:funlen // one linear rule, split by commen
 	for _, w := range writable.sorted() {
 		g.store(Regions{w: nil}, fitting(holds[w]), escMutation, site.Span(), steps.stored)
 	}
+	// A `noescape` argument is read for one thing, each argument on its own:
+	// the body may grow the object. What the object reaches may come to point
+	// at something allocated in an arena the object reaches, and what is
+	// allocated there may hold what the object holds. A body storing a
+	// reference from the object back into it in any other way is rejected
+	// where it is written (storesBackInto), so no call has to assume that.
+	//
+	//	fun fill(f fun(noescape &mut StrWriter) void, sw &mut StrWriter) void { f(sw) }
+	//	-- the writer's buffer may be a new one in the writer's arena afterwards
+	all, allAs := read, readAs
+	inObject = true
+	for i, a := range args {
+		if !ft.IsNoescape(i) {
+			continue
+		}
+		read, readAs = Regions{}, map[*Region][]*types.Type{}
+		writable, holds, arenas = Regions{}, map[*Region]*types.Type{}, Regions{}
+		seen = map[visitKey]bool{}
+		for _, leaf := range pointerLeaves(ft.Params[i]) {
+			for _, r := range a.sorted() {
+				visit(leaf, r, a[r], false, true)
+			}
+		}
+		// What the body allocated is storage this call made, in every arena
+		// the object reaches.
+		grown := Regions{}
+		for _, in := range arenas.sorted() {
+			grown[g.allocated(site, g.unseen, in)[0]] = arenas[in]
+		}
+		held := fitting(nil)
+		held.add(grown)
+		g.store(grown, held, escMutation, site.Span(), steps.stored)
+		for _, w := range writable.sorted() {
+			if _, arena := arenas[w]; !arena {
+				g.store(Regions{w: nil}, grown, escMutation, site.Span(), steps.stored)
+			}
+		}
+	}
+	read, readAs = all, allAs
 	// The called value itself. A fun value points at the storage holding its
 	// captures, and a call can hand back what they point at but never that
 	// storage, so the value is read one dereference in. It is read after the
@@ -1713,21 +1824,35 @@ func (g *graph) unknownCall( //nolint:funlen // one linear rule, split by commen
 	}
 	out := fitting(site.Type()).step(site.Span(), steps.returned)
 	if ft.NoescapeReturn {
-		out.add(g.confine(site))
+		out.add(g.confine(site, out))
 	}
 	return out
 }
 
-// A `noescape` result is confined to the block the call sits in: it reaches
-// a region of that block which points at itself, so nothing read out of it
-// gets out either.
+// A `noescape` result is confined to the block the call sits in. It reaches
+// two regions of that block beside the storage it really points at: one for
+// the reference itself, and one for everything read through it, which points
+// at itself so that no number of reads sheds it. The second remembers the
+// object, which is the one place the store rule lets it go.
 //
 //	fun a(h &Holder) noescape &Holder { h }
-//	sink = a(&h).value   -- the field read is confined too: rejected
-func (g *graph) confine(site mir.Expr) Regions {
+//	sink = a(&h).value         -- the field read is confined too: rejected
+//	a(&h).other = a(&h).value  -- it goes back into the same Holder: fine
+func (g *graph) confine(site mir.Expr, result Regions) Regions {
 	r := g.regionAt(site, kindConfined, g.cur)
-	r.reach[r] = nil
+	read := g.regionAt(confinedRead{site}, kindConfinedRead, g.cur)
+	if read.object == nil {
+		read.object = Regions{}
+	}
+	read.object.add(result)
+	r.reach[read] = nil
+	read.reach[read] = nil
 	return Regions{r: nil}
+}
+
+// Names the content of the `noescape` result one call site makes.
+type confinedRead struct {
+	site mir.Expr
 }
 
 // Storage a by-reference match reads as one variant, open for as long as the
@@ -1852,6 +1977,57 @@ type FunEffects struct {
 	size  int
 }
 
+// Reports whether the body stores a reference it got through parameter i back
+// into storage it reached through parameter i.
+//
+//	struct Obj { extra &Int, shared &mut Shared }
+//	fun(o noescape &mut Obj) void { o.shared.back = o.extra }
+//
+// Whether the `Shared` dies before the `Int` does, only a caller knows. A
+// function called by name leaves that to the call, which replays the store
+// against its own lifetimes. A call through a fun value has no body to
+// replay, so a fun value must not hold such a store.
+//
+// Two stores are left out, because every call through a fun value assumes
+// them of a `noescape` argument. The storage the parameter points at may hold
+// a reference it held before in another place:
+//
+//	fun(p noescape &mut Pair) void { p.a = p.b }
+//
+// And what the body allocates in an arena the parameter reaches may hold any
+// reference found behind the parameter, and be pointed at from anywhere
+// behind it:
+//
+//	fun(l noescape &mut List) void { l.push(1) }
+//
+// A reference to the storage the parameter points at is never left out. It
+// dies with the call, so it may not even go into what the body allocates:
+//
+//	fun(o noescape &mut Obj) void { o.shared.keep = o.@a.new(Box(&o.n)) }
+func (eff *FunEffects) storesBackInto(i int) bool {
+	for target, srcs := range eff.Writes {
+		if target.index != i {
+			continue
+		}
+		for src := range srcs {
+			if src.index != i || src.alloc != nil {
+				continue
+			}
+			if src.depth == 0 {
+				return true
+			}
+			if target.alloc != nil {
+				continue
+			}
+			heldBefore := target.depth == 0 && src.depth == 1 && src.part == target.part
+			if !heldBefore {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func newFunEffects(results int) *FunEffects {
 	eff := &FunEffects{
 		Returns: make([]map[slot]bool, results), Writes: map[slot]map[slot]bool{},
@@ -1942,6 +2118,10 @@ func (g *graph) extractEffects() bool {
 //	fun leak(x noescape &Int) &Int { x }
 //	fun keep(dst &mut Box, src noescape &Int) void { dst.* = Box(src) }
 //	fun[&mut sink](v noescape &Int) void { sink.* = v }
+//
+// A store into what the parameter itself reaches is no escape: the caller
+// replays it like any other effect. A closure is called by callers that
+// cannot, so it must not hold such a store (storesBackInto).
 func (g *graph) checkNoescapeParams() {
 	f := g.fun
 	for i := range f.Params {
@@ -1960,6 +2140,11 @@ func (g *graph) checkNoescapeParams() {
 		}
 		if reaches && carries(f.Return) {
 			g.reportAt(span, fmt.Sprintf("noescape parameter %q must not escape through the return value", name), nil)
+		}
+		if f.Closure && g.effects.storesBackInto(i) {
+			g.reportAt(span, fmt.Sprintf(
+				"a closure must not store a reference it got through noescape parameter %q back into %q",
+				name, name), nil)
 		}
 		for _, target := range sortedSlots(g.effects.Writes) {
 			// Slot 0 of a closure is its context, and no parameter of any
