@@ -108,3 +108,20 @@ pub unsafe sync union Handle = Int | Err
     variants: (union_variants
       (simple_type (type_identifier))
       (simple_type (type_identifier)))))
+
+================================================================================
+Union with a leading pipe, one variant per line
+================================================================================
+
+union Foo =
+    | Str
+    | Int
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (union_declaration
+    name: (type_identifier)
+    variants: (union_variants
+      (simple_type (type_identifier))
+      (simple_type (type_identifier)))))

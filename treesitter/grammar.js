@@ -270,7 +270,7 @@ module.exports = grammar({
         $.interp_end,
       ),
 
-    rune_literal: (_) => seq("'", /([^'\\]|\\.|\{[^}]*\})+/, "'"),
+    rune_literal: (_) => seq("'", /([^'\\]|\\.)+/, "'"),
 
     boolean_literal: (_) => choice("true", "false"),
 
@@ -522,6 +522,7 @@ module.exports = grammar({
         field("name", $.type_identifier),
         optional(field("type_parameters", $.type_parameters)),
         "=",
+        optional("|"),
         field("variants", $.union_variants),
       ),
 
@@ -677,11 +678,15 @@ module.exports = grammar({
     // `id.<Int>(x)`, `p.map.<Int>(f)`, or as a value `let f = id.<Int>`. The
     // grammar takes any operand, as `.*` does; the compiler requires a name or
     // member access.
+    //
+    // A type name is a name too, so it may take its arguments this way:
+    // `List.<Int>.new(3)`, `Box.<Int>(x)`. It is no expression on its own, which
+    // is why it is named here.
     instantiation: ($) =>
       prec.left(
         PREC.POSTFIX,
         seq(
-          field("function", $._expression),
+          field("function", choice($._expression, $.type_identifier)),
           ".",
           field("type_arguments", $.type_arguments),
         ),

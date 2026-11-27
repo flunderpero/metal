@@ -331,3 +331,66 @@ fun f() Bool {
       (binary_expression
         (identifier)
         (binary_expression (integer_literal) (integer_literal))))))
+
+================================================================================
+Member of a type that takes its arguments after the separator
+================================================================================
+
+fun f() void { List.<Int>.new(3) }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (function_name (identifier))
+    return_type: (simple_type)
+    body: (block
+      (call_expression
+        callee: (field_access
+          object: (instantiation
+            function: (type_identifier)
+            type_arguments: (type_arguments (simple_type (type_identifier))))
+          field: (identifier))
+        arguments: (argument_list (integer_literal))))))
+
+================================================================================
+Member of a module's type that takes its arguments after the separator
+================================================================================
+
+fun f() void { io.Buffer.<Int>.new(3) }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (function_name (identifier))
+    return_type: (simple_type)
+    body: (block
+      (call_expression
+        callee: (field_access
+          object: (instantiation
+            function: (field_access
+              object: (identifier)
+              field: (type_identifier))
+            type_arguments: (type_arguments (simple_type (type_identifier))))
+          field: (identifier))
+        arguments: (argument_list (integer_literal))))))
+
+================================================================================
+Construction of a type that takes its arguments after the separator
+================================================================================
+
+fun f() void { Box.<Int>(x) }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (function_name (identifier))
+    return_type: (simple_type)
+    body: (block
+      (call_expression
+        callee: (instantiation
+          function: (type_identifier)
+          type_arguments: (type_arguments (simple_type (type_identifier))))
+        arguments: (argument_list (identifier))))))
