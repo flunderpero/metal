@@ -1,0 +1,841 @@
+use std.test
+use std.json
+use std.fmt
+use std.list.List
+use std.map.Map
+
+fun main() void {
+    let @local = Arena()
+
+    let decode_suite = test.Suite.new("decode", @local)
+    decode_suite.test("happy path", fun() {
+        let @local = Arena()
+        let r = try json.decode(bm#"
+            {
+                "string": "value",
+                "int": 42,
+                "float": 1.5,
+                "bool": true,
+                "null": null,
+                "array": [1, 2],
+                "object": {"key": "value"}
+            }
+        "#, @local)
+        try test.eq("value", r.get("string").as_str().or_default("none"))
+        try test.eq(42, r.get("int").as_int().or_default(0))
+        try test.eq(1.5, r.get("float").as_float().or_default(0.0))
+        try test.eq(true, r.get("bool").as_bool().or_default(false))
+        try test.ok(r.get("null").is_null())
+        try test.eq(2, r.get("array").at(1).as_int().or_default(0))
+        try test.eq("value", r.get("object").get("key").as_str().or_default("none"))
+    })
+    decode_suite.test("literals", fun() {
+        let @local = Arena()
+        try test.eq(json.Value(true), try json.decode(b"true", @local))
+        try test.eq(json.Value(false), try json.decode(b"false", @local))
+        try test.eq(json.Value(json.Null()), try json.decode(b"null", @local))
+    })
+    decode_suite.test("integers", fun() {
+        let @local = Arena()
+        try test.eq(json.Value(0), try json.decode(b"0", @local))
+        try test.eq(json.Value(0), try json.decode(b"-0", @local))
+        try test.eq(json.Value(123), try json.decode(b"123", @local))
+        try test.eq(json.Value(-123), try json.decode(b"-123", @local))
+        try test.eq(json.Value(Int.max_value), try json.decode(b"9223372036854775807", @local))
+        try test.eq(json.Value(Int.min_value), try json.decode(b"-9223372036854775808", @local))
+    })
+    -- A fraction or an exponent makes a Float, even when the value is whole.
+    decode_suite.test("floats", fun() {
+        let @local = Arena()
+        try test.eq(json.Value(1.5), try json.decode(b"1.5", @local))
+        try test.eq(json.Value(-0.25), try json.decode(b"-0.25", @local))
+        try test.eq(json.Value(-1500.0), try json.decode(b"-1.5e3", @local))
+        try test.eq(json.Value(100.0), try json.decode(b"1E2", @local))
+        try test.eq(json.Value(100.0), try json.decode(b"1e+2", @local))
+        try test.eq(json.Value(0.01), try json.decode(b"1e-2", @local))
+        try test.eq(json.Value(0.0), try json.decode(b"0e5", @local))
+        try test.eq(json.Value(1.0), try json.decode(b"1.0", @local))
+        try test.eq(json.Value(1.0), try json.decode(b"1e0", @local))
+        -- Too small for a Float rounds to zero. Only too large is an error.
+        try test.eq(json.Value(0.0), try json.decode(b"1e-400", @local))
+    })
+    decode_suite.test("strings", fun() {
+        let @local = Arena()
+        try test.eq(json.Value(""), try json.decode(b#""""#, @local))
+        try test.eq(json.Value("hello"), try json.decode(b#""hello""#, @local))
+        -- Multi-byte UTF-8 is copied through as it is.
+        try test.eq(json.Value("\u{E4}\u{20AC}\u{1F600}"), try json.decode(b"\"\u{E4}\u{20AC}\u{1F600}\"", @local))
+        try test.eq(json.Value("\x7f"), try json.decode(b"\"\x7f\"", @local))
+    })
+    decode_suite.test("escapes", fun() {
+        let @local = Arena()
+        try test.eq(json.Value("\" \\ / \x08 \x0c \n \r \t"), try json.decode(b#""\\" \\\\ \\/ \\b \\f \\n \\r \\t""#, @local))
+        try test.eq(json.Value("a\nb"), try json.decode(b#""a\\nb""#, @local))
+        -- An escaped quote does not end the string.
+        try test.eq(json.Value("say \"hi\""), try json.decode(b#""say \\"hi\\"""#, @local))
+        -- An escaped backslash does not escape the quote after it.
+        try test.eq(json.Value("\\"), try json.decode(b#""\\\\""#, @local))
+        try test.eq(json.Value("\\\""), try json.decode(b#""\\\\\\"""#, @local))
+        -- Escapes and multi-byte UTF-8 in one string.
+        try test.eq(json.Value("\u{E4}\n\u{20AC}"), try json.decode(b"\"\u{E4}\\n\u{20AC}\"", @local))
+    })
+    -- \u escapes cover each length of UTF-8 they turn into, from 1 to 4 bytes.
+    decode_suite.test("unicode escapes", fun() {
+        let @local = Arena()
+        try test.eq(json.Value("\x00"), try json.decode(b#""\\u0000""#, @local))
+        try test.eq(json.Value("A"), try json.decode(b#""\\u0041""#, @local))
+        try test.eq(json.Value("\u{E9}"), try json.decode(b#""\\u00e9""#, @local))
+        try test.eq(json.Value("\u{E9}"), try json.decode(b#""\\u00E9""#, @local))
+        try test.eq(json.Value("\u{20AC}"), try json.decode(b#""\\u20ac""#, @local))
+        try test.eq(json.Value("\u{FFFF}"), try json.decode(b#""\\uffff""#, @local))
+        try test.eq(json.Value("\u{1F600}"), try json.decode(b#""\\ud83d\\ude00""#, @local))
+        -- The lowest and the highest surrogate pair.
+        try test.eq(json.Value("\u{10000}"), try json.decode(b#""\\ud800\\udc00""#, @local))
+        try test.eq(json.Value("\u{10FFFF}"), try json.decode(b#""\\udbff\\udfff""#, @local))
+        try test.eq(json.Value("x\u{1F600}y\u{E9}"), try json.decode(b#""x\\ud83d\\ude00y\\u00e9""#, @local))
+        -- Two escapes in a row are two characters unless they are a surrogate pair.
+        try test.eq(json.Value("AB"), try json.decode(b#""\\u0041\\u0042""#, @local))
+    })
+    decode_suite.test("arrays", fun() {
+        let @local = Arena()
+        let empty = List<json.Value>.new(4, @local)
+        try test.eq(json.Value(empty), try json.decode(b"[]", @local))
+        try test.eq(json.Value(empty), try json.decode(b"[ ]", @local))
+        let r = try json.decode(b#"[1, "two", [3], {}, null, true]"#, @local)
+        try test.eq(json.Value(1), r.at(0))
+        try test.eq(json.Value("two"), r.at(1))
+        try test.eq(json.Value(3), r.at(2).at(0))
+        try test.eq(json.Value(json.Null()), r.at(4))
+        try test.eq(json.Value(true), r.at(5))
+        try test.ok(r.at(6).is_none())
+    })
+    decode_suite.test("objects", fun() {
+        let @local = Arena()
+        let empty = Map<Str, json.Value>.new(8, @local)
+        try test.eq(json.Value(empty), try json.decode(b"{}", @local))
+        try test.eq(json.Value(empty), try json.decode(b"{ }", @local))
+        let r = try json.decode(b#"{"a": {"b": [10, 20]}, "n": null, "s": "x"}"#, @local)
+        try test.eq(json.Value(20), r.get("a").get("b").at(1))
+        try test.eq(json.Value(json.Null()), r.get("n"))
+        try test.eq(json.Value("x"), r.get("s"))
+        match r {
+            case &mut Map<Str, json.Value> m: try test.eq(3, m.len)
+            else: try test.ok(false, "not an object")
+        }
+        -- Names are decoded like any other string.
+        let escaped = try json.decode(b#"{"\\u0061\\n": 1}"#, @local)
+        try test.eq(json.Value(1), escaped.get("a\n"))
+    })
+    -- Whitespace is space, tab, newline and carriage return, before and after every token.
+    decode_suite.test("whitespace", fun() {
+        let @local = Arena()
+        try test.eq(json.Value(1), try json.decode(b" \t\n\r1 \t\n\r", @local))
+        let dense = try json.decode(b#"{"a":[1,2]}"#, @local)
+        let spaced = try json.decode(b" \t\n\r{ \t\n\r\"a\" \t\n\r: \t\n\r[ \t\n\r1 \t\n\r, \t\n\r2 \t\n\r] \t\n\r} \t\n\r", @local)
+        try test.eq(dense, spaced)
+    })
+    -- The input may be a buffer that gets reused, so even a string without
+    -- escapes must be a copy and not a view of the input.
+    decode_suite.test("result does not refer to the input", fun() {
+        let @local = Arena()
+        mut buf = b#"["plain", "esc\\n", {"key": 1}]"#.copy(@local)
+        let r = try json.decode(buf, @local)
+        for i in 0..buf.len {
+            buf[i] = 'x'
+        }
+        try test.eq(json.Value("plain"), r.at(0))
+        try test.eq(json.Value("esc\n"), r.at(1))
+        try test.eq(json.Value(1), r.at(2).get("key"))
+    })
+    -- 512 levels are allowed, so the limit must not cut off a document just at it.
+    -- Arrays and objects each check the limit on their own.
+    decode_suite.test("nesting up to default_max_depth", fun() {
+        let @local = Arena()
+        let array_open = "[".repeat(512, @local)
+        let array_close = "]".repeat(512, @local)
+        let arrays = array_open.concat(array_close, @local)
+        let a = try json.decode(arrays.as_bytes(), @local)
+        try test.not_ok(a.at(0).is_none())
+        let object_open = #"{"a":"#.repeat(512, @local)
+        let object_close = "}".repeat(512, @local)
+        let object_head = object_open.concat("1", @local)
+        let objects = object_head.concat(object_close, @local)
+        let o = try json.decode(objects.as_bytes(), @local)
+        try test.not_ok(o.get("a").is_none())
+    })
+    -- The limit is on how deep values are nested. Arrays and objects next to
+    -- each other must not add up towards it.
+    decode_suite.test("more siblings than default_max_depth", fun() {
+        let @local = Arena()
+        let items = #"[1],[],{"a":1},{},"#.repeat(200, @local)
+        let head = "[".concat(items, @local)
+        let doc = head.concat("0]", @local)
+        let r = try json.decode(doc.as_bytes(), @local)
+        try test.eq(json.Value(0), r.at(800))
+        try test.ok(r.at(801).is_none())
+    })
+    -- A call can set its own limit. Arrays and objects count towards it alike.
+    decode_suite.test("max_depth", fun() {
+        let @local = Arena()
+        let r = try json.decode(b#"[{"a": 1}]"#, @local, max_depth = 2)
+        try test.eq(json.Value(1), r.at(0).get("a"))
+        try test.err(json.decode(b#"[{"a": 1}]"#, @local, max_depth = 1), json.DecodeErr.too_deep)
+        try test.err(json.decode(b#"{"a": [1]}"#, @local, max_depth = 1), json.DecodeErr.too_deep)
+        -- With 0 only a value that is neither an array nor an object is left.
+        try test.eq(json.Value(1), try json.decode(b"1", @local, max_depth = 0))
+        try test.err(json.decode(b"[]", @local, max_depth = 0), json.DecodeErr.too_deep)
+        try test.err(json.decode(b"{}", @local, max_depth = 0), json.DecodeErr.too_deep)
+        -- A negative limit must not turn into no limit at all.
+        try test.err(json.decode(b"[]", @local, max_depth = -1), json.DecodeErr.too_deep)
+        try test.err(json.decode(b"{}", @local, max_depth = -1), json.DecodeErr.too_deep)
+        -- A limit above the default lets a deeper document in.
+        let open = "[".repeat(600, @local)
+        let close = "]".repeat(600, @local)
+        let deep = open.concat(close, @local)
+        let d = try json.decode(deep.as_bytes(), @local, max_depth = 600)
+        try test.not_ok(d.at(0).is_none())
+        try test.err(json.decode(deep.as_bytes(), @local, max_depth = 599), json.DecodeErr.too_deep)
+    })
+    _ = decode_suite.run()
+
+    let accessor_suite = test.Suite.new("accessors", @local)
+    accessor_suite.test("wrong type", fun() {
+        let @local = Arena()
+        let r = try json.decode(b#"{"i": 3, "f": 1.5, "s": "x", "b": true, "n": null, "l": [1]}"#, @local)
+        try test.ok(r.get("i").as_str().is_none())
+        try test.ok(r.get("f").as_int().is_none())
+        -- A whole Float is still not an Int.
+        try test.ok(json.Value(1.0).as_int().is_none())
+        try test.ok(r.get("s").as_int().is_none())
+        try test.ok(r.get("s").as_float().is_none())
+        try test.ok(r.get("n").as_bool().is_none())
+        try test.not_ok(r.get("b").is_null())
+        try test.ok(r.get("l").get("x").is_none())
+        try test.ok(r.get("i").at(0).is_none())
+    })
+    -- A reader asking for a Float gets one for `3` too.
+    accessor_suite.test("as_float() takes integers", fun() {
+        let @local = Arena()
+        let r = try json.decode(b"[3, -3]", @local)
+        try test.eq(3.0, r.at(0).as_float().or_default(0.0))
+        try test.eq(-3.0, r.at(1).as_float().or_default(0.0))
+    })
+    -- A missing name and an explicit `null` are different answers, and both chain on.
+    accessor_suite.test("missing is not null", fun() {
+        let @local = Arena()
+        let r = try json.decode(b#"{"n": null}"#, @local)
+        try test.ok(r.get("n").is_null())
+        try test.not_ok(r.get("n").is_none())
+        try test.not_ok(r.get("missing").is_null())
+        try test.ok(r.get("missing").is_none())
+        try test.ok(r.get("missing").get("deeper").at(3).is_none())
+    })
+    accessor_suite.test("at() out of range", fun() {
+        let @local = Arena()
+        let r = try json.decode(b"[1, 2]", @local)
+        try test.ok(r.at(2).is_none())
+        try test.ok(r.at(-1).is_none())
+    })
+    _ = accessor_suite.run()
+
+    let eq_suite = test.Suite.new("eq", @local)
+    eq_suite.test("same kind", fun() {
+        try test.eq(json.Value("a"), json.Value("a"))
+        try test.neq(json.Value("a"), json.Value("b"))
+        try test.eq(json.Value(1), json.Value(1))
+        try test.neq(json.Value(1), json.Value(2))
+        try test.eq(json.Value(1.5), json.Value(1.5))
+        try test.neq(json.Value(1.5), json.Value(2.5))
+        try test.eq(json.Value(true), json.Value(true))
+        try test.neq(json.Value(true), json.Value(false))
+        try test.eq(json.Value(json.Null()), json.Value(json.Null()))
+        try test.eq(json.Value(None()), json.Value(None()))
+    })
+    -- Values of different kinds are never equal, whichever of the two is asked.
+    eq_suite.test("different kinds", fun() {
+        let @local = Arena()
+        try test.neq(json.Value(1), json.Value(1.0))
+        try test.neq(json.Value(1.0), json.Value(1))
+        try test.neq(json.Value("1"), json.Value(1))
+        try test.neq(json.Value(1), json.Value("1"))
+        try test.neq(json.Value(false), json.Value(json.Null()))
+        try test.neq(json.Value(json.Null()), json.Value(false))
+        try test.neq(json.Value(json.Null()), json.Value(None()))
+        try test.neq(json.Value(None()), json.Value(json.Null()))
+        let array = try json.decode(b"[]", @local)
+        let object = try json.decode(b"{}", @local)
+        try test.neq(array, object)
+        try test.neq(object, array)
+        try test.neq(array, json.Value(json.Null()))
+        try test.neq(object, json.Value(json.Null()))
+    })
+    eq_suite.test("arrays", fun() {
+        let @local = Arena()
+        let a = try json.decode(b"[1, [2, 3]]", @local)
+        let same = try json.decode(b"[1, [2, 3]]", @local)
+        let reordered = try json.decode(b"[[2, 3], 1]", @local)
+        let shorter = try json.decode(b"[1]", @local)
+        let different_inside = try json.decode(b"[1, [2, 4]]", @local)
+        try test.eq(a, same)
+        try test.neq(a, reordered)
+        try test.neq(a, shorter)
+        try test.neq(shorter, a)
+        try test.neq(a, different_inside)
+    })
+    -- The names of an object have no order.
+    eq_suite.test("objects", fun() {
+        let @local = Arena()
+        let a = try json.decode(b#"{"a": 1, "b": {"c": [true]}}"#, @local)
+        let reordered = try json.decode(b#"{"b": {"c": [true]}, "a": 1}"#, @local)
+        let fewer = try json.decode(b#"{"a": 1}"#, @local)
+        let other_name = try json.decode(b#"{"a": 1, "x": {"c": [true]}}"#, @local)
+        let different_inside = try json.decode(b#"{"a": 1, "b": {"c": [false]}}"#, @local)
+        try test.eq(a, reordered)
+        -- An object with only some of the names is not equal, whichever of the two is asked.
+        try test.neq(a, fewer)
+        try test.neq(fewer, a)
+        try test.neq(a, other_name)
+        try test.neq(a, different_inside)
+    })
+    _ = eq_suite.run()
+
+    let encode_suite = test.Suite.new("encode", @local)
+    encode_suite.test("happy path", fun() {
+        let @local = Arena()
+        let v = try json.decode(b#"["value", 42, 1.5, true, null, [1, 2], {"key": "value"}]"#, @local)
+        try test.eq(m#"
+            [
+              "value",
+              42,
+              1.5,
+              true,
+              null,
+              [
+                1,
+                2
+              ],
+              {
+                "key": "value"
+              }
+            ]
+            "#, try json.encode_str(v, @local))
+    })
+    encode_suite.test("literals and integers", fun() {
+        let @local = Arena()
+        try test.eq("true", try json.encode_str(json.Value(true), @local))
+        try test.eq("false", try json.encode_str(json.Value(false), @local))
+        try test.eq("null", try json.encode_str(json.Value(json.Null()), @local))
+        try test.eq("0", try json.encode_str(json.Value(0), @local))
+        try test.eq("-42", try json.encode_str(json.Value(-42), @local))
+        try test.eq("9223372036854775807", try json.encode_str(json.Value(Int.max_value), @local))
+        try test.eq("-9223372036854775808", try json.encode_str(json.Value(Int.min_value), @local))
+    })
+    -- A Float must read back as a Float, so a whole number gets a `.0`.
+    encode_suite.test("floats", fun() {
+        let @local = Arena()
+        try test.eq("1.5", try json.encode_str(json.Value(1.5), @local))
+        try test.eq("-0.25", try json.encode_str(json.Value(-0.25), @local))
+        try test.eq("0.0", try json.encode_str(json.Value(0.0), @local))
+        try test.eq("100.0", try json.encode_str(json.Value(100.0), @local))
+        try test.eq("-1.0", try json.encode_str(json.Value(-1.0), @local))
+        try test.eq("123456.0", try json.encode_str(json.Value(123456.0), @local))
+        -- A negative zero keeps its sign.
+        try test.eq("-0.0", try json.encode_str(json.Value(-0.0), @local))
+        -- With an exponent the number is a Float as it is.
+        try test.eq("1e+06", try json.encode_str(json.Value(1000000.0), @local))
+        try test.eq("1.5e-07", try json.encode_str(json.Value(0.00000015), @local))
+        try test.eq("1e+300", try json.encode_str(json.Value(1e300), @local))
+        -- The smallest and the largest Float.
+        try test.eq("5e-324", try json.encode_str(json.Value(5e-324), @local))
+        try test.eq("1.7976931348623157e+308", try json.encode_str(json.Value(1.7976931348623157e308), @local))
+    })
+    encode_suite.test("strings", fun() {
+        let @local = Arena()
+        try test.eq(#""""#, try json.encode_str(json.Value(""), @local))
+        try test.eq(#""hello""#, try json.encode_str(json.Value("hello"), @local))
+        -- A quote, a backslash and the control characters are escaped. A slash is not.
+        try test.eq(#""\\" \\\\ / \\b \\f \\n \\r \\t""#, try json.encode_str(json.Value("\" \\ / \x08 \x0c \n \r \t"), @local))
+        -- Control characters without a short escape.
+        try test.eq(#""\\u0000\\u0001\\u000b\\u000f\\u0010\\u001f""#, try json.encode_str(json.Value("\x00\x01\x0b\x0f\x10\x1f"), @local))
+        -- From the space on everything is written as it is, DEL and multi-byte UTF-8 too.
+        try test.eq("\" \x7f\u{E4}\u{20AC}\u{1F600}\"", try json.encode_str(json.Value(" \x7f\u{E4}\u{20AC}\u{1F600}"), @local))
+        -- Escapes at both ends and next to each other leave no text between them.
+        try test.eq(#""\\na\\n\\n\u{E4}\\n""#, try json.encode_str(json.Value("\na\n\n\u{E4}\n"), @local))
+    })
+    -- With an indent of 0 the text has no whitespace at all.
+    encode_suite.test("one line", fun() {
+        let @local = Arena()
+        let empty_array = try json.decode(b"[ ]", @local)
+        try test.eq("[]", try json.encode_str(empty_array, @local, indent = 0))
+        let empty_object = try json.decode(b"{ }", @local)
+        try test.eq("{}", try json.encode_str(empty_object, @local, indent = 0))
+        let array = try json.decode(b#"[1, "two", [3.0], {}, null, true]"#, @local)
+        try test.eq(#"[1,"two",[3.0],{},null,true]"#, try json.encode_str(array, @local, indent = 0))
+        let object = try json.decode(b#"{"a\\n": {"b": [1, 2]}}"#, @local)
+        try test.eq(#"{"a\\n":{"b":[1,2]}}"#, try json.encode_str(object, @local, indent = 0))
+    })
+    -- Every level of nesting adds `indent` spaces, and a name is followed by one space.
+    encode_suite.test("indent", fun() {
+        let @local = Arena()
+        let v = try json.decode(b#"[1, {"a": [2, {"b": 3}]}, [], {}]"#, @local)
+        try test.eq(m#"
+            [
+                1,
+                {
+                    "a": [
+                        2,
+                        {
+                            "b": 3
+                        }
+                    ]
+                },
+                [],
+                {}
+            ]
+            "#, try json.encode_str(v, @local, indent = 4))
+        try test.eq(m#"
+            [
+             1,
+             {
+              "a": [
+               2,
+               {
+                "b": 3
+               }
+              ]
+             },
+             [],
+             {}
+            ]
+            "#, try json.encode_str(v, @local, indent = 1))
+        -- An empty array or object has nothing to put on a line of its own.
+        let empty_array = try json.decode(b"[]", @local)
+        try test.eq("[]", try json.encode_str(empty_array, @local))
+        let empty_object = try json.decode(b"{}", @local)
+        try test.eq("{}", try json.encode_str(empty_object, @local))
+    })
+    -- An object with several names is written in the order of its Map, so its
+    -- text is not checked. Reading the text back must give the same value.
+    encode_suite.test("round trip", fun() {
+        let @local = Arena()
+        let doc = try json.decode(bm#"
+            {
+                "string": "quote \\" backslash \\\\ newline \\n control \\u0001 \u{E4}\u{1F600}",
+                "int": -42,
+                "whole float": 100.0,
+                "float": 1.5,
+                "large float": 1e300,
+                "small float": 1.5e-7,
+                "bool": true,
+                "null": null,
+                "array": [1, [2, 3], {"a": []}],
+                "object": {"a": {"b": {}}, "c": "d"}
+            }
+        "#, @local)
+        let indented = try json.encode_str(doc, @local)
+        let from_indented = try json.decode(indented.as_bytes(), @local)
+        try test.eq(doc, from_indented)
+        let one_line = try json.encode_str(doc, @local, indent = 0)
+        let from_one_line = try json.decode(one_line.as_bytes(), @local)
+        try test.eq(doc, from_one_line)
+    })
+    -- Without a setting that says otherwise, text that is not JSON is never written.
+    encode_suite.test("values without a JSON form are an error", fun() {
+        let @local = Arena()
+        try test.err(json.encode_str(json.Value(None()), @local), json.EncodeErr.none_value)
+        try test.err(json.encode_str(json.Value(0.0 / 0.0), @local), json.EncodeErr.invalid_float)
+        try test.err(json.encode_str(json.Value(1.0 / 0.0), @local), json.EncodeErr.invalid_float)
+        try test.err(json.encode_str(json.Value(-1.0 / 0.0), @local), json.EncodeErr.invalid_float)
+        -- Also when they are inside an array or an object.
+        let l = List<json.Value>.from_slice([json.Value(1), json.Value(None())][..], @local)
+        try test.err(json.encode_str(json.Value(l), @local), json.EncodeErr.none_value)
+        let m = Map<Str, json.Value>.new(8, @local)
+        m.set("a", json.Value(0.0 / 0.0))
+        try test.err(json.encode_str(json.Value(m), @local), json.EncodeErr.invalid_float)
+    })
+    encode_suite.test("as_null", fun() {
+        let @local = Arena()
+        let as_null = json.InvalidValue.as_null
+        try test.eq("null", try json.encode_str(json.Value(None()), @local, none_value = as_null))
+        try test.eq("null", try json.encode_str(json.Value(0.0 / 0.0), @local, invalid_float = as_null))
+        try test.eq("null", try json.encode_str(json.Value(1.0 / 0.0), @local, invalid_float = as_null))
+        try test.eq("null", try json.encode_str(json.Value(-1.0 / 0.0), @local, invalid_float = as_null))
+        let l = List<json.Value>.from_slice([json.Value(None()), json.Value(1.5), json.Value(0.0 / 0.0)][..], @local)
+        let array = json.Value(l)
+        try test.eq("[null,1.5,null]", try json.encode_str(array, @local, indent = 0, none_value = as_null, invalid_float = as_null))
+        -- Each setting is for its own kind of value, so the other kind stays an error.
+        try test.err(json.encode_str(array, @local, none_value = as_null), json.EncodeErr.invalid_float)
+        try test.err(json.encode_str(array, @local, invalid_float = as_null), json.EncodeErr.none_value)
+    })
+    -- What is left out must not leave its comma or its line behind, wherever it
+    -- was: first, last, or next to another one.
+    encode_suite.test("exclude", fun() {
+        let @local = Arena()
+        let exclude = json.InvalidValue.exclude
+        let as_null = json.InvalidValue.as_null
+        let l = List<json.Value>.from_slice([
+            json.Value(None()), json.Value(1), json.Value(0.0 / 0.0),
+            json.Value(None()), json.Value(2.5), json.Value(1.0 / 0.0)
+        ][..], @local)
+        let array = json.Value(l)
+        try test.eq("[1,2.5]", try json.encode_str(array, @local, indent = 0, none_value = exclude, invalid_float = exclude))
+        try test.eq(m"
+            [
+              1,
+              2.5
+            ]
+            ", try json.encode_str(array, @local, none_value = exclude, invalid_float = exclude))
+        -- Each setting is for its own kind of value.
+        try test.eq("[1,null,2.5,null]", try json.encode_str(array, @local, indent = 0, none_value = exclude, invalid_float = as_null))
+        try test.eq("[null,1,null,2.5]", try json.encode_str(array, @local, indent = 0, none_value = as_null, invalid_float = exclude))
+        -- An array or object that loses everything is written like an empty one.
+        let only_none = List<json.Value>.from_slice([json.Value(None()), json.Value(None())][..], @local)
+        try test.eq("[]", try json.encode_str(json.Value(only_none), @local, none_value = exclude))
+        let m = Map<Str, json.Value>.new(8, @local)
+        m.set("a", json.Value(None()))
+        try test.eq("{}", try json.encode_str(json.Value(m), @local, none_value = exclude))
+        -- The one member that stays has no comma, whichever of the two the Map holds first.
+        m.set("b", json.Value(-1.0 / 0.0))
+        try test.eq(#"{"a":null}"#, try json.encode_str(json.Value(m), @local, indent = 0, none_value = as_null, invalid_float = exclude))
+        try test.eq(#"{"b":null}"#, try json.encode_str(json.Value(m), @local, indent = 0, none_value = exclude, invalid_float = as_null))
+    })
+    -- The value given to encode() is in no array or object that it could be left out of.
+    encode_suite.test("exclude at the top level is an error", fun() {
+        let @local = Arena()
+        let exclude = json.InvalidValue.exclude
+        try test.err(json.encode_str(json.Value(None()), @local, none_value = exclude), json.EncodeErr.none_value)
+        try test.err(json.encode_str(json.Value(0.0 / 0.0), @local, invalid_float = exclude), json.EncodeErr.invalid_float)
+    })
+    -- This text is not JSON, which is what `as_is` asks for.
+    encode_suite.test("as_is", fun() {
+        let @local = Arena()
+        let as_is = json.InvalidValue.as_is
+        try test.eq("<none>", try json.encode_str(json.Value(None()), @local, none_value = as_is))
+        try test.eq("NaN", try json.encode_str(json.Value(0.0 / 0.0), @local, invalid_float = as_is))
+        try test.eq("+inf", try json.encode_str(json.Value(1.0 / 0.0), @local, invalid_float = as_is))
+        try test.eq("-inf", try json.encode_str(json.Value(-1.0 / 0.0), @local, invalid_float = as_is))
+        let l = List<json.Value>.from_slice([json.Value(None()), json.Value(1), json.Value(0.0 / 0.0)][..], @local)
+        let array = json.Value(l)
+        try test.eq("[<none>,1,NaN]", try json.encode_str(array, @local, indent = 0, none_value = as_is, invalid_float = as_is))
+    })
+    -- encode() adds to what the writer holds, and after an error the writer
+    -- holds what was written before it.
+    encode_suite.test("encode() into a writer", fun() {
+        let @local = Arena()
+        let sw = StrWriter.new(4, @local)
+        sw.write("a=")
+        try json.encode(json.Value(1), sw)
+        sw.write(" b=")
+        try json.encode(json.Value("x"), sw)
+        try test.eq(#"a=1 b="x""#, sw.as_str())
+        -- The default indent of encode() is its own and not the one of encode_str().
+        let array = try json.decode(b"[1]", @local)
+        let indented = StrWriter.new(4, @local)
+        try json.encode(array, indented)
+        try test.eq("[\n  1\n]", indented.as_str())
+        let l = List<json.Value>.from_slice([json.Value(1), json.Value(None())][..], @local)
+        let failed = StrWriter.new(4, @local)
+        try test.err(json.encode(json.Value(l), failed, indent = 0), json.EncodeErr.none_value)
+        try test.eq("[1,", failed.as_str())
+    })
+    -- The limit counts like the one of decode(), so what one of the two takes
+    -- the other takes as well.
+    encode_suite.test("max_depth", fun() {
+        let @local = Arena()
+        let array_outside = try json.decode(b#"[{"a": 1}]"#, @local)
+        try test.eq(#"[{"a":1}]"#, try json.encode_str(array_outside, @local, indent = 0, max_depth = 2))
+        try test.err(json.encode_str(array_outside, @local, max_depth = 1), json.EncodeErr.too_deep)
+        let object_outside = try json.decode(b#"{"a": [1]}"#, @local)
+        try test.err(json.encode_str(object_outside, @local, max_depth = 1), json.EncodeErr.too_deep)
+        -- With 0 only a value that is neither an array nor an object is left.
+        try test.eq("1", try json.encode_str(json.Value(1), @local, max_depth = 0))
+        let empty_array = try json.decode(b"[]", @local)
+        try test.err(json.encode_str(empty_array, @local, max_depth = 0), json.EncodeErr.too_deep)
+        let empty_object = try json.decode(b"{}", @local)
+        try test.err(json.encode_str(empty_object, @local, max_depth = 0), json.EncodeErr.too_deep)
+        -- A negative limit must not turn into no limit at all.
+        try test.err(json.encode_str(empty_array, @local, max_depth = -1), json.EncodeErr.too_deep)
+        try test.err(json.encode_str(empty_object, @local, max_depth = -1), json.EncodeErr.too_deep)
+    })
+    -- 512 levels are written and 513 are not, the same as decode() reads.
+    encode_suite.test("nesting up to and beyond default_max_depth", fun() {
+        let @local = Arena()
+        let open = "[".repeat(512, @local)
+        let close = "]".repeat(512, @local)
+        let at_limit = open.concat(close, @local)
+        let v = try json.decode(at_limit.as_bytes(), @local)
+        try test.eq(at_limit, try json.encode_str(v, @local, indent = 0))
+        let head = "[".concat(at_limit, @local)
+        let beyond = head.concat("]", @local)
+        let too_deep = try json.decode(beyond.as_bytes(), @local, max_depth = 513)
+        try test.err(json.encode_str(too_deep, @local, indent = 0), json.EncodeErr.too_deep)
+        try test.eq(beyond, try json.encode_str(too_deep, @local, indent = 0, max_depth = 513))
+    })
+    -- Without the limit this would recurse until the stack overflows.
+    encode_suite.test("a value that holds itself", fun() {
+        let @local = Arena()
+        let l = List<json.Value>.new(4, @local)
+        l.push(json.Value(l))
+        try test.err(json.encode_str(json.Value(l), @local, indent = 0), json.EncodeErr.too_deep)
+    })
+    _ = encode_suite.run()
+
+    let fmt_suite = test.Suite.new("fmt", @local)
+    -- fmt() is for a person to read. The `Value(...)` around the text keeps it
+    -- from being taken for JSON.
+    fmt_suite.test("is not JSON", fun() {
+        let @local = Arena()
+        try test.eq("Value(1)", fmt.to_str(json.Value(1), @local))
+        try test.eq(#"Value("a")"#, fmt.to_str(json.Value("a"), @local))
+        let v = try json.decode(b#"[1, {"a": [2.0, null]}]"#, @local)
+        try test.eq(#"Value([1,{"a":[2.0,null]}])"#, fmt.to_str(v, @local))
+        let text = fmt.to_str(json.Value(1), @local)
+        try test.err(json.decode(text.as_bytes(), @local), json.DecodeErr.syntax)
+    })
+    -- A failed test.eq() prints both values with fmt(). So a `None` must not
+    -- look like a `null`, and a NaN must not be an error.
+    fmt_suite.test("values without a JSON form", fun() {
+        let @local = Arena()
+        try test.eq("Value(null)", fmt.to_str(json.Value(json.Null()), @local))
+        try test.eq("Value(<none>)", fmt.to_str(json.Value(None()), @local))
+        try test.eq("Value(NaN)", fmt.to_str(json.Value(0.0 / 0.0), @local))
+        try test.eq("Value(+inf)", fmt.to_str(json.Value(1.0 / 0.0), @local))
+        try test.eq("Value(-inf)", fmt.to_str(json.Value(-1.0 / 0.0), @local))
+        let l = List<json.Value>.from_slice([json.Value(None()), json.Value(0.0 / 0.0)][..], @local)
+        try test.eq("Value([<none>,NaN])", fmt.to_str(json.Value(l), @local))
+    })
+    fmt_suite.test("fmt_ext() indent", fun() {
+        let @local = Arena()
+        let v = try json.decode(b#"[1, {"a": 2}]"#, @local)
+        try test.eq(#"Value([1,{"a":2}])"#, f"{v}".build(@local))
+        try test.eq(m#"
+            Value([
+              1,
+              {
+                "a": 2
+              }
+            ])
+            "#, f"{v:indent=2}".build(@local))
+    })
+    -- fmt() has to print any value. At the depth limit it stops and says so:
+    -- `Value(`, 512 brackets, `...` and `)`.
+    fmt_suite.test("a value that holds itself", fun() {
+        let @local = Arena()
+        let l = List<json.Value>.new(4, @local)
+        l.push(json.Value(l))
+        let text = fmt.to_str(json.Value(l), @local)
+        try test.ok(text.starts_with("Value([[["))
+        try test.ok(text.ends_with("[[[...)"))
+        try test.eq(522, text.bytes_len())
+    })
+    _ = fmt_suite.run()
+
+    let reject_suite = test.Suite.new("reject", @local)
+    reject_suite.test("empty document", fun() {
+        let @local = Arena()
+        try test.err(json.decode(b"", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b" \t\n\r", @local), json.DecodeErr.syntax)
+    })
+    -- A document is exactly one value.
+    reject_suite.test("trailing content", fun() {
+        let @local = Arena()
+        try test.err(json.decode(b"1 2", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"[1]]", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"{} {}", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"truex", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"nullnull", @local), json.DecodeErr.syntax)
+    })
+    reject_suite.test("literals", fun() {
+        let @local = Arena()
+        try test.err(json.decode(b"tru", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"True", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"nul", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"NULL", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"fals", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"undefined", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"NaN", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"Infinity", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"-Infinity", @local), json.DecodeErr.syntax)
+    })
+    reject_suite.test("numbers", fun() {
+        let @local = Arena()
+        try test.err(json.decode(b"01", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"-01", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"00", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"+1", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"-", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"- 1", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"1.", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b".5", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"-.5", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"1.e5", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"1e", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"1e+", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"1e-", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"0x10", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"1_000", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"1.5.5", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"[01]", @local), json.DecodeErr.syntax)
+    })
+    reject_suite.test("numbers out of range", fun() {
+        let @local = Arena()
+        try test.err(json.decode(b"9223372036854775808", @local), json.DecodeErr.number_out_of_range)
+        try test.err(json.decode(b"-9223372036854775809", @local), json.DecodeErr.number_out_of_range)
+        try test.err(json.decode(b"18446744073709551616", @local), json.DecodeErr.number_out_of_range)
+        try test.err(json.decode(b"1e400", @local), json.DecodeErr.number_out_of_range)
+        try test.err(json.decode(b"-1e400", @local), json.DecodeErr.number_out_of_range)
+        try test.err(json.decode(b"[1e400]", @local), json.DecodeErr.number_out_of_range)
+    })
+    reject_suite.test("strings", fun() {
+        let @local = Arena()
+        try test.err(json.decode(b#"""#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#""abc"#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#""abc\\""#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#""abc\\"#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"'abc'", @local), json.DecodeErr.syntax)
+        -- Control characters must be escaped, also tab and newline.
+        try test.err(json.decode(b"\"a\nb\"", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"\"a\tb\"", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"\"a\x00b\"", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"\"a\x1fb\"", @local), json.DecodeErr.syntax)
+    })
+    reject_suite.test("escapes", fun() {
+        let @local = Arena()
+        try test.err(json.decode(b#""\\x41""#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#""\\a""#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#""\\'""#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#""\\U0041""#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#""\\u{41}""#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#""\\u004""#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#""\\u12G4""#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#""\\u-123""#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#""\\u+123""#, @local), json.DecodeErr.syntax)
+        -- A backslash before a raw newline is not an escape.
+        try test.err(json.decode(b"\"\\\n\"", @local), json.DecodeErr.syntax)
+    })
+    -- A surrogate stands for a character only as a high one directly followed by a low one.
+    reject_suite.test("lone surrogates", fun() {
+        let @local = Arena()
+        try test.err(json.decode(b#""\\ud800""#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#""\\udbff""#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#""\\udc00""#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#""\\udfff""#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#""\\ude00\\ud83d""#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#""\\ud83dx""#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#""\\ud83d\\u0041""#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#""\\ud83d\\ud83d""#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#""\\ud83d\\n""#, @local), json.DecodeErr.syntax)
+        -- A low surrogate only pairs up with a high one, not with any escape before it.
+        try test.err(json.decode(b#""\\u0041\\udc00""#, @local), json.DecodeErr.syntax)
+    })
+    -- Which sequences are valid is up to Rune.decode_utf8(). Here every place
+    -- of a string must be checked: its start, its end, after other text, and a name.
+    reject_suite.test("malformed UTF-8 in strings", fun() {
+        let @local = Arena()
+        try test.err(json.decode(b"\"\xff\"", @local), json.DecodeErr.malformed_utf8)
+        try test.err(json.decode(b"\"\x80\"", @local), json.DecodeErr.malformed_utf8)
+        try test.err(json.decode(b"\"abc\xff\"", @local), json.DecodeErr.malformed_utf8)
+        try test.err(json.decode(b"\"\xffabc\"", @local), json.DecodeErr.malformed_utf8)
+        try test.err(json.decode(b"\"\u{E4}\xff\"", @local), json.DecodeErr.malformed_utf8)
+        try test.err(json.decode(b"\"\\n\xff\"", @local), json.DecodeErr.malformed_utf8)
+        try test.err(json.decode(b"{\"a\xff\": 1}", @local), json.DecodeErr.malformed_utf8)
+        try test.err(json.decode(b"[\"ok\", \"\xff\"]", @local), json.DecodeErr.malformed_utf8)
+        -- The 0xE4 of a Latin-1 `ä` starts a sequence of 3 bytes that the quote cuts off.
+        try test.err(json.decode(b"\"\xe4\"", @local), json.DecodeErr.malformed_utf8)
+        try test.err(json.decode(b"\"\xe2\x82\"", @local), json.DecodeErr.malformed_utf8)
+        -- Well-formed bytes that stand for no character: an overlong form of
+        -- U+0000 in 2 and in 3 bytes, a surrogate, and a character beyond U+10FFFF.
+        try test.err(json.decode(b"\"\xc0\x80\"", @local), json.DecodeErr.malformed_utf8)
+        try test.err(json.decode(b"\"\xe0\x80\x80\"", @local), json.DecodeErr.malformed_utf8)
+        try test.err(json.decode(b"\"\xed\xa0\x80\"", @local), json.DecodeErr.malformed_utf8)
+        try test.err(json.decode(b"\"\xf4\x90\x80\x80\"", @local), json.DecodeErr.malformed_utf8)
+    })
+    -- A character that is no escape is a syntax error, also when it takes several
+    -- bytes. Only bytes that are not UTF-8 at all are malformed UTF-8.
+    reject_suite.test("backslash before a multi-byte character", fun() {
+        let @local = Arena()
+        try test.err(json.decode(b"\"\\\u{E4}\"", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"\"\\\xff\"", @local), json.DecodeErr.malformed_utf8)
+    })
+    -- Outside of a string no byte from 0x80 on can start a value, whether it is UTF-8 or not.
+    reject_suite.test("bytes above ASCII outside of strings", fun() {
+        let @local = Arena()
+        try test.err(json.decode(b"\xff", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"\u{E4}", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"[1, \xff]", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"1\xff", @local), json.DecodeErr.syntax)
+    })
+    reject_suite.test("arrays", fun() {
+        let @local = Arena()
+        try test.err(json.decode(b"[", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"]", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"[1", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"[1,", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"[1,]", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"[,1]", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"[,]", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"[1,,2]", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"[1 2]", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"[1;2]", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"[1}", @local), json.DecodeErr.syntax)
+    })
+    reject_suite.test("objects", fun() {
+        let @local = Arena()
+        try test.err(json.decode(b"{", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"}", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#"{"a""#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#"{"a":"#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#"{"a":1"#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#"{"a":1,}"#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#"{,"a":1}"#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#"{"a" 1}"#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#"{"a"=1}"#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#"{"a":1 "b":2}"#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#"{"a"}"#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#"{"a":}"#, @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b#"{"a":1]"#, @local), json.DecodeErr.syntax)
+        -- Names must be strings.
+        try test.err(json.decode(b"{a:1}", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"{'a':1}", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"{1:1}", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"{null:1}", @local), json.DecodeErr.syntax)
+        -- A closing quote alone does not make a name.
+        try test.err(json.decode(b#"{a":1}"#, @local), json.DecodeErr.syntax)
+    })
+    -- Only space, tab, newline and carriage return count as whitespace.
+    reject_suite.test("other whitespace", fun() {
+        let @local = Arena()
+        try test.err(json.decode(b"\x0c1", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"\x0b1", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"\u{A0}1", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"\u{FEFF}1", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"[1,\x0c2]", @local), json.DecodeErr.syntax)
+    })
+    reject_suite.test("comments", fun() {
+        let @local = Arena()
+        try test.err(json.decode(b"/* c */ 1", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"1 // c", @local), json.DecodeErr.syntax)
+        try test.err(json.decode(b"[1, # c\n2]", @local), json.DecodeErr.syntax)
+    })
+    -- The names are compared after decoding, so an escape does not hide a duplicate.
+    reject_suite.test("duplicate keys", fun() {
+        let @local = Arena()
+        try test.err(json.decode(b#"{"a":1,"a":2}"#, @local), json.DecodeErr.duplicate_key)
+        try test.err(json.decode(b#"{"a":1,"b":2,"a":1}"#, @local), json.DecodeErr.duplicate_key)
+        try test.err(json.decode(b#"{"a":1,"\\u0061":2}"#, @local), json.DecodeErr.duplicate_key)
+        try test.err(json.decode(b#"[{"x":{"a":1,"a":2}}]"#, @local), json.DecodeErr.duplicate_key)
+    })
+    reject_suite.test("nesting beyond default_max_depth", fun() {
+        let @local = Arena()
+        let open = "[".repeat(513, @local)
+        let close = "]".repeat(513, @local)
+        let arrays = open.concat(close, @local)
+        try test.err(json.decode(arrays.as_bytes(), @local), json.DecodeErr.too_deep)
+        let objects = #"{"a":"#.repeat(513, @local)
+        try test.err(json.decode(objects.as_bytes(), @local), json.DecodeErr.too_deep)
+        -- An unclosed document fails on the depth before it runs out of input.
+        let unclosed = "[".repeat(100000, @local)
+        try test.err(json.decode(unclosed.as_bytes(), @local), json.DecodeErr.too_deep)
+    })
+    _ = reject_suite.run()
+}

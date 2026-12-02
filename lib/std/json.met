@@ -1,0 +1,622 @@
+--- # JSON
+
+    Decode JSON text from RFC 8259 into a `Value` with `decode()`, read it
+    with accessors that chain, like `doc.get("user").get("name").as_str()`,
+    and write it back as text with `encode()`. ---
+use std.map.Map
+use std.list.List
+
+--- How deep arrays and objects may be nested, unless a call sets its own limit.
+
+    `decode()` and `encode()` recurse once per level. Without a limit a
+    document like `[[[[...` or a value that holds itself overflows the stack. ---
+pub let default_max_depth = 512
+
+--- Violations of strict JSON (RFC 8259). ---
+pub enum DecodeErr Err =
+    | syntax
+    --- A string is not valid UTF-8. ---
+    | malformed_utf8
+    --- An integer does not fit an Int, or a number is too large for a Float. ---
+    | number_out_of_range
+    --- An object has the same name twice. ---
+    | duplicate_key
+    --- Arrays and objects are nested deeper than `max_depth`. ---
+    | too_deep
+
+--- Values that `encode()` does not write. ---
+pub enum EncodeErr Err =
+    --- The value is a `None` or holds one. ---
+    | none_value
+    --- A Float is NaN or an infinity. ---
+    | invalid_float
+    --- Arrays and objects are nested deeper than `max_depth`. ---
+    | too_deep
+
+--- The JSON `null`. ---
+pub struct Null {}
+
+--- A JSON value, or `None` where the accessors found nothing.
+
+    A number without a fraction and exponent is an `Int`, any other is a `Float`.
+    So `1` is an `Int` and `1.0` and `1e0` are `Float`s. ---
+pub union Value = Str | Int | Float | Bool | &mut Map<Str, Value> | &mut List<Value> | Null | None
+
+--- Return the text if this is a string, or `None` otherwise. ---
+pub fun Value.as_str(v Value) ?Str {
+    match v {
+        case Str s: s
+        else: None()
+    }
+}
+
+--- Return the number if this is an Int, or `None` otherwise.
+
+    A Float is not an Int, also when it is whole like `1.0`. ---
+pub fun Value.as_int(v Value) ?Int {
+    match v {
+        case Int i: i
+        else: None()
+    }
+}
+
+--- Return the number as a Float, also when it was written as an integer.
+
+    A reader asking for a Float wants `3` as much as `3.0`. Integers beyond
+    2^53 lose precision. ---
+pub fun Value.as_float(v Value) ?Float {
+    match v {
+        case Float f: f
+        case Int i: i.to_float()
+        else: None()
+    }
+}
+
+--- Return the Bool if this is `true` or `false`, or `None` otherwise. ---
+pub fun Value.as_bool(v Value) ?Bool {
+    match v {
+        case Bool b: b
+        else: None()
+    }
+}
+
+--- Return whether this is the JSON `null`. ---
+pub fun Value.is_null(v Value) Bool {
+    match v {
+        case Null: true
+        else: false
+    }
+}
+
+--- Return whether an accessor found nothing, which is not the same as `null`. ---
+pub fun Value.is_none(v Value) Bool {
+    match v {
+        case None: true
+        else: false
+    }
+}
+
+--- Return the value of `key` if this is an object, or `None` otherwise. ---
+pub fun Value.get(v Value, key Str) Value {
+    match v {
+        case &mut Map<Str, Value> m: try m.get(key) else { return None() }
+        else: None()
+    }
+}
+
+--- Return the element at index `i` if this is an array, or `None` otherwise. ---
+pub fun Value.at(v Value, i Int) Value {
+    match v {
+        case &mut List<Value> l if i >= 0 and i < l.len: l.get(i)
+        else: None()
+    }
+}
+
+--- Return whether both are the same kind of value with the same content.
+
+    `1` and `1.0` are not equal, because one is an Int and the other a Float.
+    The order of the names in an object does not matter. ---
+pub fun Value.eq(v Value, other Value) Bool {
+    match v {
+        case Str a: match other { case Str b: a == b else: false }
+        case Int a: match other { case Int b: a == b else: false }
+        case Float a: match other { case Float b: a == b else: false }
+        case Bool a: match other { case Bool b: a == b else: false }
+        case &mut List<Value> a: match other { case &mut List<Value> b: a.eq(b) else: false }
+        case &mut Map<Str, Value> a:
+            match other {
+                case &mut Map<Str, Value> b:
+                    if a.len != b.len {
+                        return false
+                    }
+                    for entry in a.iter() {
+                        let other_value = try b.get(entry.key) else { return false }
+                        if not entry.value.eq(other_value) {
+                            return false
+                        }
+                    }
+                    true
+                else: false
+            }
+        case Null: other.is_null()
+        case None: other.is_none()
+    }
+}
+
+--- What `encode()` does with a value that has no JSON form.
+
+    These are a `None`, a NaN and the two infinities. ---
+pub enum InvalidValue U8 =
+    --- Return `EncodeErr.none_value` for a `None` and `EncodeErr.invalid_float`
+        for a Float. ---
+    | error
+    --- Leave out the object member or the array element, so the elements after it move up.
+
+        The value given to `encode()` itself cannot be left out and is an error. ---
+    | exclude
+    --- Write `null`. ---
+    | as_null
+    --- Write `<none>`, `NaN`, `+inf` or `-inf`, which makes the text invalid JSON. ---
+    | as_is
+
+struct Encoder {
+    sw &mut StrWriter
+    indent Int
+    none_value InvalidValue
+    invalid_float InvalidValue
+    max_depth Int
+}
+
+--- Write `v` to `sw` as JSON text.
+
+    `indent` is the number of spaces per level of nesting. With 0 the text is
+    one line without whitespace.
+
+    `None`, NaN and the infinities have no JSON form and are an error, unless
+    `none_value` and `invalid_float` say otherwise. With `as_is` the text is
+    not valid JSON.
+
+    Arrays and objects nested deeper than `max_depth` are an error. A value
+    that holds itself ends in this error as well.
+
+    A Float always gets a fraction or an exponent, so that `decode()` reads it
+    back as a Float. The names of an object are written in the order its Map
+    holds them, which is not the order they were decoded in.
+
+    After an error `sw` holds the text written before it. ---
+pub fun encode(
+    v Value, sw &mut StrWriter, indent Int = 2, none_value InvalidValue = InvalidValue.error,
+    invalid_float InvalidValue = InvalidValue.error, max_depth Int = default_max_depth) !void {
+    if indent < 0 {
+        panic("`indent` must be >= 0")
+    }
+    let e = Encoder(sw, indent, none_value, invalid_float, max_depth)
+    e.write_value(v, 0)
+}
+
+--- Same as `encode()` but allocates a Str. ---
+pub fun encode_str(
+    v Value, @a Arena, indent Int = 2, none_value InvalidValue = InvalidValue.error,
+    invalid_float InvalidValue = InvalidValue.error, max_depth Int = default_max_depth) !Str {
+    let sw = StrWriter.new(64, @a)
+    try encode(v, sw, indent, none_value, invalid_float, max_depth)
+    sw.as_str()
+}
+
+--- Write the value for a person to read, which is not JSON.
+
+    The text is `Value(...)` around what `encode()` writes with `as_is`. So it
+    cannot be taken for JSON, and `None`, NaN and the infinities show as what
+    they are. `indent` is the number of spaces per level of nesting, and with
+    0 the text is one line.
+
+    A value nested deeper than `default_max_depth` is written up to that
+    depth, followed by `...`. ---
+pub fun Value.fmt_ext(v Value, sw &mut StrWriter, indent Int = 0) void {
+    sw.write("Value(")
+    -- With `as_is` the depth is the only error left, and `sw` holds the text up to it.
+    if encode(v, sw, indent, InvalidValue.as_is, InvalidValue.as_is).is_err() {
+        sw.write("...")
+    }
+    sw.write(")")
+}
+
+--- Write the value on one line for a person to read, which is not JSON. ---
+pub fun Value.fmt(v Value, sw &mut StrWriter) void { v.fmt_ext(sw) }
+
+--- Write `v`, which is inside `depth` arrays and objects. ---
+fun Encoder.write_value(e &Encoder, v Value, depth Int) !void {
+    match v {
+        case Str s: write_string(s, e.sw)
+        case Int i: e.sw.write(i)
+        case Float f if f.is_finite():
+            let start = e.sw.len
+            e.sw.write(f)
+            -- `Float.fmt()` writes a whole number like an integer, 100.0 as `100`.
+            let text = e.sw.as_str().as_bytes()[start..]
+            if not text.contains(b".") and not text.contains(b"e") {
+                e.sw.write(".0")
+            }
+        case Float f:
+            match e.invalid_float {
+                -- An object or an array skips what is excluded, so `exclude`
+                -- gets here only for the value given to `encode()`.
+                case InvalidValue.error or InvalidValue.exclude: return EncodeErr.invalid_float
+                case InvalidValue.as_null: e.sw.write("null")
+                case InvalidValue.as_is: e.sw.write(f)
+            }
+        case Bool b: e.sw.write(b)
+        case &mut Map<Str, Value> m:
+            if depth >= e.max_depth {
+                return EncodeErr.too_deep
+            }
+            e.sw.write("{")
+            mut count = 0
+            for entry in m.iter() {
+                if e.is_excluded(entry.value) {
+                    continue
+                }
+                if count > 0 {
+                    e.sw.write(",")
+                }
+                e.write_break(depth + 1)
+                write_string(entry.key, e.sw)
+                e.sw.write(if e.indent == 0 { ":" } else { ": " })
+                try e.write_value(entry.value, depth + 1)
+                count += 1
+            }
+            if count > 0 {
+                e.write_break(depth)
+            }
+            e.sw.write("}")
+        case &mut List<Value> l:
+            if depth >= e.max_depth {
+                return EncodeErr.too_deep
+            }
+            e.sw.write("[")
+            mut count = 0
+            for item in l.as_slice() {
+                if e.is_excluded(item) {
+                    continue
+                }
+                if count > 0 {
+                    e.sw.write(",")
+                }
+                e.write_break(depth + 1)
+                try e.write_value(item, depth + 1)
+                count += 1
+            }
+            if count > 0 {
+                e.write_break(depth)
+            }
+            e.sw.write("]")
+        case Null: e.sw.write("null")
+        case None n:
+            match e.none_value {
+                -- An object or an array skips what is excluded, so `exclude`
+                -- gets here only for the value given to `encode()`.
+                case InvalidValue.error or InvalidValue.exclude: return EncodeErr.none_value
+                case InvalidValue.as_null: e.sw.write("null")
+                case InvalidValue.as_is: e.sw.write(n)
+            }
+    }
+}
+
+--- Return whether `v` is left out of the object or array it is in. ---
+fun Encoder.is_excluded(e &Encoder, v Value) Bool {
+    match v {
+        case Float f: e.invalid_float == InvalidValue.exclude and not f.is_finite()
+        case None: e.none_value == InvalidValue.exclude
+        else: false
+    }
+}
+
+--- Start a new line that is indented for `depth` levels.
+
+    With an `indent` of 0 the text is one line, and nothing is written. ---
+fun Encoder.write_break(e &Encoder, depth Int) void {
+    if e.indent == 0 {
+        return void
+    }
+    let n = 1 + e.indent * depth
+    let line = unsafe e.sw.reserve(n)
+    line[0] = '\n'
+    for i in 1..n {
+        line[i] = ' '
+    }
+    e.sw.advance(n)
+}
+
+--- Write `s` as a JSON string, in quotes and with the escapes JSON requires. ---
+fun write_string(s Str, sw &mut StrWriter) void {
+    let bytes = s.as_bytes()
+    sw.write("\"")
+    -- `bytes[start..i]` are the bytes that need no escape and are not written yet.
+    mut start = 0
+    for b, i in bytes {
+        if b >= 0x20 and b != '"' and b != '\\' {
+            continue
+        }
+        -- Only ASCII bytes are escaped, so the bytes between two of them are whole runes.
+        unsafe sw.write_utf8_unchecked(bytes[start..i])
+        start = i + 1
+        when b {
+            case '"': sw.write("\\\"")
+            case '\\': sw.write("\\\\")
+            case 0x08: sw.write("\\b")
+            case 0x0C: sw.write("\\f")
+            case '\n': sw.write("\\n")
+            case '\r': sw.write("\\r")
+            case '\t': sw.write("\\t")
+            else:
+                sw.write(if b < 0x10 { "\\u000" } else { "\\u001" })
+                (b & 0x0F).fmt_ext(sw, 16)
+        }
+    }
+    unsafe sw.write_utf8_unchecked(bytes[start..])
+    sw.write("\"")
+}
+
+struct Decoder {
+    src []U8
+    pos Int
+    max_depth Int
+    @a Arena
+}
+
+--- Read `data` as one JSON value, which may be surrounded by whitespace.
+
+    Where RFC 8259 leaves the outcome to the implementation, this one rejects
+    the document: an object with the same name twice, a number out of range,
+    a `\u` escape of half a surrogate pair, and nesting deeper than
+    `max_depth`.
+
+    Strings, arrays and objects are allocated in `@a`, so the result does
+    not refer to `data`. ---
+pub fun decode(data []U8, @a Arena, max_depth Int = default_max_depth) !Value {
+    mut d = Decoder(data, 0, max_depth, @a)
+    let v = try d.read_value(0)
+    d.skip_whitespace()
+    if d.pos != d.src.len {
+        return DecodeErr.syntax
+    }
+    v
+}
+
+--- Read the value at `d.pos`, which is inside `depth` arrays and objects. ---
+fun Decoder.read_value(d &mut Decoder, depth Int) !Value {
+    d.skip_whitespace()
+    if d.pos == d.src.len {
+        return DecodeErr.syntax
+    }
+    when d.src[d.pos] {
+        case '{': d.read_object(depth)
+        case '[': d.read_array(depth)
+        case '"': Value(try d.read_string())
+        case 't': d.read_literal(b"true", Value(true))
+        case 'f': d.read_literal(b"false", Value(false))
+        case 'n': d.read_literal(b"null", Value(Null()))
+        else: d.read_number()
+    }
+}
+
+fun Decoder.read_object(d &mut Decoder, depth Int) !Value {
+    if depth >= d.max_depth {
+        return DecodeErr.too_deep
+    }
+    d.pos += 1
+    let m = Map<Str, Value>.new(8, d.@a)
+    d.skip_whitespace()
+    if d.skip('}') {
+        return Value(m)
+    }
+    for {
+        d.skip_whitespace()
+        let key = try d.read_string()
+        -- todo: `has()` and `set()` each hash the name. A name should be hashed once.
+        if m.has(key) {
+            return DecodeErr.duplicate_key
+        }
+        d.skip_whitespace()
+        if not d.skip(':') {
+            return DecodeErr.syntax
+        }
+        let value = try d.read_value(depth + 1)
+        m.set(key, value)
+        d.skip_whitespace()
+        if d.skip('}') {
+            break
+        }
+        if not d.skip(',') {
+            return DecodeErr.syntax
+        }
+    }
+    Value(m)
+}
+
+fun Decoder.read_array(d &mut Decoder, depth Int) !Value {
+    if depth >= d.max_depth {
+        return DecodeErr.too_deep
+    }
+    d.pos += 1
+    let l = List<Value>.new(4, d.@a)
+    d.skip_whitespace()
+    if d.skip(']') {
+        return Value(l)
+    }
+    for {
+        let value = try d.read_value(depth + 1)
+        l.push(value)
+        d.skip_whitespace()
+        if d.skip(']') {
+            break
+        }
+        if not d.skip(',') {
+            return DecodeErr.syntax
+        }
+    }
+    Value(l)
+}
+
+--- Read the string at `d.pos`. ---
+fun Decoder.read_string(d &mut Decoder) !Str {
+    if not d.skip('"') {
+        return DecodeErr.syntax
+    }
+    let start = d.pos
+    mut has_escapes = false
+    for {
+        if d.pos == d.src.len {
+            return DecodeErr.syntax
+        }
+        let b = d.src[d.pos]
+        when {
+            case b == '"': break
+            case b < 0x20: return DecodeErr.syntax
+            case b == '\\':
+                has_escapes = true
+                d.pos += 1
+                -- The escapes are checked below. Here an escaped quote must not end
+                -- the string, and an escaped backslash must not start an escape.
+                _ = d.skip('"') or d.skip('\\')
+            case b < 0x80: d.pos += 1
+            else:
+                let decoded = Rune.decode_utf8(d.src[d.pos..])
+                if decoded.rune.is_none() {
+                    return DecodeErr.malformed_utf8
+                }
+                d.pos += decoded.len
+        }
+    }
+    let raw = d.src[start..d.pos]
+    d.pos += 1
+    -- The loop above went over `raw` rune by rune, so it is valid UTF-8.
+    if not has_escapes {
+        let copy = raw.copy(d.@a)
+        return unsafe copy.as_str()
+    }
+    -- Every escape is at least as long as the UTF-8 it stands for: `\n` is 2
+    -- bytes for 1, `\uXXXX` 6 for at most 3, and a surrogate pair 12 for 4.
+    -- So the decoded string never needs more bytes than `raw` has.
+    let out = unsafe d.@a.slice_uninit.<U8>(raw.len)
+    mut n = 0
+    mut i = 0
+    for i < raw.len {
+        let b = raw[i]
+        if b != '\\' {
+            out[n] = b
+            n += 1
+            i += 1
+            continue
+        }
+        -- The backslash of an escape is never the last byte of `raw`, because the
+        -- loop above steps over a quote that follows it.
+        let e = raw[i + 1]
+        if e == 'u' {
+            if i + 6 > raw.len {
+                return DecodeErr.syntax
+            }
+            mut code = try U32.from_ascii_str(raw[i + 2..i + 6], 16) else { return DecodeErr.syntax }
+            i += 6
+            -- A high surrogate that no low one follows stays in `code` as it is, and so
+            -- does a low one without a high one before it. `from_u32_checked()` below
+            -- rejects both.
+            let is_high = code >= 0xD800 and code <= 0xDBFF
+            if is_high and i + 6 <= raw.len and raw[i] == '\\' and raw[i + 1] == 'u' {
+                let low = try U32.from_ascii_str(raw[i + 2..i + 6], 16) else { return DecodeErr.syntax }
+                if low >= 0xDC00 and low <= 0xDFFF {
+                    code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
+                    i += 6
+                }
+            }
+            let r = try Rune.from_u32_checked(code) else { return DecodeErr.syntax }
+            let utf8 = r.to_bytes()
+            n += out[n..].set(utf8.as_slice())
+            continue
+        }
+        out[n] = when e {
+            case '"' or '\\' or '/': e
+            case 'b': U8(0x08)
+            case 'f': U8(0x0C)
+            case 'n': U8('\n')
+            case 'r': U8('\r')
+            case 't': U8('\t')
+            else: return DecodeErr.syntax
+        }
+        n += 1
+        i += 2
+    }
+    -- `out` is `raw` with every escape replaced by the UTF-8 of its character,
+    -- so it is valid UTF-8 as well.
+    unsafe out[0..n].as_str()
+}
+
+--- Read the number at `d.pos` into an Int if it has neither a fraction nor
+    an exponent, and into a Float otherwise. ---
+fun Decoder.read_number(d &mut Decoder) !Value {
+    let start = d.pos
+    _ = d.skip('-')
+    -- `01` ends after the 0, and the caller fails on the 1.
+    if not d.skip('0') and d.skip_digits() == 0 {
+        return DecodeErr.syntax
+    }
+    mut is_float = false
+    if d.skip('.') {
+        is_float = true
+        if d.skip_digits() == 0 {
+            return DecodeErr.syntax
+        }
+    }
+    if d.skip('e') or d.skip('E') {
+        is_float = true
+        _ = d.skip('+') or d.skip('-')
+        if d.skip_digits() == 0 {
+            return DecodeErr.syntax
+        }
+    }
+    let text = d.src[start..d.pos]
+    -- Only text in JSON's number format gets here. `Int.from_ascii_str()` and
+    -- `Float.from_ascii_str()` accept all of it, so they can only fail on the size.
+    if not is_float {
+        let i = try Int.from_ascii_str(text) else { return DecodeErr.number_out_of_range }
+        return Value(i)
+    }
+    let f = try Float.from_ascii_str(text) else { return DecodeErr.number_out_of_range }
+    Value(f)
+}
+
+--- Read the literal name `word`, which stands for the value `v`. ---
+fun Decoder.read_literal(d &mut Decoder, word []U8, v Value) !Value {
+    if not d.src[d.pos..].starts_with(word) {
+        return DecodeErr.syntax
+    }
+    d.pos += word.len
+    v
+}
+
+--- Skip the digits at `d.pos` and return how many there were. ---
+fun Decoder.skip_digits(d &mut Decoder) Int {
+    let start = d.pos
+    for d.pos < d.src.len and d.src[d.pos] >= '0' and d.src[d.pos] <= '9' {
+        d.pos += 1
+    }
+    d.pos - start
+}
+
+fun Decoder.skip_whitespace(d &mut Decoder) void {
+    for d.pos < d.src.len {
+        when d.src[d.pos] {
+            case ' ' or '\t' or '\n' or '\r': d.pos += 1
+            else: break
+        }
+    }
+}
+
+--- Step over `b` if it is the next byte, and return whether it was. ---
+fun Decoder.skip(d &mut Decoder, b U8) Bool {
+    if d.pos == d.src.len or d.src[d.pos] != b {
+        return false
+    }
+    d.pos += 1
+    true
+}
