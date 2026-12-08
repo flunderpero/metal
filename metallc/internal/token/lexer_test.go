@@ -369,6 +369,8 @@ func TestLexer(t *testing.T) {
 		{"colon", ":", []want{{Colon, "", "1:1"}}},
 		{"dot", ".", []want{{Dot, "", "1:1"}}},
 		{"dotdot", "..", []want{{DotDot, "", "1:1-1:2"}}},
+		{"ellipsis", "...", []want{{Ellipsis, "", "1:1-1:3"}}},
+		{"ellipsis then dot", "....", []want{{Ellipsis, "", "1:1-1:3"}, {Dot, "", "1:4"}}},
 		{"dot vs dotdot", "a.b..c", []want{
 			{Ident, "a", "1:1"},
 			{Dot, "", "1:2"},

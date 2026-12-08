@@ -158,7 +158,7 @@ func (lw *lowerer) lowerFunSignature(id parsetree.NodeID, d parsetree.FunDecl, b
 		origin: origin{
 			lw.buildOrigin(id),
 		}, Owner: lowerOptName(d.Owner), Name: lowerName(d.Name), ExternName: externName,
-		TypeParams: nil, Params: nil,
+		TypeParams: nil, Params: nil, Variadic: d.Variadic,
 		Return: lw.lowerTypeExpr(d.ReturnType), Body: body,
 		Pub: d.Pub, Extern: d.Extern, Builtin: d.Builtin, Unsafe: d.Unsafe, Sync: SyncMode(d.Sync),
 		NoescapeReturn: d.NoescapeReturn, TailReturn: TailReturn{},
@@ -331,7 +331,7 @@ func (lw *lowerer) lowerFunLit(id parsetree.NodeID, k parsetree.FunLit) *Closure
 	at := lw.buildOrigin(id)
 	f := &Fun{
 		origin: origin{at}, Owner: Name{}, Name: Name{"", at.Span, false}, ExternName: "",
-		TypeParams: nil, Params: nil,
+		TypeParams: nil, Params: nil, Variadic: nil,
 		Return: lw.lowerTypeExpr(k.ReturnType), Body: lw.lowerFunBody(k.Block),
 		Pub: false, Extern: false, Builtin: false, Unsafe: false, Sync: SyncMode(k.Sync),
 		NoescapeReturn: k.NoescapeReturn, TailReturn: lw.lowerTailReturn(k.Block),
@@ -576,7 +576,7 @@ func (lw *lowerer) lowerFString(id parsetree.NodeID, k parsetree.FString) Expr {
 			Name{fstrWriter, at.at.Span, false},
 			&RefType{at, true, &NamedType{at, "StrWriter", nil, false}}, nil, true,
 		}},
-		Return: &NamedType{at, "void", nil, false}, Body: body,
+		Variadic: nil, Return: &NamedType{at, "void", nil, false}, Body: body,
 		Pub: false, Extern: false, Builtin: false, Unsafe: false, Sync: SyncNone,
 		NoescapeReturn: false, TailReturn: TailReturn{Origin: at.at, Propagates: false},
 	}

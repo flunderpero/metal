@@ -426,10 +426,20 @@ module.exports = grammar({
         optional(field("type_parameters", $.type_parameters)),
         "(",
         field("parameters", optional($.parameter_list)),
+        // `...` stands where C's declaration has it. C receives the
+        // parameters after it the way it receives variadic arguments.
+        optional(
+          seq(
+            field("variadic", $.variadic_marker),
+            optional(field("variadic_parameters", $.parameter_list)),
+          ),
+        ),
         ")",
         optional("noescape"),
         field("return_type", $._type),
       ),
+
+    variadic_marker: (_) => "...",
 
     // >>> Export declaration
     // `export <c_name> = <target>` exposes a Metall function under an

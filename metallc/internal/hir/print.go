@@ -101,6 +101,11 @@ func formatAttr(value any) (formatted string, isZero bool) {
 		return fmt.Sprintf("%q", v), v == ""
 	case bool:
 		return "true", !v
+	case *int:
+		if v == nil {
+			return "", true
+		}
+		return fmt.Sprintf("%d", *v), false
 	case int64:
 		return fmt.Sprintf("%d", v), v == 0
 	case uint32:

@@ -70,7 +70,8 @@ type IROpts struct {
 func GenIR(p *mir.Program, opts IROpts) []byte { //nolint:funlen // linear emission phases
 	g := &IRGen{
 		opts: opts, sb: strings.Builder{}, strs: map[string]string{}, strOrder: nil,
-		typeNames: map[*types.Type]string{}, funValWrappers: map[*mir.Fun]string{}, wrappers: strings.Builder{},
+		typeNames: map[*types.Type]string{}, funValWrappers: map[*mir.Fun]string{}, funValNames: map[string]int{},
+		wrappers:    strings.Builder{},
 		constArrays: map[*mir.ArrayMake]string{}, arrayDefs: nil,
 		enumTables: map[*types.Type]*mir.EnumTable{},
 		eqFuns:     map[*types.Type]string{}, eqDefs: strings.Builder{},
@@ -346,7 +347,10 @@ type IRGen struct {
 	// funValWrappers memoizes the __fn_val_<name> wrapper per target fun;
 	// wrappers collects their definitions, appended after the functions.
 	funValWrappers map[*mir.Fun]string
-	wrappers       strings.Builder
+	// funValNames counts the wrappers named after each target name. Two
+	// extern declarations of one C symbol are two targets of one name.
+	funValNames map[string]int
+	wrappers    strings.Builder
 	// constArrays memoizes the shared global of each Const ArrayMake, so a
 	// literal inside a loop is one global; arrayDefs collects the definitions.
 	constArrays map[*mir.ArrayMake]string
@@ -449,9 +453,18 @@ func (g *IRGen) genExternDecls(p *mir.Program) {
 		if !f.Extern || provided[f.Name] {
 			continue
 		}
-		params := make([]string, 0, len(f.Params))
-		for _, param := range f.Params {
+		// A variadic function declares the parameters before its `...` and
+		// leaves the rest to each call.
+		fixed := f.Params
+		if f.Variadic != nil {
+			fixed = f.Params[:*f.Variadic]
+		}
+		params := make([]string, 0, len(fixed)+1)
+		for _, param := range fixed {
 			params = append(params, g.buildTypeIR(param.Type)+buildCABIExtAttr(param.Type))
+		}
+		if f.Variadic != nil {
+			params = append(params, "...")
 		}
 		retIR := g.buildTypeIR(f.Return)
 		retAttr := buildCABIExtAttr(f.Return)
@@ -460,6 +473,9 @@ func (g *IRGen) genExternDecls(p *mir.Program) {
 		}
 		g.writeLinef("declare%s %s @%s(%s)", retAttr, retIR, buildFunSym(f.Name), strings.Join(params, ", "))
 		emitted = true
+		// One declare names the symbol for every declaration of it. A call
+		// writes the types of the declaration it reaches, not of this one.
+		provided[f.Name] = true
 	}
 	if emitted {
 		g.writeLinef("")
@@ -2190,7 +2206,12 @@ func (f *funGen) genCall(e *mir.Call) string {
 		return slot
 	}
 	if isVoid(e.Fun.Return) || isNever(e.Fun.Return) {
-		f.writeLinef("call void @%s(%s)", buildFunSym(e.Fun.Name), strings.Join(args, ", "))
+		f.writeLinef(
+			"call %s @%s(%s)",
+			f.g.buildCallType(e.Fun, "void"),
+			buildFunSym(e.Fun.Name),
+			strings.Join(args, ", "),
+		)
 		if isNever(e.Fun.Return) {
 			f.writeTerminatorf("unreachable")
 		}
@@ -2198,8 +2219,23 @@ func (f *funGen) genCall(e *mir.Call) string {
 	}
 	reg := f.allocReg()
 	f.writeLinef("%s = call%s %s @%s(%s)",
-		reg, ext(e.Fun.Return), retIR, buildFunSym(e.Fun.Name), strings.Join(args, ", "))
+		reg, ext(e.Fun.Return), f.g.buildCallType(e.Fun, retIR), buildFunSym(e.Fun.Name), strings.Join(args, ", "))
 	return reg
+}
+
+// buildCallType renders what a direct call to f writes before the callee: the
+// return type alone, or for a variadic function the whole function type. That
+// type is how LLVM tells the parameters before `...` from the ones after it.
+func (g *IRGen) buildCallType(f *mir.Fun, ret string) string {
+	if f.Variadic == nil {
+		return ret
+	}
+	params := make([]string, 0, *f.Variadic+1)
+	for _, p := range f.Params[:*f.Variadic] {
+		params = append(params, g.buildTypeIR(p.Type))
+	}
+	params = append(params, "...")
+	return fmt.Sprintf("%s (%s)", ret, strings.Join(params, ", "))
 }
 
 // genFunValue materializes a named fun as the fat pointer {wrapper, null}:
@@ -2315,6 +2351,10 @@ func (g *IRGen) internFunValWrapper(target *mir.Fun) string {
 		return name
 	}
 	name := "__fn_val_" + target.Name
+	if n := g.funValNames[target.Name]; n > 0 {
+		name = fmt.Sprintf("%s.%d", name, n)
+	}
+	g.funValNames[target.Name]++
 	g.funValWrappers[target] = name
 	retIR := g.buildTypeIR(target.Return)
 	sig := []string{"ptr %__ctx"}
@@ -2346,7 +2386,8 @@ func (g *IRGen) internFunValWrapper(target *mir.Fun) string {
 	w := &g.wrappers
 	if isAggregate(target.Return) || isVoid(target.Return) || isNever(target.Return) {
 		fmt.Fprintf(w, "\ndefine internal void @%s(%s) alwaysinline {\n", buildFunSym(name), strings.Join(sig, ", "))
-		fmt.Fprintf(w, "    call void @%s(%s)\n", buildFunSym(target.Name), strings.Join(fwd, ", "))
+		fmt.Fprintf(w, "    call %s @%s(%s)\n",
+			g.buildCallType(target, "void"), buildFunSym(target.Name), strings.Join(fwd, ", "))
 		w.WriteString("    ret void\n")
 	} else {
 		fmt.Fprintf(
@@ -2357,7 +2398,7 @@ func (g *IRGen) internFunValWrapper(target *mir.Fun) string {
 			strings.Join(sig, ", "),
 		)
 		fmt.Fprintf(w, "    %%r = call%s %s @%s(%s)\n",
-			ext(target.Return), retIR, buildFunSym(target.Name), strings.Join(fwd, ", "))
+			ext(target.Return), g.buildCallType(target, retIR), buildFunSym(target.Name), strings.Join(fwd, ", "))
 		fmt.Fprintf(w, "    ret %s %%r\n", retIR)
 	}
 	w.WriteString("}\n")

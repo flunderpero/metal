@@ -45,6 +45,7 @@ func TestDescribe(t *testing.T) {
 					"Main bool",
 					"Runtime bool",
 					"Extern bool",
+					"Variadic *int",
 					"Closure bool",
 					"Noescape []bool",
 					"NoescapeReturn bool",

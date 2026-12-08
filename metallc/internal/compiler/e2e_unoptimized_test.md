@@ -259,6 +259,33 @@ fun main() void {
 3
 ```
 
+**a variadic extern passes the parameters after `...` the way C reads them**
+
+`printf` reads each argument after the format by the conversion that names it:
+`%d` an int, `%ld` a long, `%f` a double, `%s` a pointer. Some platforms pass
+these in a different place than the parameters before `...`. Apple's arm64
+passes them on the stack. So each value comes out right only if the call
+passes it as C's `...` does, directly and through a function value.
+
+```metall !wasm
+use std.ffi
+
+extern fun printf(format ffi.Ptr<U8>, ... a I32, b Int, c Float, d ffi.Ptr<U8>) I32
+
+fun main() void {
+    let format = ffi.slice_ptr(b"%d %ld %.2f %s\n\0")
+    let name = ffi.slice_ptr(b"net\0")
+    let direct = unsafe printf(format, -7, 1234567890123, 2.5, name)
+    let through_value = printf
+    let value = unsafe through_value(format, 3, -42, 1.5, name)
+}
+```
+
+```output
+-7 1234567890123 2.50 net
+3 -42 1.50 net
+```
+
 **the same C function may be declared `extern` in two modules at once**
 
 `e2e_ffi` declares `abs` and this file declares it again. Each declaration is
@@ -281,6 +308,83 @@ fun main() void {
 ```output
 7
 42
+```
+
+**two declarations of one C function each pass arguments the way they say**
+
+Two libraries may declare the same C function in different ways, and a program
+that uses both still works. `e2e_ffi` declares `abs` taking an `I32`, and this
+file declares it again taking a `U8`. Each call and each function value passes
+its argument as its own declaration says, so 200 arrives as 200 and -7 as -7.
+In the same way, `snprintf` is declared once with nothing after its `...` and
+once with an `I32` there, and each call passes what its declaration names.
+
+```metall !wasm
+use std.ffi
+use local.e2e_ffi
+
+extern("abs") fun abs_u8(n U8) I32
+
+extern("snprintf") fun snprintf_plain(buf ffi.PtrMut<U8>, size Int, format ffi.Ptr<U8>, ...) I32
+
+extern("snprintf") fun snprintf_int(buf ffi.PtrMut<U8>, size Int, format ffi.Ptr<U8>, ... n I32) I32
+
+fun main() void {
+    let narrow = unsafe abs_u8(200)
+    let wide = unsafe e2e_ffi.abs(I32(-7))
+    DebugIntern.print_int(narrow.to_int())
+    DebugIntern.print_int(wide.to_int())
+    let narrow_fun = abs_u8
+    let wide_fun = e2e_ffi.abs
+    let narrow_value = unsafe narrow_fun(201)
+    let wide_value = unsafe wide_fun(I32(-9))
+    DebugIntern.print_int(narrow_value.to_int())
+    DebugIntern.print_int(wide_value.to_int())
+    let @local = Arena()
+    let buf = @local.slice.<U8>(64, 0)
+    let plain = ffi.slice_ptr(b"plain\0")
+    let p = unsafe snprintf_plain(ffi.slice_ptr_mut(buf), buf.len, plain)
+    let sw = StrWriter.new(p.to_int(), @local)
+    unsafe sw.write_utf8_unchecked(buf[0..p.to_int()])
+    DebugIntern.print_str(sw.as_str())
+    let format = ffi.slice_ptr(b"%d\0")
+    let n = unsafe snprintf_int(ffi.slice_ptr_mut(buf), buf.len, format, 42)
+    let sw2 = StrWriter.new(n.to_int(), @local)
+    unsafe sw2.write_utf8_unchecked(buf[0..n.to_int()])
+    DebugIntern.print_str(sw2.as_str())
+}
+```
+
+```output
+200
+7
+201
+9
+plain
+42
+```
+
+**a generic extern named with its type arguments is a function value**
+
+`strlen_of.<U8>` is the C function `strlen`, taking an `ffi.Ptr<U8>`. Every
+type argument names that one C function, so the value calls it like a direct
+call does, and the array's two bytes before the zero count 2.
+
+```metall !wasm
+use std.ffi
+
+extern("strlen") fun strlen_of<T>(s ffi.Ptr<T>) Int
+
+fun main() void {
+    let len = strlen_of.<U8>
+    let text = ffi.slice_ptr.<U8>([U8(65), 65, 0][..])
+    let n = unsafe len(text)
+    DebugIntern.print_int(n)
+}
+```
+
+```output
+2
 ```
 
 **an `extern` in another module does not claim that name here**

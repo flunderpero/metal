@@ -37,6 +37,7 @@ func TestDescribe(t *testing.T) {
 					"ExternName string",
 					"TypeParams []*hir.TypeParam",
 					"Params []*hir.Param",
+					"Variadic *int",
 					"Return hir.TypeExpr",
 					"Body *hir.Block",
 					"Pub bool",

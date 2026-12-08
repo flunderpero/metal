@@ -107,6 +107,10 @@ type Fun struct {
 	// an LLVM declare for it unless the runtime files already provide the
 	// symbol.
 	Extern bool
+	// Variadic is the position of an Extern's `...` in Params, nil for a fun
+	// without one. C receives the parameters after it the way it receives
+	// variadic arguments.
+	Variadic *int
 	// Closure marks a lowered closure body: Params[0] is the pointer to its
 	// env struct, the context slot every indirect call passes first (before
 	// an aggregate return's sret slot).

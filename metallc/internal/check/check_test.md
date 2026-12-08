@@ -20843,6 +20843,119 @@ test.met:3:19: an extern function may only use T as ffi.Ptr<T> or ffi.PtrMut<T>
     
 ```
 
+**A variadic extern is called like any other function**
+
+C declares `int fcntl(int fd, int cmd, ...)`. The declarations below name the
+parameters each one passes after the `...`, so every call is checked against
+them like any other call: a literal takes the parameter's type, a generic
+takes its type arguments from them, and the function can be used as a value.
+
+```metall module
+use std.ffi
+
+extern("fcntl") fun fcntl_get(fd I32, cmd I32, ...) I32
+
+extern("fcntl") fun fcntl_set(fd I32, cmd I32, ... flags I32) I32
+
+extern("printf") fun printf_all(format ffi.Ptr<U8>, ... a I32, b U32, c Int, d U64, e Float, f &Int) I32
+
+struct File {
+}
+
+extern("fprintf") fun File.print_int(f &File, format ffi.Ptr<U8>, ... n I32) I32
+
+extern("fprintf") fun fprintf_to<F>(file ffi.PtrMut<F>, format ffi.Ptr<U8>, ... n I32) I32
+
+fun show(format ffi.Ptr<U8>, file &File, out ffi.PtrMut<File>) void {
+    let flags = unsafe fcntl_get(0, 3)
+    let set = unsafe fcntl_set(0, 4, flags | 4)
+    let n = 0
+    let printed = unsafe printf_all(format, -1, 1, -2, 2, 2.5, &n)
+    let written = unsafe file.print_int(format, 7)
+    let generic = unsafe fprintf_to(out, format, 8)
+    let as_value = fcntl_set
+    let through_value = unsafe as_value(0, 4, 0)
+}
+
+fun main() void {
+}
+```
+
+```error
+```
+
+**A parameter after `...` is declared at the type C widens it to**
+
+C widens a smaller integer and a `Bool` to an int and an `F32` to a double
+(`Float`) before it passes them in its variadic part, and the function reads
+the widened value. Metall does not widen behind the caller's back, so the
+declaration names the widened type. An enum passes as its backing integer, so
+one backed by a `U8` is refused like a `U8`.
+
+```metall module
+use std.ffi
+
+enum Small U8 = one | two
+
+extern("printf") fun printf_small(format ffi.Ptr<U8>, ... a U8, b I16, c Bool, d F32, e Small) I32
+
+fun main() void {
+}
+```
+
+```error
+test.met:5:61: a parameter after `...` cannot be U8: C passes it widened, declare it as U32
+    
+    extern("printf") fun printf_small(format ffi.Ptr<U8>, ... a U8, b I16, c Bool, d F32, e Small) I32
+                                                                ^^
+    
+
+test.met:5:67: a parameter after `...` cannot be I16: C passes it widened, declare it as I32
+    
+    extern("printf") fun printf_small(format ffi.Ptr<U8>, ... a U8, b I16, c Bool, d F32, e Small) I32
+                                                                      ^^^
+    
+
+test.met:5:74: a parameter after `...` cannot be Bool: C passes it widened, declare it as I32
+    
+    extern("printf") fun printf_small(format ffi.Ptr<U8>, ... a U8, b I16, c Bool, d F32, e Small) I32
+                                                                             ^^^^
+    
+
+test.met:5:82: a parameter after `...` cannot be F32: C passes it widened, declare it as Float
+    
+    extern("printf") fun printf_small(format ffi.Ptr<U8>, ... a U8, b I16, c Bool, d F32, e Small) I32
+                                                                                     ^^^
+    
+
+test.met:5:89: a parameter after `...` cannot be test.Small: C passes it widened, declare it as U32
+    
+    extern("printf") fun printf_small(format ffi.Ptr<U8>, ... a U8, b I16, c Bool, d F32, e Small) I32
+                                                                                            ^^^^^
+    
+```
+
+**A call passes every parameter after `...`**
+
+The parameters after `...` are parameters like the ones before it. A call that
+leaves one out is missing an argument.
+
+```metall module
+extern("fcntl") fun fcntl_set(fd I32, cmd I32, ... flags I32) I32
+
+fun main() void {
+    let set = unsafe fcntl_set(0, 4)
+}
+```
+
+```error
+test.met:4:22: missing argument: flags
+    fun main() void {
+        let set = unsafe fcntl_set(0, 4)
+                         ^^^^^^^^^^^^^^^
+    }
+```
+
 
 ## Every expression is read
 

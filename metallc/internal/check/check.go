@@ -1492,7 +1492,7 @@ func (c *Checker) declareFun(d *hir.Fun) { //nolint:funlen,gocognit // one linea
 	params := make([]*types.Type, 0, len(d.Params))
 	noescape := make([]bool, 0, len(d.Params))
 	anyNoescape := false
-	for _, p := range d.Params {
+	for i, p := range d.Params {
 		paramType, ok := c.resolveType(p.Type)
 		// A parameter whose type could not be read is kept, so the body still
 		// binds every name it was written with. The rest resolve too: each
@@ -1515,6 +1515,36 @@ func (c *Checker) declareFun(d *hir.Fun) { //nolint:funlen,gocognit // one linea
 		}
 		if !ok {
 			continue
+		}
+		if d.Variadic != nil && i >= *d.Variadic {
+			// C widens a smaller integer to int and a float to double before
+			// it passes either in `...`, and the callee reads the widened
+			// value. So the parameter is declared at the widened type.
+			//
+			//	extern fun fcntl(fd I32, cmd I32, ... flags I32) I32   -- read as the int it is
+			//	extern fun printf(format ffi.Ptr<U8>, ... c U8) I32    -- refused: declare it as U32
+			const msg = "a parameter after `...` cannot be %s: C passes it widened, declare it as %s"
+			kind := paramType.Kind
+			if e, isEnum := kind.(types.EnumType); isEnum {
+				// An enum value passes as its backing integer.
+				kind = e.Backing.Kind
+			}
+			switch k := kind.(type) {
+			case types.IntType:
+				if k.Bits < 32 && k.Signed {
+					c.errorf(p.Type, msg, c.qualify(paramType), "I32")
+				}
+				if k.Bits < 32 && !k.Signed {
+					c.errorf(p.Type, msg, c.qualify(paramType), "U32")
+				}
+			case types.BoolType:
+				c.errorf(p.Type, msg, c.qualify(paramType), "I32")
+			case types.FloatType:
+				if k.Bits < 64 {
+					c.errorf(p.Type, msg, c.qualify(paramType), "Float")
+				}
+			default:
+			}
 		}
 		if p.Noescape && isNoescapeMeaningless(c.reg, paramType) {
 			c.errorf(p, "noescape is meaningless on a parameter that cannot carry a reference")

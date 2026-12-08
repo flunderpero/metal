@@ -148,6 +148,7 @@ type Fun struct {
 	ExternName     string // C symbol name, only set when Extern is true
 	TypeParams     []*TypeParam
 	Params         []*Param
+	Variadic       *int // where an extern's `...` stands in Params, nil without one
 	Return         TypeExpr
 	Body           *Block // nil for extern and builtin (empty-bodied prelude) funs
 	Pub            bool

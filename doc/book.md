@@ -1504,6 +1504,90 @@ TODO
 
 ## Modules
 
+## Calling C
+
+`extern fun` declares a C function in Metall types, and a call reaches the C
+symbol of that name. Metall cannot see what the C side does, so every call is
+`unsafe`.
+
+```metall
+use std.io
+
+extern fun abs(n I32) I32
+
+fun main() void {
+    let x = unsafe abs(-42)
+    io.println(x)
+}
+```
+
+```output
+42
+```
+
+### Variadic C Functions
+
+Some C functions take more arguments than they name, like
+`int fcntl(int fd, int cmd, ...)`. C passes the arguments in the `...` its own
+way. On Apple's arm64 they go on the stack, while the named ones go in
+registers. A Metall declaration writes the `...` where C has it and names the parameters it passes
+there. Each way of calling the function is a declaration of its own, and
+`extern("fcntl")` gives each one a Metall name of its own.
+
+```metall !wasm
+use std.io
+
+-- F_GETFD passes nothing in the `...`, and F_SETFD passes the new flags.
+extern("fcntl") fun fcntl_get(fd I32, cmd I32, ...) I32
+extern("fcntl") fun fcntl_set(fd I32, cmd I32, ... flags I32) I32
+
+let f_getfd = I32(1)
+let f_setfd = I32(2)
+let fd_cloexec = I32(1)
+
+fun main() void {
+    let before = unsafe fcntl_get(1, f_getfd)
+    let set = unsafe fcntl_set(1, f_setfd, fd_cloexec)
+    let after = unsafe fcntl_get(1, f_getfd)
+    io.println(before)
+    io.println(after)
+}
+```
+
+```output
+0
+1
+```
+
+To the rest of Metall, `flags` is an ordinary parameter. A call passes it, a
+literal takes its type, and `fcntl_set` can be a function value. Without the
+`...`, the declaration would compile too, but `fcntl` would read `flags` from
+the wrong place. `fcntl_get` still writes its `...`. The function it calls is
+variadic, and some targets call such a function differently even when nothing
+follows the `...`.
+
+C widens a smaller integer or a `Bool` to an int and an `F32` to a double, a
+`Float` in Metall, before it passes them in `...`. A parameter after `...` is
+declared at the widened type, so the C side reads what the call passed. An enum
+counts as its backing integer. A parameter for an enum backed by a `U8` is
+declared as a `U32`.
+
+```metall
+use std.ffi
+
+extern fun printf(format ffi.Ptr<U8>, ... c U8) I32
+
+fun main() void {
+}
+```
+
+```error
+test.met:3:45: a parameter after `...` cannot be U8: C passes it widened, declare it as U32
+    
+    extern fun printf(format ffi.Ptr<U8>, ... c U8) I32
+                                                ^^
+```
+
 ## TODO's
 
 Things to document:

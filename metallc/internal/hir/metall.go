@@ -192,9 +192,12 @@ func (p *metallPrinter) formatFunSignature(f *Fun) string {
 	if f.Unsafe && !f.Extern {
 		s += "unsafe "
 	}
-	params := make([]string, 0, len(f.Params))
-	for _, param := range f.Params {
+	params := make([]string, 0, len(f.Params)+1)
+	for i, param := range f.Params {
 		ps := param.Name.Name + " "
+		if f.Variadic != nil && i == *f.Variadic {
+			ps = "... " + ps
+		}
 		if param.Noescape {
 			ps += "noescape "
 		}
@@ -203,6 +206,9 @@ func (p *metallPrinter) formatFunSignature(f *Fun) string {
 			ps += " = " + p.formatExpr(param.Default, 0)
 		}
 		params = append(params, ps)
+	}
+	if f.Variadic != nil && *f.Variadic == len(f.Params) {
+		params = append(params, "...")
 	}
 	s += "fun " + joinOwner(f.Owner.Name, f.Name.Name) + p.formatTypeParams(f.TypeParams) +
 		"(" + strings.Join(params, ", ") + ") "

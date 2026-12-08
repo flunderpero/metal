@@ -129,6 +129,7 @@ func (n *Fun) describe(v visitor) {
 	v.attr("main", n.Main)
 	v.attr("runtime", n.Runtime)
 	v.attr("extern", n.Extern)
+	v.attr("variadic", n.Variadic)
 	v.attr("closure", n.Closure)
 	v.attr("noescape", n.Noescape)
 	v.attr("noescapeReturn", n.NoescapeReturn)

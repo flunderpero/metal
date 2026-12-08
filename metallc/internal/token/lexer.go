@@ -26,6 +26,7 @@ const (
 	Defer
 	Dot
 	DotDot
+	Ellipsis
 	Else
 	Enum
 	EOF
@@ -130,6 +131,7 @@ var tokenKindNames = map[TokenKind]string{ //nolint:gochecknoglobals
 	Defer:                 "<defer>",
 	Dot:                   ".",
 	DotDot:                "..",
+	Ellipsis:              "...",
 	Else:                  "<else>",
 	Enum:                  "<enum>",
 	EOF:                   "<EOF>",
@@ -839,6 +841,9 @@ func lexToken(source *base.Source, idx int) Token { //nolint:funlen
 		span.End = idx - 1
 		return Token{Kind: Comment, Value: value, Span: span}
 	case c == '.':
+		if peek(source, idx, '.') && peek(source, idx+1, '.') {
+			return Token{Kind: Ellipsis, Value: "", Span: base.NewSpan(source, start, idx+1)}
+		}
 		if peek(source, idx, '.') {
 			return Token{Kind: DotDot, Value: "", Span: base.NewSpan(source, start, idx)}
 		}

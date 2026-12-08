@@ -219,6 +219,7 @@ type FunDecl struct {
 	ExternName     string // C symbol name. Only set when Extern is true.
 	TypeParams     []NodeID
 	Params         []NodeID
+	Variadic       *int // where an extern's `...` stands in Params, nil without one
 	ReturnType     NodeID
 	Pub            bool
 	Builtin        bool
@@ -867,21 +868,21 @@ func (a *Tree) NewFunDecl(
 ) NodeID {
 	return a.node(
 		FunDecl{
-			Owner: owner, Name: name, ExternName: "", TypeParams: typeParams, Params: params, ReturnType: returnType,
-			Pub: pub, Builtin: false, Extern: extern, Unsafe: unsafe, Sync: SyncNone,
+			Owner: owner, Name: name, ExternName: "", TypeParams: typeParams, Params: params, Variadic: nil,
+			ReturnType: returnType, Pub: pub, Builtin: false, Extern: extern, Unsafe: unsafe, Sync: SyncNone,
 			NoescapeReturn: noescapeReturn,
 		}, span)
 }
 
 func (a *Tree) NewExternFunDecl(
-	owner *Name, name Name, externName string, typeParams []NodeID, params []NodeID, returnType NodeID,
-	pub bool, noescapeReturn bool, span base.Span,
+	owner *Name, name Name, externName string, typeParams []NodeID, params []NodeID, variadic *int,
+	returnType NodeID, pub bool, noescapeReturn bool, span base.Span,
 ) NodeID {
 	return a.node(
 		FunDecl{
-			Owner: owner, Name: name, ExternName: externName, TypeParams: typeParams, Params: params, ReturnType: returnType,
-			Pub: pub, Builtin: false, Extern: true, Unsafe: true, Sync: SyncNone,
-			NoescapeReturn: noescapeReturn,
+			Owner: owner, Name: name, ExternName: externName, TypeParams: typeParams, Params: params,
+			Variadic: variadic, ReturnType: returnType, Pub: pub, Builtin: false, Extern: true, Unsafe: true,
+			Sync: SyncNone, NoescapeReturn: noescapeReturn,
 		}, span)
 }
 
@@ -897,6 +898,7 @@ func (a *Tree) NewFun(
 				ExternName:     name.Name,
 				TypeParams:     typeParams,
 				Params:         params,
+				Variadic:       nil,
 				ReturnType:     returnType,
 				Pub:            pub,
 				Builtin:        false,
@@ -1732,6 +1734,9 @@ func (a *Tree) Debug(id NodeID, children bool, indent int, skipIDs ...bool) stri
 		}
 		if kind.NoescapeReturn {
 			addAttr("noescapeReturn", "true")
+		}
+		if kind.Variadic != nil {
+			addAttr("variadic", strconv.Itoa(*kind.Variadic))
 		}
 		if !children {
 			if len(kind.TypeParams) > 0 {

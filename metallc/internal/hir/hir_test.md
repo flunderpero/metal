@@ -39,7 +39,9 @@ Module(fileName="test.met",name="test",main=true)
 
 A declaration's modifiers have one order: `pub nocopy unsafe sync` before
 `struct` or `union`, `pub unsync unsafe` before `fun`. An `extern fun` is
-unsafe without writing it, and `unsafe` cannot be written on it.
+unsafe without writing it, and `unsafe` cannot be written on it. The `...` of a
+variadic extern stays where it was written, between the parameters or after
+the last one.
 
 ```metall module
 pub nocopy unsafe sync struct Shared {
@@ -53,6 +55,10 @@ pub unsync unsafe fun poke() void {}
 pub extern fun abs(n I32) I32
 
 extern("labs") fun labs_(n Int) Int
+
+extern fun fcntl(fd I32, cmd I32, ... flags I32) I32
+
+extern("fcntl") fun fcntl_get(fd I32, cmd I32, ...) I32
 ```
 
 ```desugared
@@ -67,6 +73,10 @@ pub unsync unsafe fun poke() void {}
 pub extern fun abs(n I32) I32
 
 extern("labs") fun labs_(n Int) Int
+
+extern fun fcntl(fd I32, cmd I32, ... flags I32) I32
+
+extern("fcntl") fun fcntl_get(fd I32, cmd I32, ...) I32
 ```
 
 ## Loops

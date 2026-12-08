@@ -217,7 +217,7 @@ func (p *Parser) ParseFunType() (NodeID, bool) {
 
 func (p *Parser) ParseFunDecl() (NodeID, bool) {
 	pub := p.lookAheadConsume(token.Pub)
-	decl, startSpan, ok := p.parseFunDecl()
+	decl, startSpan, ok := p.parseFunDecl(false)
 	if !ok {
 		return ParseFailed, false
 	}
@@ -263,15 +263,15 @@ func (p *Parser) ParseExternFun() (NodeID, bool) {
 		}
 	}
 
-	decl, startSpan, ok := p.parseFunDecl()
+	decl, startSpan, ok := p.parseFunDecl(true)
 	if !ok {
 		return ParseFailed, false
 	}
 	if externName == "" {
 		externName = decl.Name.Name
 	}
-	return p.NewExternFunDecl(decl.Owner, decl.Name, externName, decl.TypeParams, decl.Params, decl.ReturnType,
-		pub, decl.NoescapeReturn, startSpan.Combine(p.span())), true
+	return p.NewExternFunDecl(decl.Owner, decl.Name, externName, decl.TypeParams, decl.Params, decl.Variadic,
+		decl.ReturnType, pub, decl.NoescapeReturn, startSpan.Combine(p.span())), true
 }
 
 func (p *Parser) ParseFun() (NodeID, bool) {
@@ -283,7 +283,7 @@ func (p *Parser) ParseFun() (NodeID, bool) {
 		sync = SyncUnsync
 	}
 	unsafe := p.lookAheadConsume(token.Unsafe)
-	decl, startSpan, ok := p.parseFunDecl()
+	decl, startSpan, ok := p.parseFunDecl(false)
 	if !ok {
 		return ParseFailed, false
 	}
@@ -482,9 +482,13 @@ func (p *Parser) ParseEnum() (NodeID, bool) {
 	}
 	var schema []NodeID
 	if next, ok := p.mayPeek(); ok && next.Kind == token.LParen {
-		schema, ok = p.ParseFunParams()
+		var variadic *int
+		schema, variadic, ok = p.ParseFunParams()
 		if !ok {
 			return ParseFailed, false
+		}
+		if variadic != nil {
+			p.diagnostic(name.Span, "the data of an enum variant cannot take `...`")
 		}
 	}
 	// `U8` (backing int) or `AppErr` (open root). The type checker tells them apart.
@@ -1193,66 +1197,80 @@ func (p *Parser) ParseVar() (NodeID, bool) { //nolint:funlen
 	return p.NewVar(owner, name, type_, init, pub, mut, span.Combine(p.span())), true
 }
 
-func (p *Parser) ParseFunParams() ([]NodeID, bool) {
+// ParseFunParams parses a parenthesized parameter list. The second result is
+// the position of a `...` in the list, nil when it has none. The caller tells
+// whether its list may take one.
+//
+//	(fd I32, cmd I32, ... flags I32)   -- 2
+//	(fd I32, cmd I32, ...)             -- 2
+func (p *Parser) ParseFunParams() ([]NodeID, *int, bool) { //nolint:funlen // one case per token
 	if _, ok := p.expect(token.LParen); !ok {
-		return nil, false
+		return nil, nil, false
 	}
 	funParams := []NodeID{}
 	seenDefault := false
+	var ellipsis *int
 	for {
 		t, ok := p.mayPeek()
 		if !ok {
-			return funParams, true
+			return funParams, ellipsis, true
 		}
 		switch t.Kind { //nolint:exhaustive
+		case token.Ellipsis:
+			p.next()
+			if ellipsis != nil {
+				p.diagnostic(t.Span, "a parameter list cannot take `...` twice")
+			}
+			at := len(funParams)
+			ellipsis = &at
 		case token.Ident, token.AllocatorIdent:
 			nameToken, ok := p.next()
 			if !ok {
-				return funParams, false
+				return funParams, nil, false
 			}
 			name := buildName(nameToken)
 			noescape := p.lookAheadConsume(token.Noescape)
 			type_, ok := p.ParseType()
 			if !ok {
 				p.diagnostic(t.Span, "expected type, got %s", t.Kind)
-				return funParams, false
+				return funParams, nil, false
 			}
 			var defaultVal *NodeID
 			if next, ok := p.mayPeek(); ok && next.Kind == token.Eq {
 				p.next()
 				expr, ok := p.ParseExpr(0)
 				if !ok {
-					return funParams, false
+					return funParams, nil, false
 				}
 				defaultVal = &expr
 				seenDefault = true
 			} else if seenDefault {
 				p.diagnostic(name.Span, "parameters with default values must be last")
-				return funParams, false
+				return funParams, nil, false
 			}
 			param := p.NewFunParam(name, type_, defaultVal, noescape, name.Span.Combine(p.span()))
 			funParams = append(funParams, param)
 			// After a parameter, the next token must be a comma or closing paren.
 			t, ok := p.mayPeek()
 			if !ok {
-				return funParams, true
+				return funParams, ellipsis, true
 			}
 			switch t.Kind { //nolint:exhaustive
 			case token.Comma:
 				p.next()
 			case token.RParen:
 				p.next()
-				return funParams, true
+				return funParams, ellipsis, true
 			default:
 				p.diagnostic(t.Span, "expected ',' or ')' after parameter, got %s", t.Kind)
-				return funParams, false
+				return funParams, nil, false
 			}
 		case token.RParen:
 			p.next()
-			return funParams, true
+			return funParams, ellipsis, true
 		default:
 			p.diagnostic(t.Span, "unexpected token: %s", t.Kind)
-			return funParams, false
+			return funParams, nil, false
 		}
 	}
 }
@@ -2748,7 +2766,7 @@ func (p *Parser) parseTypeArg() (NodeID, bool) {
 	return p.ParseType()
 }
 
-func (p *Parser) parseFunDecl() (FunDecl, base.Span, bool) {
+func (p *Parser) parseFunDecl(extern bool) (FunDecl, base.Span, bool) {
 	t, ok := p.expect(token.Fun)
 	if !ok {
 		return FunDecl{}, base.Span{}, false
@@ -2785,9 +2803,13 @@ func (p *Parser) parseFunDecl() (FunDecl, base.Span, bool) {
 	if !ok {
 		return FunDecl{}, base.Span{}, false
 	}
-	params, ok := p.ParseFunParams()
+	params, variadic, ok := p.ParseFunParams()
 	if !ok {
 		return FunDecl{}, base.Span{}, false
+	}
+	if variadic != nil && !extern {
+		p.diagnostic(name.Span, "a function that is not extern cannot take `...`")
+		variadic = nil
 	}
 	noescapeReturn := p.lookAheadConsume(token.Noescape)
 	returnType, ok := p.ParseType()
@@ -2795,8 +2817,8 @@ func (p *Parser) parseFunDecl() (FunDecl, base.Span, bool) {
 		return FunDecl{}, base.Span{}, false
 	}
 	return FunDecl{
-		Owner: owner, Name: name, ExternName: "", TypeParams: typeParams, Params: params, ReturnType: returnType,
-		Pub: false, Builtin: false, Extern: false, Unsafe: false, Sync: SyncNone,
+		Owner: owner, Name: name, ExternName: "", TypeParams: typeParams, Params: params, Variadic: variadic,
+		ReturnType: returnType, Pub: false, Builtin: false, Extern: false, Unsafe: false, Sync: SyncNone,
 		NoescapeReturn: noescapeReturn,
 	}, t.Span, true
 }

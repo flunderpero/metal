@@ -73,7 +73,6 @@ func Lower( //nolint:funlen // linear declaration and lowering phases
 		funNames:          map[string]int{},
 		diags:             nil,
 		localFunOwner:     map[*hir.Fun]*funInstance{},
-		externs:           map[string]*Fun{},
 		instantiated:      map[*hir.Fun]bool{},
 		abstract:          false,
 		globalOf:          map[*hir.GlobalLet]*Global{},
@@ -221,7 +220,6 @@ func LowerExpr( //nolint:funlen // Lower's phases, once each
 		funNames:          map[string]int{},
 		diags:             nil,
 		localFunOwner:     map[*hir.Fun]*funInstance{},
-		externs:           map[string]*Fun{},
 		instantiated:      map[*hir.Fun]bool{},
 		abstract:          false,
 		globalOf:          map[*hir.GlobalLet]*Global{},
@@ -252,7 +250,7 @@ func LowerExpr( //nolint:funlen // Lower's phases, once each
 	}
 	f := &Fun{
 		Name: "test.__stmt", Params: nil, Return: nil, Locals: nil, Body: nil,
-		Main: false, Runtime: false, Extern: false, Closure: false,
+		Main: false, Runtime: false, Extern: false, Variadic: nil, Closure: false,
 		Noescape: nil, NoescapeReturn: false, TailReturn: TailReturn{Origin: e.Origin(), Propagates: false}, Origin: e.Origin(),
 	}
 	lw.emit(f)
@@ -333,9 +331,6 @@ type mirLowerer struct {
 	// body may mention enclosing type params (through calls or intrinsics),
 	// which resolve under the instance's substitution.
 	localFunOwner map[*hir.Fun]*funInstance
-
-	// externs interns extern declarations by symbol; see declareExtern.
-	externs map[string]*Fun
 
 	// instantiated marks every generic declaration a call site demanded, so
 	// the abstract phase can find the ones nothing demanded. abstract is set
@@ -583,7 +578,7 @@ func (lw *mirLowerer) declareRuntimeAs(d *hir.Fun, name string) {
 	sig := lw.buildSig(d)
 	f := &Fun{
 		Name: name, Params: nil, Return: sig.Return, Locals: nil, Body: nil,
-		Main: false, Runtime: true, Extern: false, Closure: false,
+		Main: false, Runtime: true, Extern: false, Variadic: nil, Closure: false,
 		Noescape: sig.NoescapeParams, NoescapeReturn: sig.NoescapeReturn,
 		TailReturn: buildTailReturn(d), Origin: d.Origin(),
 	}
@@ -597,18 +592,15 @@ func (lw *mirLowerer) declareRuntimeAs(d *hir.Fun, name string) {
 	lw.funOf[d] = f
 }
 
-// declareExtern registers an `extern fun` under its extern symbol. Distinct
-// declarations of one symbol (the same extern in two runtime modules) share
-// one Fun so gen emits at most one declare.
+// declareExtern registers an `extern fun` under its extern symbol. Two
+// declarations of one symbol (two libraries that declare the same C function)
+// each get a Fun of their own, so every call is passed as its own declaration
+// says.
 func (lw *mirLowerer) declareExtern(d *hir.Fun) {
-	if f, seen := lw.externs[d.ExternName]; seen {
-		lw.funOf[d] = f
-		return
-	}
 	sig := lw.buildSig(d)
 	f := &Fun{
 		Name: d.ExternName, Params: nil, Return: sig.Return, Locals: nil, Body: nil,
-		Main: false, Runtime: true, Extern: true, Closure: false,
+		Main: false, Runtime: true, Extern: true, Variadic: d.Variadic, Closure: false,
 		Noescape: sig.NoescapeParams, NoescapeReturn: sig.NoescapeReturn,
 		TailReturn: buildTailReturn(d), Origin: d.Origin(),
 	}
@@ -619,7 +611,6 @@ func (lw *mirLowerer) declareExtern(d *hir.Fun) {
 		)
 	}
 	lw.out.Runtime = append(lw.out.Runtime, f)
-	lw.externs[d.ExternName] = f
 	lw.funOf[d] = f
 }
 
@@ -636,7 +627,7 @@ func (lw *mirLowerer) declareFun(prefix string, main bool, d *hir.Fun) {
 	name += d.Name.Name
 	f := &Fun{
 		Name: lw.buildUniqueName(name), Params: nil, Return: sig.Return, Locals: nil, Body: nil,
-		Main: main, Runtime: false, Extern: false, Closure: false,
+		Main: main, Runtime: false, Extern: false, Variadic: nil, Closure: false,
 		Noescape: sig.NoescapeParams, NoescapeReturn: sig.NoescapeReturn,
 		TailReturn: buildTailReturn(d), Origin: d.Origin(),
 	}
@@ -710,7 +701,7 @@ func (lw *mirLowerer) buildConstInit(origin base.Origin) *Fun {
 	f := &Fun{
 		Name: "__const_init", Params: nil, Return: lw.reg.Void, Locals: nil,
 		Body: &Block{node: newNode(lw.reg.Void, origin), Exprs: nil, Scope: false},
-		Main: false, Runtime: false, Extern: false, Closure: false,
+		Main: false, Runtime: false, Extern: false, Variadic: nil, Closure: false,
 		Noescape: nil, NoescapeReturn: false, TailReturn: TailReturn{Origin: origin, Propagates: false}, Origin: origin,
 	}
 	lw.out.ConstInit = f
@@ -774,7 +765,7 @@ func (lw *mirLowerer) lowerClosure(e *hir.Closure) Expr {
 	sig := lw.buildSig(e.Fun)
 	f := &Fun{
 		Name: lw.buildUniqueName(lw.fun.Name + "." + e.Fun.Name.Name), Params: nil, Return: sig.Return,
-		Locals: nil, Body: nil, Main: false, Runtime: false, Extern: false, Closure: true,
+		Locals: nil, Body: nil, Main: false, Runtime: false, Extern: false, Variadic: nil, Closure: true,
 		Noescape: buildEnvParamNoescape(sig), NoescapeReturn: sig.NoescapeReturn,
 		TailReturn: buildTailReturn(e.Fun), Origin: e.Fun.Origin(),
 	}
@@ -2337,7 +2328,9 @@ func (lw *mirLowerer) lowerConstExprInner(e hir.Expr) Expr {
 // runtime builtin (DebugIntern.print_int) works like any declared fun: gen
 // wraps the runtime symbol in the uniform fat-pointer wrapper.
 func (lw *mirLowerer) lowerFunValue(d *hir.Fun, e hir.Expr) Expr {
-	if demand, isGeneric := lw.info.FunValues[e]; isGeneric {
+	// A generic extern has no instance, as with a call: every type argument
+	// reaches the one C symbol, which is declared like any extern.
+	if demand, isGeneric := lw.info.FunValues[e]; isGeneric && !demand.Fun.Extern {
 		// The reference named a generic function with its type arguments
 		// spelled out; the value is the code pointer of that instance.
 		typeArgs := make([]*types.Type, 0, len(demand.TypeArgs))
@@ -2759,7 +2752,7 @@ func (lw *mirLowerer) lowerInstance(d *hir.Fun, typeArgs []*types.Type, origin b
 	lw.instantiated[d] = true
 	inst.fun = &Fun{
 		Name: lw.buildUniqueName(name), Params: nil, Return: sig.Return, Locals: nil, Body: nil,
-		Main: false, Runtime: false, Extern: false, Closure: false,
+		Main: false, Runtime: false, Extern: false, Variadic: nil, Closure: false,
 		Noescape: sig.NoescapeParams, NoescapeReturn: sig.NoescapeReturn,
 		TailReturn: buildTailReturn(d), Origin: d.Origin(),
 	}

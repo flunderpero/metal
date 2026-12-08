@@ -74,6 +74,7 @@ func (n *Fun) describe(v visitor) {
 	for i, c := range n.Params {
 		v.child(fmt.Sprintf("params[%d]", i), c)
 	}
+	v.attr("variadic", n.Variadic)
 	if n.Return != nil {
 		v.child("return", n.Return)
 	}

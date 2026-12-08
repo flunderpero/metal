@@ -216,6 +216,7 @@
 
 ["(" ")" "{" "}" "[" "]"] @punctuation.bracket
 ["," "." ":"] @punctuation.delimiter
+(variadic_marker) @punctuation.special
 
 ; >>> Conditional compilation overrides (last so they win)
 

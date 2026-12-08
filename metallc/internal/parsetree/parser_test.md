@@ -5440,6 +5440,96 @@ Module(fileName="test.met",name="test",main=true)
     returnType=SimpleType(name="Int")
 ```
 
+**`...` in an extern stands where C's declaration has it**
+
+C declares `int fcntl(int fd, int cmd, ...)`. The parameters after `...` are
+the ones this declaration passes in C's variadic part, and a declaration with
+nothing after `...` passes none there. Where the `...` stands is all the parser
+keeps of it.
+
+```metall module
+extern fun fcntl(fd I32, cmd I32, ... flags I32) I32
+extern("fcntl") fun fcntl_get(fd I32, cmd I32, ...) I32
+```
+
+```ast
+Module(fileName="test.met",name="test",main=true)
+  decls[0]=FunDecl(name="fcntl",variadic=2)
+    params[0]=FunParam(name="fd")
+      type=SimpleType(name="I32")
+    params[1]=FunParam(name="cmd")
+      type=SimpleType(name="I32")
+    params[2]=FunParam(name="flags")
+      type=SimpleType(name="I32")
+    returnType=SimpleType(name="I32")
+  decls[1]=FunDecl(name="fcntl_get",externName="fcntl",variadic=2)
+    params[0]=FunParam(name="fd")
+      type=SimpleType(name="I32")
+    params[1]=FunParam(name="cmd")
+      type=SimpleType(name="I32")
+    returnType=SimpleType(name="I32")
+```
+
+**A function that is not extern cannot take `...`**
+
+`...` says how C receives the parameters after it. A Metall function is not
+called by C's rules, so there is nothing for it to say there.
+
+```metall module
+fun sum(first Int, ...) Int { first }
+```
+
+```error
+test.met:1:5: a function that is not extern cannot take `...`
+    fun sum(first Int, ...) Int { first }
+        ^^^
+```
+
+**The data of an enum variant cannot take `...`**
+
+The list after an enum's name looks like a parameter list, but it names the
+fields each variant holds. A field needs a name and a type, so `...` is not
+one, and the message speaks of the enum.
+
+```metall module
+enum Color(name Str, ...) U8 = red("Red")
+```
+
+```error
+test.met:1:6: the data of an enum variant cannot take `...`
+    enum Color(name Str, ...) U8 = red("Red")
+         ^^^^^
+```
+
+**A parameter list cannot take `...` twice**
+
+```metall module
+extern fun printf(format I32, ... a I32, ... b I32) I32
+```
+
+```error
+test.met:1:42: a parameter list cannot take `...` twice
+    extern fun printf(format I32, ... a I32, ... b I32) I32
+                                             ^^^
+```
+
+**`...` is not followed by a comma**
+
+The parameters C passes in its variadic part follow `...` directly.
+
+```metall module
+extern fun fcntl(fd I32, cmd I32, ..., flags I32) I32
+```
+
+```error
+test.met:1:38: unexpected token: ,
+    extern fun fcntl(fd I32, cmd I32, ..., flags I32) I32
+                                         ^
+test.met:1:38: unexpected token: ,
+    extern fun fcntl(fd I32, cmd I32, ..., flags I32) I32
+                                         ^
+```
+
 ## Error Recovery
 
 **A statement cannot start with `=`**

@@ -19,6 +19,54 @@ extern fun abs(n Int) Int
       (type_identifier))))
 
 ================================================================================
+Variadic extern function
+================================================================================
+
+extern fun fcntl_set(fd I32, cmd I32, ... flags I32) I32
+extern("fcntl") fun fcntl_get(fd I32, cmd I32, ...) I32
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (extern_function_declaration
+    name: (function_name
+      (identifier))
+    parameters: (parameter_list
+      (parameter
+        name: (identifier)
+        type: (simple_type
+          (type_identifier)))
+      (parameter
+        name: (identifier)
+        type: (simple_type
+          (type_identifier))))
+    variadic: (variadic_marker)
+    variadic_parameters: (parameter_list
+      (parameter
+        name: (identifier)
+        type: (simple_type
+          (type_identifier))))
+    return_type: (simple_type
+      (type_identifier)))
+  (extern_function_declaration
+    link_name: (string_literal
+      (string_content))
+    name: (function_name
+      (identifier))
+    parameters: (parameter_list
+      (parameter
+        name: (identifier)
+        type: (simple_type
+          (type_identifier)))
+      (parameter
+        name: (identifier)
+        type: (simple_type
+          (type_identifier))))
+    variadic: (variadic_marker)
+    return_type: (simple_type
+      (type_identifier))))
+
+================================================================================
 Extern function with link name
 ================================================================================
 
