@@ -1,0 +1,77 @@
+--- This module does ECDH and ECDSA signatures on the NIST curve P-384 (FIPS 186-5, SEC 2 secp384r1).
+
+    A private key is a number from 1 to the group order minus 1 as 48
+    big-endian bytes. A public key is an uncompressed point of 97 bytes.
+    Scalar multiplication runs in constant time. ---
+
+use std.nistec
+use std.sha
+use std.rand
+use std.crypto.Key
+
+let p = [U64(0x0000_0000_FFFF_FFFF), 0xFFFF_FFFF_0000_0000, 0xFFFF_FFFF_FFFF_FFFE, 0xFFFF_FFFF_FFFF_FFFF, 0xFFFF_FFFF_FFFF_FFFF, 0xFFFF_FFFF_FFFF_FFFF]
+let n = [U64(0xECEC_196A_CCC5_2973), 0x581A_0DB2_48B0_A77A, 0xC763_4D81_F437_2DDF, 0xFFFF_FFFF_FFFF_FFFF, 0xFFFF_FFFF_FFFF_FFFF, 0xFFFF_FFFF_FFFF_FFFF]
+let b = [U64(0x2A85_C8ED_D3EC_2AEF), 0xC656_398D_8A2E_D19D, 0x0314_088F_5013_875A, 0x181D_9C6E_FE81_4112, 0x988E_056B_E3F8_2D19, 0xB331_2FA7_E23E_E7E4]
+let gx = [U64(0x3A54_5E38_7276_0AB7), 0x5502_F25D_BF55_296C, 0x59F7_41E0_8254_2A38, 0x6E1D_3B62_8BA7_9B98, 0x8EB1_C71E_F320_AD74, 0xAA87_CA22_BE8B_0537]
+let gy = [U64(0x7A43_1D7C_90EA_0E5F), 0x0A60_B1CE_1D7E_819D, 0xE9DA_3113_B5F0_B8C0, 0xF8F4_1DBD_289A_147C, 0x5D9E_98BF_9292_DC29, 0x3617_DE4A_9626_2C6F]
+
+--- Return the public key of `private_key`.
+
+    48 random bytes, such as a key from `rand.System.key()`, are a valid
+    private key except with a chance of about 2^-194. Fail with
+    `nistec.EcErr.invalid_private_key` for zero or a number not below the
+    group order. A short-lived private key should be created and used
+    inside a `mem.wipe_after()` call. ---
+pub fun public_key(private_key &Key<48>) ![97]U8 {
+    let c = nistec.Curve<6>.new(p, n, b, gx, gy)
+    mut out = [97 of U8(0)]
+    try c.public_key(private_key, out[..])
+    out
+}
+
+--- Return the ECDH secret shared between `private_key` and the owner of `peer_public_key`, which is the x-coordinate of the shared point.
+
+    Fail with `nistec.EcErr.invalid_point` when `peer_public_key` is not
+    an uncompressed point on the curve, and with
+    `nistec.EcErr.invalid_private_key` for a key that `public_key()`
+    refuses. ---
+pub fun shared_secret(private_key &Key<48>, peer_public_key []U8) !Key<48> {
+    let c = nistec.Curve<6>.new(p, n, b, gx, gy)
+    c.shared_secret(private_key, peer_public_key)
+}
+
+--- Sign `digest` with `private_key` (ECDSA) and write the DER encoding of r and s into `out`.
+
+    `digest` is the hash of the message, usually SHA-384. `out` must
+    have room for 104 bytes. Return the slice of `out` holding the
+    signature.
+
+    The nonce is derived from the key, the digest and fresh randomness
+    (RFC 6979 section 3.6), so even broken randomness never gives two
+    digests the same nonce. Fail with `nistec.EcErr.invalid_private_key`
+    for a key that `public_key()` refuses. ---
+pub fun sign(private_key &Key<48>, digest []U8, out []mut U8) ![]U8 {
+    mut random = rand.system()
+    let entropy = random.key.<48>()
+    sign_with(private_key, digest, entropy.as_bytes(), out)
+}
+
+--- Sign like `sign()`, with `entropy` in place of the fresh randomness.
+
+    Empty `entropy` gives the deterministic signature of RFC 6979 with
+    SHA-384. ---
+fun sign_with(private_key &Key<48>, digest []U8, entropy []U8, out []mut U8) ![]U8 {
+    let c = nistec.Curve<6>.new(p, n, b, gx, gy)
+    c.sign(sha.SHA384.new, private_key, digest, entropy, out)
+}
+
+--- Return whether `signature` is a valid ECDSA signature over `digest` by `public_key`.
+
+    `digest` is the hash of the message, usually SHA-384. `public_key` is
+    an uncompressed point. `signature` is the DER encoding of r and s, not
+    their fixed-size concatenation. A malformed key or signature is not
+    valid. ---
+pub fun verify(public_key []U8, digest []U8, signature []U8) Bool {
+    let c = nistec.Curve<6>.new(p, n, b, gx, gy)
+    c.verify(public_key, digest, signature)
+}

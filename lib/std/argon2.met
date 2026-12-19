@@ -2,27 +2,30 @@ use std.blake2
 use std.crypto.Key
 use std.crypto.Secret
 
---- Argon2id (RFC 9106), a password hash and key derivation function.
+--- This is Argon2id (RFC 9106), a password hash and key derivation function.
 
-    Argon2 is built to be slow in a way that attackers cannot speed up:
-    it fills a large block of memory with pseudorandom data and then reads
-    it back in an order that depends on the data itself, so a guess costs
-    memory and time on any hardware. The parameters set how much:
+    Argon2 is built to be slow in a way that attackers cannot speed up. It
+    fills a large block of memory with pseudorandom data and then reads
+    the memory back in an order that depends on the data itself. A guess
+    therefore costs memory and time on any hardware. The parameters set
+    how much:
 
     - `memory_kib` is the memory to fill, in KiB. This is the main cost.
-    - `passes` is how often the memory is rewritten. Each pass costs as
-      much time as the first fill.
-    - `parallelism` is how many independent lanes the memory is split
-      into. They could be filled in parallel, this implementation fills
-      them one after another, so `parallelism` only changes the result,
-      not the time.
+    - `passes` is the number of times that the memory is filled. Every
+      pass after the first rewrites all of it and costs as much time as
+      the first.
+    - `parallelism` is the number of independent lanes that divide the
+      memory. The lanes could be filled in parallel. This implementation
+      fills them one after another, so `parallelism` changes only the
+      result and not the time.
 
     RFC 9106 recommends 2 GiB of memory with one pass, or 64 MiB with
-    three passes when that is too much, a parallelism of four in both cases.
+    three passes when that is too much. Both come with a parallelism of
+    four.
 
-    `new_with_ad()` adds associated data the hash also depends on, for anything
-    else the hash should be bound to. `hash_with_secret()` adds a secret,
-    such as a key only the server knows. ---
+    `new_with_ad()` adds associated data, which binds the hash to anything
+    else that it should depend on. `hash_with_secret()` adds a secret,
+    such as a key that only the server knows. ---
 pub nocopy struct Argon2id {
     passes Int
     memory_kib Int
@@ -34,21 +37,25 @@ pub fun Argon2id.new(passes Int, memory_kib Int, parallelism Int) Argon2id {
     Argon2id(passes, memory_kib, parallelism, [])
 }
 
---- Like `new()`, with associated data the hash depends on as well. ---
+--- Return a hasher as `new()` does, with associated data that the hash also depends on. ---
 pub fun Argon2id.new_with_ad(passes Int, memory_kib Int, parallelism Int, ad []U8) Argon2id {
     Argon2id(passes, memory_kib, parallelism, ad)
 }
 
---- Hash `password` with `salt` into a tag of `tag_len` bytes, 4 to 64.
+--- Hash `password` with `salt` into a tag of `tag_len` bytes.
 
-    `salt` must be at least 8 bytes. Use 16 fresh random bytes for each password. ---
+    Use 16 fresh random bytes as the salt of each password.
+
+    Panic when `tag_len` is not 4 to 64, when `salt` is shorter than 8
+    bytes, when `passes` or `parallelism` is below 1, or when `memory_kib`
+    is below 8 times `parallelism`. ---
 pub fun Argon2id.hash<tag_len Int, max_len Int>(
     a &Argon2id, password &Secret<max_len>, salt []U8) Key<tag_len> {
     let no_secret = Secret<0>.new()
     a.hash_with_secret.<tag_len, max_len, 0>(password, salt, &no_secret)
 }
 
---- Like `hash()`, with a secret the hash depends on as well. ---
+--- Hash as `hash()` does, with a secret that the hash also depends on. ---
 pub fun Argon2id.hash_with_secret<tag_len Int, max_len Int, secret_max_len Int>(
     a &Argon2id, password &Secret<max_len>, salt []U8, secret &Secret<secret_max_len>) Key<tag_len> {
     if a.passes < 1 or a.parallelism < 1 {
@@ -63,7 +70,7 @@ pub fun Argon2id.hash_with_secret<tag_len Int, max_len Int, secret_max_len Int>(
     if tag_len < 4 or tag_len > 64 {
         panic("argon2id: the tag must be 4 to 64 bytes")
     }
-    -- H0, the 64-byte hash of every input and parameter (RFC 9106
+    -- H0 is the 64-byte hash of every input and parameter (RFC 9106
     -- section 3.2). Each variable-length input is preceded by its length.
     mut h = blake2.Blake2b<64>.new()
     h.update(le32(a.parallelism)[..])
@@ -139,17 +146,17 @@ struct Layout {
     segment_len Int
 }
 
---- The word offset of block `column` of `lane` in the memory. ---
+--- Return the word offset of block `column` of `lane` in the memory. ---
 fun block_at(layout Layout, lane Int, column Int) Int {
     128 * (lane * layout.blocks_per_lane + column)
 }
 
---- Compute one segment: a quarter of one lane, for one pass (RFC 9106 section 3.4).
+--- Compute one segment, which is a quarter of one lane, for one pass (RFC 9106 section 3.4).
 
     Each block is the compression of its left neighbour and a reference
-    block. Where the reference block comes from is what tells Argon2id
-    apart from Argon2i and Argon2d: in the first two segments of the first
-    pass the choice does not depend on the data, later it does. ---
+    block. The source of the reference block is what tells Argon2id apart
+    from Argon2i and Argon2d. In the first two segments of the first pass
+    the choice does not depend on the data. Later it does. ---
 fun fill_segment(memory []mut U64, layout Layout, passes Int, pass Int, slice Int, lane Int) void {
     let independent = pass == 0 and slice < 2
     -- For data-independent addressing the choices come from address
@@ -184,15 +191,17 @@ fun fill_segment(memory []mut U64, layout Layout, passes Int, pass Int, slice In
         } else {
             memory[prev]
         }
-        -- The low half of the choice picks the block, the high half the
-        -- lane, except in the first segment where lanes are still empty.
+        -- The low half of the choice picks the block and the high half the
+        -- lane. The first segment of the first pass stays in its own lane,
+        -- because the other lanes are still empty.
         let j1 = rand & 0xffff_ffff
         let j2 = ((rand >> 32) % layout.lanes.to_u64_wrapping()).to_int_wrapping()
         let ref_lane = if pass == 0 and slice == 0 { lane } else { j2 }
-        -- How many blocks are available to pick from. In the first pass
-        -- only blocks that are already filled. In later passes all blocks
-        -- but the current segment. In another lane the block just before
-        -- this one is never available, so with i == 0 one fewer.
+        -- `area` counts the blocks that can be picked. In the first pass
+        -- they are the blocks that are already filled. In later passes
+        -- they are all blocks but the current segment. In another lane the
+        -- block just before this one is never available, so with i == 0
+        -- there is one fewer.
         let same_lane = ref_lane == lane
         mut area = 0
         when {
@@ -226,7 +235,7 @@ fun fill_segment(memory []mut U64, layout Layout, passes Int, pass Int, slice In
 
 --- Fill a 1024-byte block from a 72-byte seed (RFC 9106 section 3.3, H' for 1024 bytes).
 
-    BLAKE2b is chained: the first hash covers the length and the seed,
+    BLAKE2b is chained: the first hash covers the length and the seed, and
     every further hash covers the previous one. The first 32 bytes of each
     of the first 30 hashes and all 64 bytes of the 31st form the block. ---
 fun fill_first_block(seed &[72]U8, out []mut U64) void {
@@ -234,7 +243,8 @@ fun fill_first_block(seed &[72]U8, out []mut U64) void {
     mut first = blake2.Blake2b<64>.new()
     first.update(le32(1024)[..])
     first.update(seed[..])
-    -- The latest hash of the chain. Every link hashes the one before it.
+    -- `v` is the latest hash of the chain. Every link hashes the one before
+    -- it.
     mut v = first.digest_as_key()
     _ = bytes[0..32].set(v.as_bytes()[0..32])
     for i in 1..30 {
@@ -256,15 +266,15 @@ fun fill_first_block(seed &[72]U8, out []mut U64) void {
     }
 }
 
---- The compression function G (RFC 9106 section 3.5): `out` becomes G(x, y).
+--- Set `out` to G(x, y), the compression function of RFC 9106 section 3.5.
 
     With `xor_into`, G(x, y) is XORed into `out` instead, which is how
     passes after the first rewrite a block.
 
-    G XORs the two blocks, runs the permutation P over the eight rows and
-    then over the eight columns of the result seen as an 8x8 grid of
-    16-byte cells, and XORs the XORed input in again so that the whole
-    thing cannot be run backwards. ---
+    G XORs the two blocks. The result is seen as an 8x8 grid of 16-byte
+    cells, and the permutation P runs over its eight rows and then over
+    its eight columns. Then the XORed input is XORed in again, so that the
+    whole thing cannot be run backwards. ---
 fun compress(x []U64, y []U64, out []mut U64, xor_into Bool) void {
     mut r = [128 of U64(0)]
     for i in 0..128 {
@@ -292,7 +302,7 @@ fun compress(x []U64, y []U64, out []mut U64, xor_into Bool) void {
     }
 }
 
---- The permutation P (RFC 9106 section 3.6) over 16 words of a block.
+--- Run the permutation P (RFC 9106 section 3.6) over 16 words of a block.
 
     `w` names the 16 word positions. P is one BLAKE2b round over them:
     columns first, then diagonals, without message words. ---
@@ -307,7 +317,7 @@ fun permute(z &mut [128]U64, w [16]Int) void {
     gb(z, w[3], w[4], w[9], w[14])
 }
 
---- The BLAKE2b mixing function with Argon2's twist (RFC 9106 section 3.6).
+--- Mix four words of a block with the BLAKE2b mixing function and the twist of Argon2 (RFC 9106 section 3.6).
 
     Every addition also adds twice the product of the low 32-bit halves.
     That multiplication is what makes the function slow on hardware that
@@ -323,7 +333,7 @@ fun gb(v &mut [128]U64, a Int, b Int, c Int, d Int) void {
     v[b] = (v[b] ^ v[c]).rotr(63)
 }
 
---- `n` as four little-endian bytes. ---
+--- Return `n` as four little-endian bytes. ---
 fun le32(n Int) [4]U8 {
     [
         n.to_u8_wrapping(),

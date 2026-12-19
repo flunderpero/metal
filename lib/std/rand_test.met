@@ -46,7 +46,7 @@ fun main() void {
         sut.sfill(buf)
     })
 
-    -- A bit that never changes over 64 draws means the bytes are put
+    -- A bit that never changes over 64 draws means that the bytes are put
     -- together wrong. A random bit stays the same with a chance of 2^-63.
     system_suite.test("u64() uses every bit", fun() {
         mut sut = rand.system()
@@ -68,7 +68,7 @@ fun main() void {
         }
     })
 
-    -- 200 draws miss one of the four values with a chance of about 2^-83.
+    -- 200 draws miss one of the four values with a chance of about 2^-81.
     system_suite.test("u64_less_than() stays below the max and hits every value in it", fun() {
         mut sut = rand.system()
         mut hits = [4 of 0]
@@ -110,8 +110,8 @@ fun main() void {
 
     let pcg_suite = test.Suite.new("PCG", @local)
 
-    -- The numbers from the test of Go's `math/rand/v2` PCG, which uses the
-    -- same algorithm.
+    -- The numbers are from the test of Go's `math/rand/v2` PCG, which uses
+    -- the same algorithm.
     pcg_suite.test("happy path", fun() {
         mut sut = rand.PCG.new(1, 2)
         try test.eq(U64(0xC4F5A58656EEF510), sut.u64())
@@ -136,8 +136,8 @@ fun main() void {
         try test.eq(U64(0x54908A48E8E4736E), sut.u64())
     })
 
-    -- An all-zero state must still move, the increment takes it away
-    -- from zero.
+    -- An all-zero state must still move. The increment takes the state
+    -- away from zero.
     pcg_suite.test("seeds of zero", fun() {
         mut sut = rand.PCG.new(0, 0)
         try test.eq(U64(0x38FFFF682123E08A), sut.u64())

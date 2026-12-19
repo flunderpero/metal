@@ -1,0 +1,714 @@
+use std.test
+use std.rsa
+use std.hex
+use std.crypto
+
+fun main() void {
+    let @local = Arena()
+    let suite = test.Suite.new("rsa", @local)
+    -- This 2048-bit key with e = 65537 and the signatures by it are from
+    -- Go's crypto/rsa. The digests are of "hello".
+    let n = try hex.decode_arr.<256>(
+        "bcf8d5079fb6ecc79ac0c7989140fed14a5ce511691cd229c0b4651a9f7e3aed\
+        f2849fdf8b7fcc0312b507364b2d6e50ec5d234847488dc3ee9d5c7609c04654\
+        9e2e43ed3fe9f2cdf67c88f6b54e4a440db4cf939b891dc0613571da3432c29c\
+        2f570a0aca89c564fbe016484ac0ba8ac60fd9bf61b2e82bf2ffa06285d9fe3a\
+        8c8a22ba2c68b37c0ecd0aec381d56d44fb37d38bbdce214912055c9d0b4dd83\
+        9ab931dfe9b47a71eebd41c1248965c38cba87e18998e3da8b5c7be244cf86f1\
+        4cf66146ef1a178f795bd9789e971b7e2cd15367b0b060c644a9320d1f3bc37b\
+        dd8dd9a4222ce1030688bdf726cd1a7f9fc2c8b328e3c48cc9aa4cce5c31fabd".as_bytes()) else { panic("not hex") }
+    let sha256_hello = try hex.decode_arr.<32>(
+        "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824".as_bytes()) else { panic("not hex") }
+    let sha384_hello = try hex.decode_arr.<48>(
+        "59e1748777448c69de6b800d7a33bbfb9ff1b463e44354c3553bcdb9c666fa90\
+        125a3c79f90397bdf5f6a13de828684f".as_bytes()) else { panic("not hex") }
+    let sha512_hello = try hex.decode_arr.<64>(
+        "9b71d224bd62f3785d96d46ad3ea3d73319bfbc2890caadae2dff72519673ca7\
+        2323c3d99ba5c11d7c7acc6e14b8c5da0c4663475c2e5c3adef46f73bcdec043".as_bytes()) else { panic("not hex") }
+    let pkcs1_sha256 = try hex.decode_arr.<256>(
+        "3d9003ede2904e7f21cfeeb3487cad7b698c4fbd312475895267fd67742ad192\
+        74e5da45248bf96302d1312c621a1d96442b5b32437b17193a79105e184e9898\
+        73b24bca195a0d63017cb694041166d3d21fff67effc6b5e75a7faec74377d88\
+        4b262bef60b3fb23fac4777b197238391b8502d4022819f8a4df96fa96d995cb\
+        d689fa4c8ae99700e46bfc80c3c826da40e08fbc4742166ebd52007e880aa5bb\
+        76b3a7d3738a4208b9eba384b00ec206cf13c46fd3ca74c3697211570f026bbb\
+        dc1603a74f846d3819f851abd2cb1ca75741d4be3cc9e0bcf44f1669ecb8e167\
+        e87e7471c2d0f184b93bf4aef4da4c0d2aa0c1211f7b0f2ab556b8d553d9a8c6".as_bytes()) else { panic("not hex") }
+    let pss_sha256 = try hex.decode_arr.<256>(
+        "bb50c929df03c00739bf9b4f450d1562da834931ad7bc2a0b37f33f1ddc74772\
+        e20d604c22d90d1f2907ad91a5beeec8a1320145b5a5bb078be63c296c26e719\
+        12d3e3c76d0ab229ff0d7be8ff22a44b29d7a1ba8abe1f6249be69ddb8fcf653\
+        e966862865ab39c4207c50857ec34e44c5da63228bb053628a43456377d3e943\
+        17abd56c616348ac6ba2a063113a6221d9e7162e6c8def9fdc8a73f282384c7a\
+        ad8e49072264ba99836ccdc8ffc2be5b6df6ce1c88503dabdddce7f0e24eddc0\
+        ba18293be2455ff482e534188bfdbc01aaba1c7bfe3ed9c6103f91b53480adb8\
+        f3547bd7ee6a2aad0a1013a728bb09feb0d91f2ad82d2f97e1250f86e4336ef2".as_bytes()) else { panic("not hex") }
+
+    -- This 2048-bit private key is from Go's crypto/rsa, given by its primes
+    -- and CRT values, and the expected signatures are Go's too. A PSS
+    -- signature has a known answer because `sign_pss_with()` takes the salt
+    -- as an argument.
+    let k2048_n = try hex.decode_arr.<256>(
+        "ba7253015f830967d599e965c5cb44bfbba5ef34da8765d4e66f9715be46069e\
+        476557cdf929c543a837b686391f29b9ed40f52a3d6f3b4e25b8c6724cce44da\
+        ed9b20464096e982d05c9be16a3bafbcc3b7fc07b8fe3299c1ea0a2990e14375\
+        f4f0e832a0e74c5f3abd1417e5329b9997a38a3bb51497be483a5f71cdd841ab\
+        42e253a10b8dd55c5096f93c62d0cff0bf700ab04bdb00617f9ecc92e9077de8\
+        c748c1717f82f4114746e048c607b9f39b10bab2e5305a6b0d62d263ecef67c5\
+        a01976ae7396770f12147d33b6793edac903fcb4d2bf47f7f8ea5176e7b6790e\
+        3c3dcaa5adb9a9121b4a4e6a07d9de39eced1c6ed1ba6b2dd000869b2860d171".as_bytes()) else { panic("not hex") }
+    let k2048_p = try hex.decode_arr.<128>(
+        "d2e951b53629f7bbe22d7e48368bdb289aa56fc7187341f8f6198b4627411a5e\
+        bd3fe3410336768bac2705341d56df941156b1ceaf1ecdf2bdbdf0327f5f9cc5\
+        647a94f18bb380746b96e8bd2e6c2ba104bea045b70318e629748f141ea3ca7d\
+        efdde99930623f979efa33e4a1e3efac6af7952dd96f325c873af0ce7c16c567".as_bytes()) else { panic("not hex") }
+    let k2048_q = try hex.decode_arr.<128>(
+        "e24e1a70a5342214cfff2574a8a87c4451aa2d9ae3bd98987c2012c7677efb2c\
+        3e2b149b7aa11221a6a4ffedfffd4e6c958e4a9af27f5b8fa7d84489ac5b9a47\
+        d98b9c266915a8b5ecd126a3636291dd80e920f7634c6caf996ebc9df8ccfb07\
+        14c250ea7c91c148ce8371b6bd206fa2d3287e66d4048bc88704b6b89bb15367".as_bytes()) else { panic("not hex") }
+    let k2048_dp = try hex.decode_arr.<128>(
+        "140a2d444d903144bdd9dabcdbc9f019ec8fb98e2e498d442d8601d0b99c1af8\
+        537d0587c0d964ec228056a33c026c1df283cd43392a7121165c3cbd5f92e31f\
+        724b9f694fffcf3dc0974727ea8846a0f70571cf0df39263141f4a14fc504dc6\
+        278b6b4dade637ea9d2562d6df76fbe7e306013ba90442c1bdeba0c3cdd09013".as_bytes()) else { panic("not hex") }
+    let k2048_dq = try hex.decode_arr.<128>(
+        "b106abc426572bb9e02314e7b6ef659603d3fdacc62e0fea685ea691f9b1e945\
+        68b446808162f24e048fd9ec116dd32539b07f47ca1e3a3f9bea9f629ac36562\
+        8318a4e39f1c64473ba33878634c3e1269bef41cd13e7d5eb7c55a22b0f797fe\
+        a80c81438c8270124609a8b06c2dad664f8bc3a528810ddfa54ed8a87c92304d".as_bytes()) else { panic("not hex") }
+    let k2048_q_inv = try hex.decode_arr.<128>(
+        "23ab29065e5eb9f9688f48a98e85c75384c4fc113309daa309ffd728de01f164\
+        39c528c20a742309c2e1d14eb90a70d796aa46097d8e4d332d3384a2c058f1cf\
+        f4ac50f04d8764cb73f00df753cc299312a13d8a7f8d03156ae9e2ceb8aa3e88\
+        4161fe8573e7146d65b9b18d4c42c3437f41a1d932f3dacb091f1395fc8ef7d7".as_bytes()) else { panic("not hex") }
+
+    suite.test("happy path", fun[n, sha256_hello, pkcs1_sha256, pss_sha256]() {
+        let key = try rsa.PublicKey.new(n[..], 65537)
+        try test.ok(key.verify_pkcs1v15(rsa.Hash.sha256, sha256_hello[..], pkcs1_sha256[..]))
+        try test.ok(key.verify_pss(rsa.Hash.sha256, sha256_hello[..], pss_sha256[..]))
+    })
+
+    -- Each hash has its own DigestInfo in PKCS #1 v1.5 and its own MGF1 and
+    -- salt length in PSS.
+    suite.test("every hash", fun[n, sha384_hello, sha512_hello]() {
+        let key = try rsa.PublicKey.new(n[..], 65537)
+        let pkcs1_sha384 = try hex.decode_arr.<256>(
+            "8e5ffb7c8ad267d9920f0cde120fae4baca9d732c982ebec2fde9f465e024ec3\
+        609f41edc3e4f818a9be2e5c1ff59afbd20239ec1336729d802bf452cfe2252d\
+        79b44455743bcaef97a53ea3285e26190f0f738f5cb3359cf1a6ee47aba77a9d\
+        c5aacae0736fe718e8a962480a0c869637f2e851162854948d04aa32e1ed50c0\
+        02fa216919f3b17bb456f6a6d5202317f9744080f62ea32955209f6cfe009bb9\
+        8d4eb21587b3410643feb738de4f252d742acc144071646a3f3ab81cf75f5106\
+        6c8afc3ced3c171761cc391d6d0063a2b693a7b8a171f78597061e23582b554c\
+        4b8154fe52f522a3f98a2513270bdb2d4e2c984a10dc9a7d7c88147282088b0d".as_bytes())
+        try test.ok(key.verify_pkcs1v15(rsa.Hash.sha384, sha384_hello[..], pkcs1_sha384[..]))
+        let pkcs1_sha512 = try hex.decode_arr.<256>(
+            "68e093d7950ce0185c4e2e81f1e53b66d397e0d23643bd425ce1301091124a09\
+        82c046ef2a87fe277b4a885261f7f33ec08d2a6c5b9ed5c90108a45011a26262\
+        25bbf61c8c15103964f577b430f06a4b9b5cf774f7c28bbe595d6c67f9a5198b\
+        bb713634bc7b9567fc210196a59365a0958f4e56c9dc9e7337fd94f3eaff33c6\
+        46dcb1b46721f6b0ec5eca3ff3dd59c23e03f095663525957a2e54cd239f7a19\
+        21e15f3b9a449ee11872f5d8b909860025c4a4a04e99d3331bf997c14ddcd3cf\
+        8674c861c1312eea2323b89f30d5c05739877acf8319899638371c4c4a8caf77\
+        b0086f07693f1fb86a8710a5173d5ad0d6716d2e32b182a089f5232f8c2941ed".as_bytes())
+        try test.ok(key.verify_pkcs1v15(rsa.Hash.sha512, sha512_hello[..], pkcs1_sha512[..]))
+        let pss_sha384 = try hex.decode_arr.<256>(
+            "076d19417f004279cd65b3eee1ca74b067ad717be293e51aa8a884414af7ae7e\
+        65ffbe3fdc58a2c0da58d3106c12243dd4abddc4fd8f3e0d61b92d00b44d69f5\
+        965e3bd57e28dba7827403d60bdb797df853d19ed0de3f642f428410b15aeb58\
+        aa83fa4c9df2bf56a2620a799eecdde880ab69eb2733848d3564c4f184f59c0f\
+        fce63344f6c2330c769bb95980d973880188bdc07956f3fc5a2a8fc19ea100a2\
+        dcdca7f5b848d2b130c15f75e229722584e6d6954ae3adf8b6bb22892c9877ef\
+        5f8b94c9b398bf8cf6ecc633d94dc7b2f111cdac015bb59975414ebbf1e8302f\
+        82034c9bcfca29a9dd32b697684e1518e6ad05b95737227af8a3589db32f943b".as_bytes())
+        try test.ok(key.verify_pss(rsa.Hash.sha384, sha384_hello[..], pss_sha384[..]))
+        let pss_sha512 = try hex.decode_arr.<256>(
+            "b63bce4219b3b75924281083ebb889f510426c65bbef5070453a94353ff2f589\
+        24ffd97ee74762474339d65d30769b282be462997de68c2190048028cfb9dcbe\
+        7d6d4bdbffaed64ad55e4c3c417894c20e4fae5dce0e61b79835ed49f99f440b\
+        542a77cc5d565f35833a8401d5064e229ae8cc3795b87ad07b6d7be70824b91b\
+        3342f17417e5738fae81fc44edcdc1ea45d21eb77149b2d4740fe2d607747d1d\
+        2e15d153c788d5cd7038d6989d1b22d5be4a800fd602140651135b3f22cd56f5\
+        099cf14cf4018a91b8dd0ff49cfa817c1fe1e662a02a531de2789f17b49ad5e9\
+        95c7ec2c38df9c16608b9c44aa6c05fa267dc69f4564aaa60d755e48eeaf9558".as_bytes())
+        try test.ok(key.verify_pss(rsa.Hash.sha512, sha512_hello[..], pss_sha512[..]))
+    })
+
+    -- PSS encodes into one bit less than the modulus has. For a 2049-bit
+    -- modulus that is 256 bytes, one less than the signature, and the
+    -- extra leading byte of the decrypted signature must be zero.
+    suite.test("a modulus of 2049 bits", fun[sha256_hello]() {
+        let n2049 = try hex.decode_arr.<257>(
+            "013176560e044b047e02bebc518da255a9a1d3b351909229287c2faefb27f60a\
+        7e532130d9942e78c053726fd9865d4636c9977503601518e976f8a9baf6f72a\
+        8f6b2eacc35a6eb49cee9891d2bc6e518633827744b93e56f7ee093f508db029\
+        d0792773be8e8b8ba9dc864b3010cc08149152e09cead03eac884397170294cd\
+        0986d9913fe72c2273815afc67adfe137bf56876b9890cdde6b1b08ebe164a55\
+        d7a4ff6a66b4800b316a7ff34f88a3292a2e403bfe563d3237465f7e8553c83c\
+        52f70891f4038f70234709c548d949a8c31d76617fb3c8c8a24425cbf8ce4212\
+        a08c3f7e7f3d46395d129f8730a498de7eada59f4277daa3ac5c80cdd1c5e94f\
+        7b".as_bytes())
+        let key = try rsa.PublicKey.new(n2049[..], 65537)
+        let pss = try hex.decode_arr.<257>(
+            "00030d2aa2a20c8b75f597bf471d61dd4b3785bb37a815c05aa68a9eb4d4e175\
+        7f84a4d81cd1f74715bf881a9b681b3f2368f9022f3b6ed7ac50c380ad14e0be\
+        f8fab6f472f7323995b6e48163a75c01e71c527ade4dd80f7889128dd1e4b029\
+        07054d72e9c4862316a121cd7036c230d1f5dea5cd61877d38dc4ba539f1484e\
+        f605074d2dede68e921724cccac31699119da7830f4f916f3f07a6bee77be1e9\
+        b7c10ac827f775877873ee9f50ea5506f9c1e92fdf02bd96021393b5ae6af1de\
+        6b22a02abea92a8552ff13fd2d3e49fc4ec1815145b0edf53603f17c51bebebb\
+        6488b118da985b6eb35ada9eb50afa2285f938dadb92c66d26661eaa8275ec70\
+        70".as_bytes())
+        try test.ok(key.verify_pss(rsa.Hash.sha256, sha256_hello[..], pss[..]))
+    })
+
+    -- A signature is valid only for its digest, its padding and its hash,
+    -- and only as exactly the bytes that were produced.
+    suite.test("anything else is refused", fun[n, sha256_hello, sha384_hello, pkcs1_sha256, pss_sha256]() {
+        let key = try rsa.PublicKey.new(n[..], 65537)
+        mut digest = sha256_hello
+        digest[0] = digest[0] ^ 1
+        try test.not_ok(key.verify_pkcs1v15(rsa.Hash.sha256, digest[..], pkcs1_sha256[..]))
+        try test.not_ok(key.verify_pss(rsa.Hash.sha256, digest[..], pss_sha256[..]))
+        mut pkcs1 = pkcs1_sha256
+        pkcs1[100] = pkcs1[100] ^ 1
+        try test.not_ok(key.verify_pkcs1v15(rsa.Hash.sha256, sha256_hello[..], pkcs1[..]))
+        mut pss = pss_sha256
+        pss[100] = pss[100] ^ 1
+        try test.not_ok(key.verify_pss(rsa.Hash.sha256, sha256_hello[..], pss[..]))
+        try test.not_ok(key.verify_pss(rsa.Hash.sha256, sha256_hello[..], pkcs1_sha256[..]))
+        try test.not_ok(key.verify_pkcs1v15(rsa.Hash.sha256, sha256_hello[..], pss_sha256[..]))
+        -- A SHA-256 signature does not pass for another hash.
+        try test.not_ok(key.verify_pkcs1v15(rsa.Hash.sha384, sha384_hello[..], pkcs1_sha256[..]))
+        try test.not_ok(key.verify_pkcs1v15(rsa.Hash.sha384, sha256_hello[..], pkcs1_sha256[..]))
+        -- RFC 8017 asks for exactly as many bytes as the modulus has, and
+        -- for a number below it.
+        try test.not_ok(key.verify_pkcs1v15(rsa.Hash.sha256, sha256_hello[..], pkcs1_sha256[1..]))
+        try test.not_ok(key.verify_pkcs1v15(rsa.Hash.sha256, sha256_hello[..], n[..]))
+    })
+
+    -- The key and the signatures are from Project Wycheproof. The bad ones
+    -- were made with the private key over a padding that is wrong in one
+    -- place: a DigestInfo without the NULL parameter, a DigestInfo with its
+    -- length in the long form, and too few FF bytes. A verifier that parses
+    -- the padding can take these, and a test that only flips a bit does not
+    -- catch that. The first signature is a regular one over SHA-256 of
+    -- nothing. The others are over SHA-256 of "123400".
+    suite.test("paddings that only read like the right one are refused", fun() {
+        let wycheproof_n = try hex.decode_arr.<256>(
+            "a2b451a07d0aa5f96e455671513550514a8a5b462ebef717094fa1fee82224e6\
+            37f9746d3f7cafd31878d80325b6ef5a1700f65903b469429e89d6eac8845097\
+            b5ab393189db92512ed8a7711a1253facd20f79c15e8247f3d3e42e46e48c98e\
+            254a2fe9765313a03eff8f17e1a029397a1fa26a8dce26f490ed81299615d981\
+            4c22da610428e09c7d9658594266f5c021d0fceca08d945a12be82de4d1ece6b\
+            4c03145b5d3495d4ed5411eb878daf05fd7afc3e09ada0f1126422f590975a19\
+            69816f48698bcbba1b4d9cae79d460d8f9f85e7975005d9bc22c4e5ac0f7c1a4\
+            5d12569a62807d3b9a02e5a530e773066f453d1f5b4c2e9cf7820283f742b9d5".as_bytes())
+        let key = try rsa.PublicKey.new(wycheproof_n[..], 65537)
+        let empty_digest = try hex.decode_arr.<32>(
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".as_bytes())
+        let regular = try hex.decode_arr.<256>(
+            "840f5dac53106dd1f9c57219224cf51289290c42f20466875ba8e830ac5690e5\
+            41536fcc8ab03b731f82bf66d83f194e7e180b3963ec7a2f3f7904a7ce49aed4\
+            7da4d4b79421eaf937d301b3e696169297b797c32c076a12be4de0b58e003c51\
+            23051a84a10c62f8dac2f42a8640008eb3c7cccd6760ff5b51b6897639225828\
+            45f048fb8150e5a7a6ca2eccc7bdc85349ad5b26c52137a79fa3fe5c29ab5cd7\
+            615013219c1941b6708e9c3c23feff5febaf0c8ebca5750b54e3e6e99a3e876b\
+            396f27860b7f3ec4e9191703c6332d944f6f69751167680c79c4f6b57f1cc875\
+            5d24b6ec158ccdbacdb23107a33cb6b332516c13274d1f9dccc21dced869e486".as_bytes())
+        try test.ok(key.verify_pkcs1v15(rsa.Hash.sha256, empty_digest[..], regular[..]))
+        let digest = try hex.decode_arr.<32>(
+            "bb5a52f42f9c9261ed4361f59422a1e30036e7c32b270c8807a419feca605023".as_bytes())
+        let missing_null = try hex.decode_arr.<256>(
+            "095dad1fd82bcd36652a381b7f4dd656bd89b40aa58b56da4f6aa8247874b935\
+            e65d2b86752d537df7103884d39dd9ad3d65f87404526b09094c5615c6249979\
+            b0dc58d2199ae8696a5b76b4bb03eaf08c2ab6aec686c6b1b289c9b44f648bd3\
+            0cb1ac6a64a73d68e59cd05e7aa1b780f4bfd7b83dfe3b884ec11821a93dc5bb\
+            b47a00eea4557b6b96b5656276001f1f295ddbbbc511a99b9a665b9c2674c8af\
+            0d812286d0be3ce74817ba2cad283757de35dfb149f2835f60cb03ff155524a5\
+            7f78b148feceb84cd20b0ae22e3e48f433fbd9bfd60be8afec93165ee0310be9\
+            61d3695f309d031320c830aa6ba08b5a51d943797097c57630be391bd23736cc".as_bytes())
+        try test.not_ok(key.verify_pkcs1v15(rsa.Hash.sha256, digest[..], missing_null[..]))
+        let long_form_length = try hex.decode_arr.<256>(
+            "8a0e82d4f334aca72a718b6f8f643f69c6048d619d5eba71263a5d2d3ac7a7af\
+            133b780c7595ca2c982c006e861948f543cd0210c758691f9626842c25de2843\
+            ea314ca8eff285d47e0cffa54180af416004017034962a80a5959c3d3f1bfc15\
+            4a4824462a93c014f6dfe920824f414a6e30e0e5944d480b99949ec7bf64c4a7\
+            461575933b17d7d6b0178b5192392ace3ed8469e8ac1dacae51ad5d3ad73dcb2\
+            13e056d04596e64d8c0703def3110c7cecc93ba8ac8059f0f3d66b89d8712c62\
+            b41d407e4b4a104f4569558b0290c213cad6d0653898b9df8f4a453ab07d13bf\
+            b7598d505abbd0c4987e4f1ac66e1a523e113e370ab7cf990f0cc63f50f4f0a4".as_bytes())
+        try test.not_ok(key.verify_pkcs1v15(rsa.Hash.sha256, digest[..], long_form_length[..]))
+        let short_padding = try hex.decode_arr.<256>(
+            "3ca3dec31913ad3cc2f3bb5b9ebd5d1e4bf137df6e5ae55fc5220c2b6ff150c8\
+            e0fdd6e4a07dd955f67e65546550c6a9fb89b7edff36dd8dec900aa6ff41e691\
+            f42000cf1e49acef9f491edd5a3bed1fccc3a36d48c0615679e6f166d3fb957d\
+            04e5a8198dc1d6d9df9605bdb827c7d29fbe40f80ad44fcc63cf9f93a7038941\
+            065e9a000450a769c4f3daedfd5c16bd79e4b9311f4e8e75a36c7a4b6044ab21\
+            9f42feff6ec4c06aac0df4ea9152b47834c344c3d7c6e9fbb234d0cbc0b40721\
+            11b55bfe4187599400ac34c1a24861ffcc556c21a7e5b93160f46c0fbd0616df\
+            e6b244dc68693081a59047e11b80438c3517031754ef72e4ea9fa3fc86ae1bfd".as_bytes())
+        try test.not_ok(key.verify_pkcs1v15(rsa.Hash.sha256, digest[..], short_padding[..]))
+    })
+
+    -- `verify_pss()` takes only a salt as long as the digest, so a signature
+    -- with an empty salt is refused although it is valid PSS.
+    suite.test("a salt of another length is refused", fun[n, sha256_hello]() {
+        let key = try rsa.PublicKey.new(n[..], 65537)
+        let no_salt = try hex.decode_arr.<256>(
+            "764edb738bf3961d824f6f21f2515b732eb707dfcf96a6494313f73c543fdc98\
+        8daff283357e24878e945e259882b81f50cd50f2b00b4f9d29f753b82cf30f09\
+        d864f478a4b384dd9ab383c2a49253313431c21973606d1147a51957afcf7cac\
+        361d4c46d6c3d2fdc6aba5c6ed658f83d3ce684540c2814fbf086190da6b31f9\
+        0e62ebf1a62318cb36b1f4e58e35931b214bfe38dccea6d8d4b448b7e08c40e8\
+        0e513e192318274da5a1c2bda1b47b71afd905daff9d058d3f2620de04f1f7cb\
+        ae78cc5d80540781fd4cc00cf59e007ea1a50aab30898a3c9eebdffc1968752b\
+        39e44537de3fa50ce88e3b5260323994ae6e9454e5009b6cd4debc5a988eba0c".as_bytes())
+        try test.not_ok(key.verify_pss(rsa.Hash.sha256, sha256_hello[..], no_salt[..]))
+    })
+
+    -- A modulus below 1024 bits is refused, and so are an even modulus and
+    -- an exponent that is even or below 3. `n[129..]` is the low 127 bytes
+    -- of the modulus, an odd number of at most 1016 bits. A leading zero
+    -- byte, as in the DER encoding of the modulus, is fine.
+    suite.test("public key checks", fun[n, sha256_hello, pkcs1_sha256]() {
+        try test.err(rsa.PublicKey.new(n[129..], 65537), rsa.RsaErr.invalid_public_key)
+        mut even = n
+        even[255] = even[255] ^ 1
+        try test.err(rsa.PublicKey.new(even[..], 65537), rsa.RsaErr.invalid_public_key)
+        try test.err(rsa.PublicKey.new(n[..], 1), rsa.RsaErr.invalid_public_key)
+        try test.err(rsa.PublicKey.new(n[..], 65536), rsa.RsaErr.invalid_public_key)
+        mut leading_zero = [257 of U8(0)]
+        _ = leading_zero[1..].set(n[..])
+        let key = try rsa.PublicKey.new(leading_zero[..], 65537)
+        try test.ok(key.verify_pkcs1v15(rsa.Hash.sha256, sha256_hello[..], pkcs1_sha256[..]))
+    })
+
+    suite.test("signing", fun[k2048_n, k2048_p, k2048_q, k2048_dp, k2048_dq, k2048_q_inv, sha256_hello]() {
+        let @local = Arena()
+        mut p = crypto.Secret<256>.new()
+        try p.write(k2048_p[..])
+        mut q = crypto.Secret<256>.new()
+        try q.write(k2048_q[..])
+        mut dp = crypto.Secret<256>.new()
+        try dp.write(k2048_dp[..])
+        mut dq = crypto.Secret<256>.new()
+        try dq.write(k2048_dq[..])
+        mut q_inv = crypto.Secret<256>.new()
+        try q_inv.write(k2048_q_inv[..])
+        let key = try rsa.PrivateKey.new(k2048_n[..], 65537, &p, &q, &dp, &dq, &q_inv)
+        mut out = [256 of U8(0)]
+        let pkcs1 = key.sign_pkcs1v15(rsa.Hash.sha256, sha256_hello[..], out[..])
+        try test.eq(
+            "a53726456f30b629bc032dbced305968730e55dfa19bee32dc368bf5020eaa3b\
+            b80b2561ae296d3e4eb5d4364c318d6b59cbc1ab0b1d1eb830d01637922fb2e2\
+            b135c8cb1f7f05a6e0d9b48ebec77c7d96a7a4e3edc0af3d7f9187c4a48a32fe\
+            8ac038cceefdc5d96595a9d92f383acc02ddaa19f7fcc15304bd2b5465f3c175\
+            aa93dc0dc8aaca3a8db39b0673531066e9b3e6cb3911dfd8bb34b25a947eaf25\
+            4841dd31f90d721e6869105982a7a845eecca0965332af783d0409b542b501ea\
+            584d279e9035ce32397a3da963e1ed5df95024673abf15aa037623404fd4d6cd\
+            bdb8a6fc6a71094e9a61632b82f812c731d062bf9ea4569796148d0d62df7135",
+            hex.encode_str(pkcs1, @local))
+        let salt = try hex.decode_arr.<32>(
+            "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f".as_bytes())
+        let pss = key.sign_pss_with(rsa.Hash.sha256, sha256_hello[..], salt[..], out[..])
+        try test.eq(
+            "96e9086bb9824b9e33ab6c78c052357955cbf45fbbf1659a093d5572859e9c72\
+            8f38f6523299c830462e112a50e0393389e9cab7351f63c7d467239cc5d66648\
+            fcf54d2105d624bcb5ad1d50d7e2e7b15fcde2f0d6b7f1252e7168450e6675b4\
+            3e9bc4d1e5c0c9c8ea9abb5ec74500e74704779ef8104eb9576a510d40d3f4c8\
+            6b401a3d1af37396d30184b2868eca9b76f7d7051aeec7ddd289ce1edc273e32\
+            b40e8b780a2913928044c06b7c186c9f5b106e7ab7de8f2e6a0d18900d6a14bb\
+            142d7a1e38fb711ac7c9c1816c03c1edf4229a0a71d0ade3d92f3e2dbdf25ace\
+            606468dacdcf6d9e9b7132df679c39652b3d3c25232a2e8f5fa868fb41fdd0b0",
+            hex.encode_str(pss, @local))
+        let random = key.sign_pss(rsa.Hash.sha256, sha256_hello[..], out[..])
+        let public = key.public_key()
+        try test.ok(public.verify_pss(rsa.Hash.sha256, sha256_hello[..], random))
+    })
+
+    -- Each hash has its own DigestInfo in PKCS #1 v1.5 and its own MGF1
+    -- and salt length in PSS. Another salt gives another signature.
+    suite.test("signing with every hash", fun[k2048_n, k2048_p, k2048_q, k2048_dp, k2048_dq, k2048_q_inv, sha256_hello, sha384_hello, sha512_hello]() {
+        let @local = Arena()
+        mut p = crypto.Secret<256>.new()
+        try p.write(k2048_p[..])
+        mut q = crypto.Secret<256>.new()
+        try q.write(k2048_q[..])
+        mut dp = crypto.Secret<256>.new()
+        try dp.write(k2048_dp[..])
+        mut dq = crypto.Secret<256>.new()
+        try dq.write(k2048_dq[..])
+        mut q_inv = crypto.Secret<256>.new()
+        try q_inv.write(k2048_q_inv[..])
+        let key = try rsa.PrivateKey.new(k2048_n[..], 65537, &p, &q, &dp, &dq, &q_inv)
+        mut out = [256 of U8(0)]
+        let pkcs1_sha384 = key.sign_pkcs1v15(rsa.Hash.sha384, sha384_hello[..], out[..])
+        try test.eq(
+            "0ae17e4c000a95d849e3a4ed28554428dcd75772171c49d13d41fa7e50e3a1bf\
+            8fb4ee0dc504116ccc73d123d4134ffb8aa29ee387e7e1a1c5c175031647ed79\
+            5aa9d9c35e3a0155562cd488624625b84222954713e7ae22039520d931ad0b6b\
+            9a444864e1b26917e2ee801be542969601d8681402d7b482c45188f4d00e4bea\
+            224ca75a8d0bd6f3a4058af76dfa17fa100753338617783baaf6e4d45416c4fb\
+            6a6e97865ab23f5cc530d52167aad9b79d01108cf13c3dee6a21430eceb891c5\
+            be1b5daf8f9874fd02de720e5fb5d87c2ec7b774ddb9af561c00c99364bd453d\
+            8438c5bece3902870cd3fbc54f77eb306403052dc35e5db13b4994b317b6c966",
+            hex.encode_str(pkcs1_sha384, @local))
+        let pkcs1_sha512 = key.sign_pkcs1v15(rsa.Hash.sha512, sha512_hello[..], out[..])
+        try test.eq(
+            "1c41ca4a4709ede79db4ab482643ab6b0c98c9d35cb55599bae06b041060fc25\
+            d375988efd07a37ff51a0527daa8e209d11d73172d7e89824594ef69d2fa3d79\
+            e1cb0dd8976f97f762c10e7138e78b51bf8048a700435579865a1533b7b0a0f7\
+            265792271233c706b6158879b6f6d50c7dfc4c9af7522be1eca061d7151e4fa4\
+            0d6546d8c7c4639888b34ec3bf6b6aaeb7901b31bdfabedef3b031bc03967021\
+            0d22f0873e6e284aeb3e216a001dd31dbd151e85bc8679a47c62a583043edc4e\
+            b4434da3ab8585f6540e2668d161c5febd790d78d8206993451ab966883d32b0\
+            a8a81f4ce0d89abf93443dcd0faa62409c7a343294e32fc9a138721b90a5cdfa",
+            hex.encode_str(pkcs1_sha512, @local))
+        let salt48 = try hex.decode_arr.<48>(
+            "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\
+            202122232425262728292a2b2c2d2e2f".as_bytes())
+        let pss_sha384 = key.sign_pss_with(rsa.Hash.sha384, sha384_hello[..], salt48[..], out[..])
+        try test.eq(
+            "69cdf7cb3a904dce535d0d757d16847003bff44b5f24795262786f64d166c62d\
+            1425e458e4659986f3b7a0251febf49623a54152c58ebc95e30c5784cbce97a3\
+            384663032b5a8fb086aee0a7c35410e4ab1a51fb94e6b2d5d4a751c43baed891\
+            fead13f3c64df486b9911690be00e6de9b5bd3b885f02b8557b6a8a2507e3f84\
+            23c2009faa02b11e86b66b76de79ee2dcce3b4ea5ea6c98e177dbc7c7f036d35\
+            a3375618e3c1360ae52866bfa03722ee04d75c8d1df7f17741b5ae383c3c66a7\
+            c28f7c06eefd7cb22e95d074c9d8bd581c1b05a6d618e022b62b1cc0d68fc87a\
+            ba52ba5ef8c17101a6ea0634f66d7f872600d2c27ca807de9134f75c074ccd91",
+            hex.encode_str(pss_sha384, @local))
+        let salt64 = try hex.decode_arr.<64>(
+            "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\
+            202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f".as_bytes())
+        let pss_sha512 = key.sign_pss_with(rsa.Hash.sha512, sha512_hello[..], salt64[..], out[..])
+        try test.eq(
+            "5209a7e6aad024d084a2c729c1d5c025ff72f900bbd2cfd4a38b61d7117d53fb\
+            9bc23726691a9303422a3d7a7c3dd69f0fd84157944235a65034a0ae487c9dbd\
+            2a3bdc192ca0078e4832a7601291f67ba6bbd76eff6aa2b95b535cf5229573f6\
+            af334fbe603ac28d0ff785d1ec2ee95e86a6fe6294914312e97eaa09789547c2\
+            38734b84c8df59f49262683cae1965ecd14d5ef779bc479c0fac8549923ed553\
+            57983a6ffc6f437ecd527960329adea960cef03291daa39e4aba46a774ecf957\
+            cb061543c4cac6805237a279007c234fa3248ab589f51d5d5e7f35049b04009b\
+            312ed73973272b42da01e30150a20ca434c94d230d799299ed23c3372be480f5",
+            hex.encode_str(pss_sha512, @local))
+        let salt80 = try hex.decode_arr.<32>(
+            "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f".as_bytes())
+        let pss_salt80 = key.sign_pss_with(rsa.Hash.sha256, sha256_hello[..], salt80[..], out[..])
+        try test.eq(
+            "ad3ece956407a851b75a51368ad6c51fd6b50209c812e0321f15610384cc3b25\
+            7ead78c250c877512c4800a4bc4008969547853efefdf99a2e7ea4984835c048\
+            449b14f7a8bbd6934ebcb493d30a8eee3f0b026747bdc73bbdd8525bd47431c2\
+            8294be67d7b7ea3ec781e682c27666270912d5d482443a67e46e623badd75e30\
+            e32fe7c4eeec1327e1f63052d4c35129ee96f1bf58c71b6030ae8b354c186fae\
+            a58585793e6679f0f0d49cf03c47b1d0a88e627379e1de10c992e6091c67ada9\
+            6d03b95ba37b45d3c44eeedffd662fee5b2bb4b24e53b445957cdcb6959796bf\
+            c5bf679bc224f82e0fe1581bc36133a21ee353679b45a8a1baea803e470ff23c",
+            hex.encode_str(pss_salt80, @local))
+    })
+
+    -- The primes of a 4096-bit key have 2048 bits, so they fill every limb
+    -- of the numbers that signing works with.
+    suite.test("a 4096-bit key", fun[sha256_hello, sha512_hello]() {
+        let @local = Arena()
+        let k_n = try hex.decode_arr.<512>(
+            "e4bf56b034286472660fe825ece12fd304df55d744d91be57f3d8bceccf970ac\
+            d775cd93d4a6ac3e84995bde546c7fc8c9a683d1cfadf5ebf6a62b6277f4ef0d\
+            a82a5d2defb08bbb84d0111948a5a64725dc7c917c1cddbf6862efe398a4ee20\
+            dc45bcf24f5c05bb77fd4eee7c04c6dabe7b244a00d0355f39629300e5d69479\
+            f86a43a49585a0b96f593e0d512190aabd0edf9ffe585bfccc7ea315c468f967\
+            2f39a265e882a385ee97010731d77006441ec54abb5483fe435b7d2158c623e5\
+            e2e979f26a6cf9b456d063fd1ca0d2672b7a755319236d5087916df5b3053ead\
+            a34247dbc15d3fc47eedd6d79b51a56688d77943452dd81729c12054ce557391\
+            d7ba5701ebc5fa07d5a28bf80fe89664abcb1f366e3b4b1818682d3bf4042549\
+            c2034d7609438737695e5c1dcfa05e2d8c2fe9aa82166dc386772ac0930122bf\
+            4453c44c790bd1319f3e332f39f56b9eba66d07cc6f31c7bc3e53e68c7c0abd5\
+            fb5498d1ed0595e65660381a08208d8fc48b39c2bfbeb92e662ea6c33d404119\
+            f746be4bc06dc35c1f03b7c3ac12d52d0931b2c9cf33652ad227f7e5c890e0d6\
+            82f706fab3b40d40afb802cccc9e20871b25548fa4c45e888de049d98e879fe9\
+            f5d06a8e1d45daafa81e077ddebe76b5e8f4a6737105f2ceafe167330fce6db5\
+            f2b360a676ceacace85871eee3a04abbfa18d5fd1192c2f778f328100db76759".as_bytes())
+        let k_p = try hex.decode_arr.<256>(
+            "ee00adc85dd1c177f20da8df9b3500e5c8b3898622b11501928a1d2b7590a78c\
+            475c0d5f9b7e46ef18f05621c14a325dea9d8d995c6e58b95f361113ef36beda\
+            d7ee3b4bd2466d69b15e6fbc4839aba85ab5c0957bd002a1b664050ac0a4ba3e\
+            fc10c733dc02aa6c6ff3da197487edf4708b5bb0bf049ad1b9f5d35aecbecaad\
+            3556a41ff3a7efdaf7d7495f241837aa19c2ba362dbb2bd9ac8d7d0333709c06\
+            4b29141ca3ddf9b82bf2a22e0aa46af9c153bf38ae92b9dcca3c8a2f3d21091f\
+            4956dc65d78c79a0d0ddd5270dfeebfbd6a03772bd98c5faadbbb487c28dc213\
+            a22945ac8ca24ff5003b7b8400aa6483a5f2d913b6ec4b169cffb28dad41a6e7".as_bytes())
+        let k_q = try hex.decode_arr.<256>(
+            "f60b7e8ffc3640c3e351ae52c8dccc8e3f5a95dc1ecf999c54c54e6d83c142d5\
+            b2e0322076fce00e189caa021cfe01abc9a0a844e8be386340148609358033ed\
+            c1a3aa21e11850a7342243e3ed04328b928bf6a597277b7f3852c7a2b5eeb808\
+            04ec41cfbf5f7751b385d458195c9e5865383c03ae0009d066b7bc72451200c6\
+            895cb768c1d7524a2b2036a8f159e19342bce2f095cea3e5447af6fed2909546\
+            93bfda9379163f2e290113d137dae484911b3cca975cf41b2a46c5c42055217a\
+            280a5deec326dda8377ff14e0d0f61750584c5758fa976f1e3fbc4b889fc22e9\
+            8a56cc09ca640430efe444ce000789c706b03b24b8a8ec2b890a8c2ce155f7bf".as_bytes())
+        let k_dp = try hex.decode_arr.<256>(
+            "023f7964ba162018aced9a19ba928e969d05ad17da3e07efc2dd9116f6fe4dc6\
+            d269b92a9d025d5326ce26521d4c411b87fac2fa9ed7dff8a8408f7abbb8ada6\
+            cd814f8810cd5f7d2f12b0457bfd2774e89e6cda3c98235e39a5ca3266cd6780\
+            eeca8dc71c9dddd4365e7c41df4ae56178aaa84c0c11d410850c2059ec8084d3\
+            8bfc6c826cbfba513c24096a5fa1e6ecb15f9878a887eb0b1c491dd428e93860\
+            0ad7b17befc449f6865bbd526801538d56591f263ee7dddf8afd7564aad4240c\
+            ea996a6d7fd2b0d76701a160c40e135686996ecca3a3ccc2e85f2c7e57c514ff\
+            3079e9518ee67d90d7d6b7fcf030abd05e81e3b0fefa4e5f414e5cf65f9b8e23".as_bytes())
+        let k_dq = try hex.decode_arr.<256>(
+            "4e7507dc9e0e26c4d01de1baa036583c1bd3a4e9d62158d852e7bfc48838fe38\
+            ea9b3720c71087d9b6db6e12d26fe4d484ace83b61041732fee20c83af3dbc51\
+            5a67f7fe69aab93d38109d197720d9854c2bb970c02c64e30270d31bfd6babdf\
+            52c28b91d57279b7e1c911172eaf2c06ffefd8a34bbed36252fecfe69843cf5f\
+            7fb9c2fa72a558a631ee49bfc18669b9ed9411c1a9e384bbbd0480f26cee91cb\
+            399df9f300afa961eccd5d265feb3ae752e61e927385be895307d25462030373\
+            d284cbc3311399a6e45bb5f4af91720040cc3fb2e726a0b92d7bc1151f5af93f\
+            034ffe2c390f7f8ea35064e8537613e71528e91322972b080ee10025e78ce43d".as_bytes())
+        let k_q_inv = try hex.decode_arr.<256>(
+            "c5cc9300a4889a3e628479cdb23da245f606a9d19d43d133eb510e69b7fb1bd1\
+            4fd7aa1295968dfe0b015d49f962d415ae7e42f683ecdfe9211b4c7fb70d0207\
+            494f353df5b5a3b8e829d598aec16ce28b2eefcce80cae36231344a6d036b52d\
+            1fcd09bd6a11421d90ef6aa0b3dd492be2815dd8c83fbf524da95fd59fc05027\
+            6ee7d0aa4371200287f23beaa6deb124adfdd602c6b573e0dd5e83790d70b772\
+            70b0bc3b8289b764aa9ec5e210773f950556805e0dd9586a239399f5dea9ba3b\
+            d0c912589f33d5ab452bd0830a19ed3b8568497a5084af102e3700361248896b\
+            9c86c4911c21a4d24aa0baba36b65a213ac2f87523a1b9781bf32f5c137eedf3".as_bytes())
+        mut p = crypto.Secret<256>.new()
+        try p.write(k_p[..])
+        mut q = crypto.Secret<256>.new()
+        try q.write(k_q[..])
+        mut dp = crypto.Secret<256>.new()
+        try dp.write(k_dp[..])
+        mut dq = crypto.Secret<256>.new()
+        try dq.write(k_dq[..])
+        mut q_inv = crypto.Secret<256>.new()
+        try q_inv.write(k_q_inv[..])
+        let key = try rsa.PrivateKey.new(k_n[..], 65537, &p, &q, &dp, &dq, &q_inv)
+        mut out = [512 of U8(0)]
+        let pkcs1 = key.sign_pkcs1v15(rsa.Hash.sha256, sha256_hello[..], out[..])
+        try test.eq(
+            "cfd9ae668194db2bf3dba7ea7fd55263a5af03ff719b54f840d180fa03725027\
+            d4c73c301744e55e83d62d9870d0d1d9c91d0b78058c25b05a97c2e481de45fd\
+            3180398c0668f4103f72b1cbeb1066284ac6716a3d11c7838a96c6419e3b117f\
+            1533b49f917dd5329e997644798e612e04c67a807265beb266eeeb8b8878e743\
+            1e2af2c2cd3736bac1122c1f698722cb461163875e43ca50efc829c0a99c0933\
+            1ef41d7e4e3c35a7614f3eb6eb4d75eb176d440b628d7ab3880c570d6cf86df9\
+            2d8690f6e4ffc04a596464d2667ffa43ee056d19e3b372e6512c8d62c4e9a596\
+            f280ffcca9e3bf81f0148113901b203c9828a5637a1768536f99c718cb0e086f\
+            d51fb86ded660359d917891b00a9ca36ec2367d2b7a82286e25f1fa8c31f53db\
+            f90ca318c7119ca706d0b6c700445b2154a6277b5a8cacd7227ad334ea3cf39b\
+            e4a0498216a1dfc8b9679c00255ea15aa94a88842f0e082569162fc597f60745\
+            bbfe0a82c43effa921067068b22190dda0fb2a59a67a09840f1a59a58056ee8f\
+            6cbdf469d0c209c23914ef1e1e6eff50c5e08fa6ea133278316f43f0b99ed82b\
+            d7d5dada2e60490e9a29bb9d7cf328974faabc9c7150d54dab40d03cefcb1fe7\
+            6be96e21ddf332938a72e076b55bfc0ea3c879dc4a8d9e61c2a6c4a27d8a6e8c\
+            db84fffcbadd9d1d619e159e5faa2c1736dde5b29c1c4c9602699b0767128559",
+            hex.encode_str(pkcs1, @local))
+        let salt = try hex.decode_arr.<64>(
+            "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\
+            202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f".as_bytes())
+        let pss = key.sign_pss_with(rsa.Hash.sha512, sha512_hello[..], salt[..], out[..])
+        try test.eq(
+            "39a04762364ca6266eee29322d02bc2804eb9cef7ea725073afac65494760344\
+            0e6b8725a9b8a53055de26f6e7796e26f13dffc6a9ad86a56c9add63957345cf\
+            f6ec4f4aadabf216a78f8b5960a502125a50ead278c5a7e270306f1295f676d3\
+            631a06de139ac2e3eef6a66ae6d2d072b82225e187d2c63cbae3015e9d8d1eee\
+            1eec46f28cb23d2c5ddf35329efe6f477dff74a092c47bcc0f8ef23b5b4d071e\
+            32171f95b1127ac71b2dec2ac1847a7a1b635f3fad70d9c7279a94307741e9f6\
+            095b4e43ec8247899d32886d5cdcd65ca2c3c50a72693c8c94f19da57a1f1d8f\
+            22c56f4242afc81d0ef0d08ef3280ff8c764814e6aa377ec2de68517e7c3a963\
+            d93569fe765ce09ecd1513af000daed9fa9502c3942f8facd48c66fe01060d8a\
+            6b525286924ea6551e3d1b8cdd4380abe40ffba65ff55c2a19075811f5a40e45\
+            f0745b396a94942d1fc3bdc59a4f017a8bd3643b5f3afc945f6ca8ac75413dd8\
+            a74f9e4a3096a8505bb36d9724c7a7fa87600c185b0fb874d6a26175057ed3d3\
+            85bc68c3fb9fa2e98adf10d6680fff4a89df403133605f9bae5ed8bbf3e1dc93\
+            7cd0b79c7c8d4f805cc73b4570dca8af1a574c7ee0ee88184c461da2d126e829\
+            b017b14f248776655f6cd308dcedf54860e4aae6166ec2a6f0a2f3858df9c7ec\
+            3f280e258f6aea624773612e91386935e3f825791a03d9a58e387de7c3b09646",
+            hex.encode_str(pss, @local))
+    })
+
+    -- A 1025-bit modulus has primes of 513 and 512 bits, which take 65
+    -- and 64 bytes. Its PSS encoding is a byte shorter than the
+    -- signature, and the byte in front is zero.
+    suite.test("signing with a modulus of 1025 bits", fun[sha256_hello, sha512_hello]() {
+        let @local = Arena()
+        let k_n = try hex.decode_arr.<129>(
+            "015f6c1938841f8bb0af4efa944fb2fc3bf113dc9ba32ecab9110f9077895f7b\
+            5e715a3baa0350ef6ac624fb56a878aacc2bf64262f450dadf7e28d4452f3219\
+            f8278e49140dd4012aa538e080eb9c623a9a3eb3f46d8b6d70e3add478762222\
+            841cfdc458dd93df2d15d459b6bd44b658efac4654367e722a8b264a6028a73f\
+            f1".as_bytes())
+        let k_p = try hex.decode_arr.<65>(
+            "01b4c2d789dee599968e88ad4a8795e16c6521e2fadc14cd551ae5f0f1d5039f\
+            52864fa206976ffae4cd991c243a1173384eacba5ebdd47b118a52822ed74bce\
+            87".as_bytes())
+        let k_q = try hex.decode_arr.<64>(
+            "cdfae84fbe383c929c6c0fdeae979d3280bfa0e78a934da12625a491a056e929\
+            bd96b9939efab2d44cf0f4184ece0d7308409990222a5029afe5e80f94a8e3c7".as_bytes())
+        let k_dp = try hex.decode_arr.<65>(
+            "012e634fd336ad841ec6e43e0641c5356354c9975ad390db70b6c4c882c65651\
+            b25327432889249072651e426b9a8086634fa52b0b79266966857c0681e3b1aa\
+            75".as_bytes())
+        let k_dq = try hex.decode_arr.<64>(
+            "0cd9ffcea1e6ae58d36ba69dd534de78fd31779f9ab4d01e22dc2c656da49e8d\
+            9d279f528793cabe96425e6879da3f5a93043cd092612379466148d658072597".as_bytes())
+        let k_q_inv = try hex.decode_arr.<65>(
+            "01b11a4b8a7406e71ff2bfcc7d3d37bad21a2fafd6f564d052da08cbdc596a70\
+            e840602e5d7204ddbc575f22c5db83805b3cb40c9ba53b0263da4056c473b926\
+            62".as_bytes())
+        mut p = crypto.Secret<256>.new()
+        try p.write(k_p[..])
+        mut q = crypto.Secret<256>.new()
+        try q.write(k_q[..])
+        mut dp = crypto.Secret<256>.new()
+        try dp.write(k_dp[..])
+        mut dq = crypto.Secret<256>.new()
+        try dq.write(k_dq[..])
+        mut q_inv = crypto.Secret<256>.new()
+        try q_inv.write(k_q_inv[..])
+        let key = try rsa.PrivateKey.new(k_n[..], 65537, &p, &q, &dp, &dq, &q_inv)
+        mut out = [129 of U8(0)]
+        let salt = try hex.decode_arr.<32>(
+            "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f".as_bytes())
+        let pss = key.sign_pss_with(rsa.Hash.sha256, sha256_hello[..], salt[..], out[..])
+        try test.eq(
+            "014a280ebb6a196ec1b5cc23834b7f4b04a030de218ef1b92389688ffe33d807\
+            739ca9e981051ac0eaacaed2b0689ba99547565cf25bd2cb7faf80240fae93fe\
+            cde080e2016d16921d9ffc6485721cc5eff136a511ed575ddd82851c20cbd767\
+            72544f8fc4fa5bca8af690a1dc95cc25eb3fa28b6328f261494c5f5c3d4b0f3a\
+            bd",
+            hex.encode_str(pss, @local))
+        let pkcs1 = key.sign_pkcs1v15(rsa.Hash.sha512, sha512_hello[..], out[..])
+        try test.eq(
+            "003167abfd4f3a4d7fc038d7b5fc47d8b3979cd6b32663caecd6c4b3f34e6af7\
+            4e9d26ace6a4a5104d24de1fc8844b4c0e60a6a4cc4537c9246876a157834525\
+            b501ce2ba1442d9173b1de6f300cabcac09e40ae0687e299da21f1303449849d\
+            b31e947885e625e525d2555210126414d3ce410ee4fa6d5c38a6440321578f22\
+            a4",
+            hex.encode_str(pkcs1, @local))
+    })
+
+    -- Numbers that do not form a key are refused: primes of another
+    -- modulus, exponents that do not fit the primes, a wrong q^-1, and 1 as
+    -- a prime with the modulus as the other.
+    suite.test("inconsistent private keys are refused", fun[n, k2048_n, k2048_p, k2048_q, k2048_dp, k2048_dq, k2048_q_inv]() {
+        mut p = crypto.Secret<256>.new()
+        try p.write(k2048_p[..])
+        mut q = crypto.Secret<256>.new()
+        try q.write(k2048_q[..])
+        mut dp = crypto.Secret<256>.new()
+        try dp.write(k2048_dp[..])
+        mut dq = crypto.Secret<256>.new()
+        try dq.write(k2048_dq[..])
+        mut q_inv = crypto.Secret<256>.new()
+        try q_inv.write(k2048_q_inv[..])
+        try test.err(rsa.PrivateKey.new(n[..], 65537, &p, &q, &dp, &dq, &q_inv), rsa.RsaErr.invalid_private_key)
+        try test.err(rsa.PrivateKey.new(k2048_n[..], 65537, &p, &q, &dq, &dp, &q_inv), rsa.RsaErr.invalid_private_key)
+        try test.err(rsa.PrivateKey.new(k2048_n[..], 3, &p, &q, &dp, &dq, &q_inv), rsa.RsaErr.invalid_private_key)
+        -- With p and q swapped, q^-1 would have to be the inverse of the
+        -- other prime.
+        try test.err(rsa.PrivateKey.new(k2048_n[..], 65537, &q, &p, &dq, &dp, &q_inv), rsa.RsaErr.invalid_private_key)
+        mut wrong_q_inv_bytes = k2048_q_inv
+        wrong_q_inv_bytes[127] = wrong_q_inv_bytes[127] ^ 2
+        mut wrong_q_inv = crypto.Secret<256>.new()
+        try wrong_q_inv.write(wrong_q_inv_bytes[..])
+        try test.err(rsa.PrivateKey.new(k2048_n[..], 65537, &p, &q, &dp, &dq, &wrong_q_inv), rsa.RsaErr.invalid_private_key)
+        -- These exponents are off by half of p - 1 and by half of q - 1.
+        -- Such an exponent still signs the number 2 right, and every other
+        -- square modulo the prime, but none of the other numbers. A check
+        -- that only signs the number 2 takes it for a good one.
+        let half_off_dp_bytes = try hex.decode_arr.<128>(
+            "7d7ed61ee8a52d22aef099e0f70fddae39e27171ba832e40a892c773cd3ca827\
+            b21cf7284274a031f893d93d4aaddbe7fb2f262a90b9d81a753b34d69f42b182\
+            2488e9e215d98f77f662bb8681be5c717964c1f1e9751ed628d9919f0ba23305\
+            1f7a601a461757b66ca27cc93068f3be1881cbd295bbdbf00189192b0bdbf2c6".as_bytes())
+        mut half_off_dp = crypto.Secret<256>.new()
+        try half_off_dp.write(half_off_dp_bytes[..])
+        try test.err(rsa.PrivateKey.new(k2048_n[..], 65537, &p, &q, &half_off_dp, &dq, &q_inv), rsa.RsaErr.invalid_private_key)
+        let half_off_dq_bytes = try hex.decode_arr.<128>(
+            "3fdf9e8bd3bd1aaf7823822d629b2773dafee6df544f439e2a4e9d2e45f26baf\
+            499ebc32c412693d313d59f5116f2beeeee959fa50de8c77c7fe7d1dc495983e\
+            9652d6d06a918fec453aa526b19af523a94a63a11f984706eb0dfbd3b4911a7b\
+            1dab58ce4e398f6ddec7efd50d9d7594e5f78471be7ec7fb61cc7d4c2eb9869a".as_bytes())
+        mut half_off_dq = crypto.Secret<256>.new()
+        try half_off_dq.write(half_off_dq_bytes[..])
+        try test.err(rsa.PrivateKey.new(k2048_n[..], 65537, &p, &q, &dp, &half_off_dq, &q_inv), rsa.RsaErr.invalid_private_key)
+        mut one = crypto.Secret<256>.new()
+        try one.write([U8(1)][..])
+        mut whole = crypto.Secret<256>.new()
+        try whole.write(k2048_n[..])
+        try test.err(rsa.PrivateKey.new(k2048_n[..], 65537, &one, &whole, &one, &one, &one), rsa.RsaErr.invalid_private_key)
+        try test.err(rsa.PrivateKey.new(k2048_n[..], 4, &p, &q, &dp, &dq, &q_inv), rsa.RsaErr.invalid_public_key)
+    })
+
+    -- The check works modulo prime - 1, which is an even number. With
+    -- these small primes it can be worked out by hand: 7 - 1 has one
+    -- factor 2, 13 - 1 has two, and 17 - 1 is a power of 2.
+    suite.test("CRT exponents of small primes", fun() {
+        let is_exponent = fun(d U64, e U32, prime U64) Bool {
+            mut d_limbs = [32 of U64(0)]
+            d_limbs[0] = d
+            mut prime_limbs = [32 of U64(0)]
+            prime_limbs[0] = prime
+            rsa.is_crt_exponent(d_limbs, e, prime_limbs)
+        }
+        -- 5 * 5 is 25, which is 1 modulo 6 and modulo 12.
+        try test.ok(is_exponent(5, 5, 7))
+        try test.ok(is_exponent(5, 5, 13))
+        -- 5 * 3 is 15, which is 3 modulo 6 and modulo 12.
+        try test.not_ok(is_exponent(3, 5, 7))
+        try test.not_ok(is_exponent(5, 3, 13))
+        -- 11 is 5 plus half of 13 - 1. 5 * 11 is 55, which is 7 modulo 12.
+        try test.not_ok(is_exponent(11, 5, 13))
+        -- 3 * 11 is 33, which is 1 modulo 16. 3 * 3 is 9.
+        try test.ok(is_exponent(11, 3, 17))
+        try test.not_ok(is_exponent(3, 3, 17))
+        -- An even product is never 1 modulo an even number.
+        try test.not_ok(is_exponent(2, 5, 7))
+        try test.not_ok(is_exponent(0, 5, 7))
+    })
+
+    -- Here p is the product of two primes, and all other numbers fit this
+    -- p: p times q is the modulus, and `dp` and `q_inv` are computed for it.
+    -- Such a key signs wrongly. Only the signature that `PrivateKey.new()`
+    -- makes and verifies can tell, since no number is checked for being
+    -- prime. The key was made with Go's `math/big`.
+    suite.test("a p that is not prime is refused", fun() {
+        let k_n = try hex.decode_arr.<128>(
+            "a176740b16e1b4bce206918b386193820b2c77952fc5ea487003b5b1e62495c6\
+            85776fecb9b0948e53ee95dd2211bb24c91fd9c93345c49b65cdc8d89d8aee47\
+            ffeb0ae70c00728a94a33bb8a76c082abeafc61fdcfa0feedad50dd794ee19f2\
+            a34cd254addbb3209d9abf09fbb5d513220bbdb5946a52b15fb6e291698b96d1".as_bytes())
+        let k_p = try hex.decode_arr.<64>(
+            "d4b227f1a08b605d5357b70f77b6ad020a6fa5ea6f2123eecd4639929d6bf9be\
+            a98bdc13c0f81dbe864bb9284e6754217468aa4b17a224e363bf211048aad819".as_bytes())
+        let k_q = try hex.decode_arr.<64>(
+            "c255fd805d341aca6635d4892bbe49382f3ed56b8c636939a7369cbb9fa8c452\
+            340a15e495f8cf499323d415494abe9046761b6bf25aae9b28ce0576df616b79".as_bytes())
+        let k_dp = try hex.decode_arr.<64>(
+            "9b6ba7967fbaf8ea992902627216f16b095736450d7988f949d4a3e347d70bc2\
+            cfbf9c4c6ef89f3b8684b4c3082fa7215f1fd0385907a9aee3475990bd98e199".as_bytes())
+        let k_dq = try hex.decode_arr.<64>(
+            "2edb81064472ddcad39e4322d7f347c04e53fe2db269fde332d84e2e472ef037\
+            49e8eca2732eccfc56881b090ee500d1d4cb818d23a08ddd47977565d632ad31".as_bytes())
+        let k_q_inv = try hex.decode_arr.<64>(
+            "45bce5808c7ea1876ce33ea602a167ed7ff98716a73e8d7cbc990c98c3acc57c\
+            1b114b7bd4cc4b7ea88d85b23bdbf6e373f67451abc663988e488f410590ded4".as_bytes())
+        mut p = crypto.Secret<256>.new()
+        try p.write(k_p[..])
+        mut q = crypto.Secret<256>.new()
+        try q.write(k_q[..])
+        mut dp = crypto.Secret<256>.new()
+        try dp.write(k_dp[..])
+        mut dq = crypto.Secret<256>.new()
+        try dq.write(k_dq[..])
+        mut q_inv = crypto.Secret<256>.new()
+        try q_inv.write(k_q_inv[..])
+        try test.err(rsa.PrivateKey.new(k_n[..], 65537, &p, &q, &dp, &dq, &q_inv), rsa.RsaErr.invalid_private_key)
+    })
+
+    _ = suite.run()
+}

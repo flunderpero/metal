@@ -5,7 +5,7 @@ use std.posix
 
 extern fun getentropy(buf ffi.PtrMut<U8>, len Int) I32
 
---- The default CSPRNG which works on the system's entropy source. ---
+--- This is the default CSPRNG, which draws from the entropy source of the system. ---
 pub struct System {}
 
 --- Return the system CSPRNG.
@@ -16,7 +16,9 @@ pub fun system() System {
     System()
 }
 
---- Fill the given slice with random data. ---
+--- Fill the given slice with random data.
+
+    Panic when `getentropy()` fails. ---
 pub fun System.sfill(p &mut System, buf []mut U8) void {
     mut start = 0
     for {
@@ -47,7 +49,7 @@ pub fun System.u64(p &mut System) U64 {
 
 --- Return a random number below `max` with every value being equally likely.
 
-    `max` must be greater than zero. ---
+    Panic when `max` is zero. ---
 pub fun System.u64_less_than(p &mut System, max U64) U64 {
     if max == 0 {
         panic("`max` must be greater than zero")
@@ -68,11 +70,11 @@ pub fun System.key<n Int>(p &mut System) crypto.Key<n> {
     crypto.Key<n>.new(buf)
 }
 
---- A PCG generator: fast, small and not cryptographically secure.
+--- This is a PCG generator, which is fast, small and not cryptographically secure.
 
     The same seeds always give the same numbers, which is what tests and
-    simulations need. Never use it for keys, nonces or anything else an
-    attacker must not guess, use `system()` for those.
+    simulations need. Never use it for keys, nonces or anything else that
+    an attacker must not guess. Use `system()` for those.
 
     This is PCG-DXSM with 128 bits of state, the variant that NumPy and
     Go's `math/rand/v2` use. With the same seeds it gives the same numbers
@@ -82,8 +84,8 @@ pub fun System.key<n Int>(p &mut System) crypto.Key<n> {
     - https://www.pcg-random.org/pdf/hmc-cs-2014-0905.pdf and DXSM in
     - https://github.com/imneme/pcg-cpp/blob/428802d1a5/include/pcg_random.hpp#L1015 ---
 pub struct PCG {
-    --- The state of the generator, which starts as `seed1` in the upper 64
-        bits and `seed2` in the lower 64 bits. ---
+    --- This is the state of the generator, which starts as `seed1` in the
+        upper 64 bits and `seed2` in the lower 64 bits. ---
     state U128
 }
 

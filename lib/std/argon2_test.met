@@ -7,8 +7,8 @@ fun main() void {
     let @local = Arena()
     let suite = test.Suite.new("argon2id", @local)
 
-    -- The Argon2id vector from RFC 9106 section 5.3, which uses every
-    -- input: a secret and associated data as well.
+    -- This is the Argon2id vector of RFC 9106 section 5.3. The vector uses
+    -- every input, a secret and associated data included.
     suite.test("happy path", fun() {
         let @local = Arena()
         mut password = crypto.Secret<32>.new()
@@ -22,9 +22,9 @@ fun main() void {
             hex.encode_str(tag.as_bytes(), @local))
     })
 
-    -- Computed with the reference implementation, which the argon2-cffi
-    -- package wraps. One lane, several lanes, an empty password, and tag
-    -- lengths other than 32.
+    -- The keys were computed with the reference implementation, which the
+    -- argon2-cffi package wraps. The cases cover one lane, several lanes,
+    -- an empty password, and tag lengths other than 32.
     suite.test("reference vectors", fun() {
         let @local = Arena()
         mut password = crypto.Secret<8>.new()
@@ -46,6 +46,27 @@ fun main() void {
             "a3e05e8a67f134ee4e70e43aef66201de65c133a50fbc15ab96ff0efca811aa5\
             56291371d865bac224e5a8bb3a5ef6dee8d43bd85fe93ba1914a89b0e2320825",
             hex.encode_str(key3.as_bytes(), @local))
+    })
+
+    -- Both keys come from Go's `x/crypto/argon2`. The other tests use so
+    -- little memory that two paths never run. A quarter of a lane above 128
+    -- blocks needs a second block of addresses, and 1024 KiB in one lane
+    -- makes that quarter 256 blocks. Memory that is no multiple of 4 times
+    -- the lanes is rounded down, so 1027 KiB in three lanes becomes 1020.
+    suite.test("more memory", fun() {
+        let @local = Arena()
+        mut password = crypto.Secret<8>.new()
+        try password.write(b"password")
+        let two_address_blocks = argon2.Argon2id.new(2, 1024, 1)
+        mut key1 = two_address_blocks.hash.<32, 8>(&password, b"somesalt")
+        try test.eq(
+            "ec57ec9c0eaf51eeea2e92ffdcaa9cdee478f1927215b515b7b8d66657f41ed9",
+            hex.encode_str(key1.as_bytes(), @local))
+        let rounded_down = argon2.Argon2id.new(1, 1027, 3)
+        mut key2 = rounded_down.hash.<32, 8>(&password, b"somesalt")
+        try test.eq(
+            "24d1fd07fa0347cec27d902ea4a3f1f94894e1042b99e656b3e3736953d687d1",
+            hex.encode_str(key2.as_bytes(), @local))
     })
     _ = suite.run()
 }

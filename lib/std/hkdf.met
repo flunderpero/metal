@@ -1,0 +1,50 @@
+use std.hmac
+use std.crypto.Key
+use std.crypto.Secret
+
+--- Derive a pseudorandom key from the input keying material `ikm` and `salt` with HKDF-Extract (RFC 5869).
+
+    `new_hash` is the `new()` of the hash, such as `sha.SHA256.new`. The
+    salt is the HMAC key and is taken as a secret, since a salt may well be
+    a derived key. An empty salt is the same as `size` zero bytes, which is
+    the RFC's salt for "not provided". ---
+pub fun extract<size Int, T hmac.Hash<size>, salt_len Int, ikm_len Int>(
+    new_hash fun() T, salt &Secret<salt_len>, ikm &Secret<ikm_len>) Key<size> {
+    -- No case for the empty salt is needed: HMAC pads a short key with
+    -- zeros to a full block, so no key and `size` zero bytes give the same
+    -- block.
+    mut mac = hmac.HMAC.new(new_hash, salt)
+    mac.update(ikm.as_bytes())
+    mac.digest_as_key()
+}
+
+--- Derive `n` bytes of output keying material from the pseudorandom key `prk` with HKDF-Expand (RFC 5869).
+
+    `info` binds the output to a context, so different `info` give
+    independent keys from the same `prk`.
+
+    Panic when `n` is more than 255 times `size`. ---
+pub fun expand<n Int, size Int, T hmac.Hash<size>>(prk &Key<size>, info []U8) Key<n> {
+    if n > 255 * size {
+        panic("hkdf: n is more than 255 times the size of the hash")
+    }
+    mut okm = [n of U8(0)]
+    mut filled = 0
+    mut i = 1
+    for filled < n {
+        mut mac = hmac.HMAC<size, T>.new(T.new, prk.as_secret())
+        -- T(i) chains on T(i - 1). Only the last block is cut short, so
+        -- T(i - 1) is the full block that ends where the output ends so far.
+        if i > 1 {
+            mac.update(okm[filled - size..filled])
+        }
+        mac.update(info)
+        -- The check on `n` keeps `i` at 255 or below, so `i` fits one byte.
+        let counter = [i.to_u8_wrapping()]
+        mac.update(counter[..])
+        let block = mac.digest_as_key()
+        filled += okm[filled..].set(block.as_bytes())
+        i += 1
+    }
+    Key<n>.new(okm[..])
+}

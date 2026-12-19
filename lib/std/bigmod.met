@@ -1,0 +1,355 @@
+--- This module does arithmetic modulo an odd number in constant time.
+
+    A number is a `[limbs]U64` with the least significant limb first. The
+    functions of a `Modulus` take numbers below the modulus and return a
+    number below the modulus, unless they say otherwise. `mul()` works in
+    the Montgomery domain: `to_mont()` moves a number in, `from_mont()`
+    moves it out. Addition and subtraction work the same in and out of the
+    domain. `rem()` needs no `Modulus`, and its modulus may be even.
+
+    The running time never depends on the numbers themselves. Where it
+    depends on an exponent or on the modulus, the function says so. ---
+
+use std.ffi
+
+extern("llvm.memcpy.inline.p0.p0.i64") fun volatile_copy(dst ffi.PtrMut<U64>, src ffi.Ptr<U64>, n Int, volatile Bool) void
+
+--- This holds an odd modulus `m` below 2^(64 * limbs) and the constants that Montgomery multiplication needs. ---
+pub struct Modulus<limbs Int> {
+    m [limbs]U64
+    --- This is -m^-1 modulo 2^64, the factor that clears the lowest limb in `mul()`. ---
+    m_inv U64
+    --- `to_mont()` multiplies by this number, R^2 modulo m with R = 2^(64 * limbs). ---
+    r2 [limbs]U64
+}
+
+--- Return the `Modulus` for `m`, or panic when `m` is even or not larger than 1. ---
+pub fun Modulus.new(m [limbs]U64) Modulus<limbs> {
+    if m[0] & 1 == 0 {
+        panic("bigmod: the modulus must be odd")
+    }
+    mut above_one = U64(0)
+    for i in 0..limbs {
+        above_one = above_one | if i == 0 { m[i] >> 1 } else { m[i] }
+    }
+    if above_one == 0 {
+        panic("bigmod: the modulus must be larger than 1")
+    }
+    -- This is Newton's iteration for the inverse modulo 2^64. An odd m0 is
+    -- its own inverse modulo 8, and every step doubles the number of correct
+    -- bits: 3, 6, 12, 24, 48, 96.
+    mut inv = m[0]
+    for _ in 0..5 {
+        inv = inv *% (U64(2) -% m[0] *% inv)
+    }
+    -- Doubling 1 for 2 * 64 * limbs times gives R^2 modulo m. This works
+    -- for any modulus, also one far below R.
+    mut md = Modulus<limbs>(m, U64(0) -% inv, [limbs of U64(0)])
+    mut x = [limbs of U64(0)]
+    x[0] = 1
+    for _ in 0..128 * limbs {
+        x = md.add(x, x)
+    }
+    md.r2 = x
+    md
+}
+
+--- Return the number with the big-endian bytes `b`.
+
+    Panic when `b` is longer than the number, leading zero bytes
+    included. The result is not checked against any modulus, see
+    `is_reduced()`. ---
+pub fun from_be<limbs Int>(b []U8) [limbs]U64 {
+    if b.len > 8 * limbs {
+        panic("bigmod: too many bytes for the number")
+    }
+    mut x = [limbs of U64(0)]
+    for byte, i in b {
+        let pos = b.len - 1 - i
+        x[pos / 8] = x[pos / 8] | byte.to_u64() << (8 * (pos % 8)).to_u64_wrapping()
+    }
+    x
+}
+
+--- Write the lowest `out.len` bytes of `x` into `out`, big-endian.
+
+    Panic when `out` is longer than the number. ---
+pub fun to_be<limbs Int>(x [limbs]U64, out []mut U8) void {
+    if out.len > 8 * limbs {
+        panic("bigmod: more bytes than the number has")
+    }
+    for i in 0..out.len {
+        let pos = out.len - 1 - i
+        out[i] = (x[pos / 8] >> (8 * (pos % 8)).to_u64_wrapping()).to_u8_wrapping()
+    }
+}
+
+--- Return whether `x` is zero. ---
+pub fun is_zero<limbs Int>(x [limbs]U64) Bool {
+    mut acc = U64(0)
+    for limb in x {
+        acc = acc | limb
+    }
+    acc == 0
+}
+
+--- Return whether `x` and `y` are the same number. ---
+pub fun eq<limbs Int>(x [limbs]U64, y [limbs]U64) Bool {
+    mut acc = U64(0)
+    for i in 0..limbs {
+        acc = acc | (x[i] ^ y[i])
+    }
+    acc == 0
+}
+
+--- Return `x` if `mask` is all ones and `y` if `mask` is zero. ---
+pub fun select<limbs Int>(mask U64, x [limbs]U64, y [limbs]U64) [limbs]U64 {
+    -- The optimizer must not learn that the mask is all ones or zero. It
+    -- would turn the masking into a select, and a backend may turn a select
+    -- into a branch on the mask. A volatile copy hides the mask from the
+    -- optimizer.
+    let visible = [mask]
+    mut hidden = [U64(0)]
+    unsafe volatile_copy(ffi.slice_ptr_mut(hidden[..]), ffi.slice_ptr(visible[..]), 8, true)
+    let mask = hidden[0]
+    mut out = [limbs of U64(0)]
+    for i in 0..limbs {
+        out[i] = (x[i] & mask) | (y[i] & ~mask)
+    }
+    out
+}
+
+--- Return whether `x` is below the modulus. ---
+pub fun Modulus.is_reduced(md &Modulus, x [limbs]U64) Bool {
+    mut borrow = U64(0)
+    for i in 0..limbs {
+        let d = x[i].to_u128() -% md.m[i].to_u128() -% borrow.to_u128()
+        borrow = (d >> 127).to_u64_wrapping()
+    }
+    borrow == 1
+}
+
+--- Return `x` minus the modulus if `x` is at least the modulus, else `x`.
+
+    This brings any `x` below twice the modulus into range. ---
+pub fun Modulus.reduce_once(md &Modulus, x [limbs]U64) [limbs]U64 {
+    reduce_carried(x, 0, md.m)
+}
+
+pub fun Modulus.add(md &Modulus, x [limbs]U64, y [limbs]U64) [limbs]U64 {
+    mut sum = [limbs of U64(0)]
+    mut carry = U64(0)
+    for i in 0..limbs {
+        let s = x[i].to_u128() + y[i].to_u128() + carry.to_u128()
+        sum[i] = s.to_u64_wrapping()
+        carry = (s >> 64).to_u64_wrapping()
+    }
+    reduce_carried(sum, carry, md.m)
+}
+
+pub fun Modulus.sub(md &Modulus, x [limbs]U64, y [limbs]U64) [limbs]U64 {
+    mut diff = [limbs of U64(0)]
+    mut borrow = U64(0)
+    for i in 0..limbs {
+        let d = x[i].to_u128() -% y[i].to_u128() -% borrow.to_u128()
+        diff[i] = d.to_u64_wrapping()
+        borrow = (d >> 127).to_u64_wrapping()
+    }
+    -- A borrow out of the top means x < y, and adding the modulus once
+    -- brings the wrapped difference back into range.
+    let mask = U64(0) -% borrow
+    mut out = [limbs of U64(0)]
+    mut carry = U64(0)
+    for i in 0..limbs {
+        let s = diff[i].to_u128() + (md.m[i] & mask).to_u128() + carry.to_u128()
+        out[i] = s.to_u64_wrapping()
+        carry = (s >> 64).to_u64_wrapping()
+    }
+    out
+}
+
+--- Return the Montgomery product x * y / R modulo m.
+
+    This is the coarsely integrated operand scanning (CIOS) method: each
+    round adds one limb of `y` times `x`, then the multiple of the modulus
+    that clears the lowest limb, and drops that limb. The result is below
+    twice the modulus and one conditional subtraction finishes it. ---
+pub fun Modulus.mul(md &Modulus, x [limbs]U64, y [limbs]U64) [limbs]U64 {
+    mut t = [limbs of U64(0)]
+    -- This is the limb above `t`. It is at most 1 between rounds.
+    mut t_hi = U64(0)
+    for i in 0..limbs {
+        mut c = U64(0)
+        for j in 0..limbs {
+            let p = x[j].to_u128() * y[i].to_u128() + t[j].to_u128() + c.to_u128()
+            t[j] = p.to_u64_wrapping()
+            c = (p >> 64).to_u64_wrapping()
+        }
+        let top = t_hi.to_u128() + c.to_u128()
+        let u = t[0] *% md.m_inv
+        let p0 = md.m[0].to_u128() * u.to_u128() + t[0].to_u128()
+        mut c2 = (p0 >> 64).to_u64_wrapping()
+        for j in 1..limbs {
+            let p = md.m[j].to_u128() * u.to_u128() + t[j].to_u128() + c2.to_u128()
+            t[j - 1] = p.to_u64_wrapping()
+            c2 = (p >> 64).to_u64_wrapping()
+        }
+        let s = top + c2.to_u128()
+        t[limbs - 1] = s.to_u64_wrapping()
+        t_hi = (s >> 64).to_u64_wrapping()
+    }
+    reduce_carried(t, t_hi, md.m)
+}
+
+--- Move `x` into the Montgomery domain: x * R modulo m. ---
+pub fun Modulus.to_mont(md &Modulus, x [limbs]U64) [limbs]U64 {
+    md.mul(x, md.r2)
+}
+
+--- Move `x` out of the Montgomery domain: x / R modulo m. ---
+pub fun Modulus.from_mont(md &Modulus, x [limbs]U64) [limbs]U64 {
+    mut one = [limbs of U64(0)]
+    one[0] = 1
+    md.mul(x, one)
+}
+
+--- Return the number 1 in the Montgomery domain. ---
+pub fun Modulus.one(md &Modulus) [limbs]U64 {
+    mut one = [limbs of U64(0)]
+    one[0] = 1
+    md.to_mont(one)
+}
+
+--- Return `x` to the power `e`, where `x` and the result are in the Montgomery domain.
+
+    `e` is big-endian bytes and may be secret: of `e` only its length shows
+    in the running time. ---
+pub fun Modulus.exp(md &Modulus, x [limbs]U64, e []U8) [limbs]U64 {
+    -- The exponent is taken in windows of 4 bits. Every window looks at all
+    -- of x^1 to x^15 and keeps the one it needs by a mask, and the window 0
+    -- multiplies by one, so neither the operations nor the memory accesses
+    -- depend on e.
+    mut table = [15 of x]
+    for i in 1..15 {
+        table[i] = md.mul(table[i - 1], x)
+    }
+    let one = md.one()
+    mut r = one
+    for byte in e {
+        for half in 0..2 {
+            r = md.mul(r, r)
+            r = md.mul(r, r)
+            r = md.mul(r, r)
+            r = md.mul(r, r)
+            let window = ((byte >> (4 - 4 * half).to_u8_wrapping()) & 15).to_u64()
+            mut chosen = one
+            for j in 1..16 {
+                let d = window ^ j.to_u64_wrapping()
+                -- The mask is all ones when d is 0: d - 1 then wraps to all
+                -- ones, while for d from 1 to 15 the top bit of d - 1 stays
+                -- clear.
+                let mask = U64(0) -% ((d -% 1) >> 63)
+                chosen = select(mask, table[j - 1], chosen)
+            }
+            r = md.mul(r, chosen)
+        }
+    }
+    r
+}
+
+--- Return `x` to the power of a public `e`, where `x` and the result are in the Montgomery domain.
+
+    `e` is big-endian bytes. The running time depends on `e` but not on
+    `x`. For a short `e` this is faster than `exp()`. ---
+pub fun Modulus.exp_public(md &Modulus, x [limbs]U64, e []U8) [limbs]U64 {
+    mut r = md.one()
+    for byte in e {
+        for bit in 0..8 {
+            r = md.mul(r, r)
+            if (byte >> (7 - bit).to_u8_wrapping()) & 1 == 1 {
+                r = md.mul(r, x)
+            }
+        }
+    }
+    r
+}
+
+--- Return the inverse of `x` modulo a prime modulus, where `x` and the result are in the Montgomery domain.
+
+    This is Fermat's x^(m - 2), so it only holds for a prime `m`. Zero has
+    no inverse and gives zero. The running time depends on the modulus,
+    which must be public, but not on `x`. ---
+pub fun Modulus.inv_prime(md &Modulus, x [limbs]U64) [limbs]U64 {
+    -- The modulus is odd and above 1, so m - 2 does not go below zero.
+    mut m_minus_2 = md.m
+    mut borrow = U64(2)
+    for i in 0..limbs {
+        let d = m_minus_2[i].to_u128() -% borrow.to_u128()
+        m_minus_2[i] = d.to_u64_wrapping()
+        borrow = (d >> 127).to_u64_wrapping()
+    }
+    mut r = md.one()
+    for i in 0..limbs {
+        let limb = m_minus_2[limbs - 1 - i]
+        for bit in 0..64 {
+            r = md.mul(r, r)
+            if (limb >> (63 - bit).to_u64_wrapping()) & 1 == 1 {
+                r = md.mul(r, x)
+            }
+        }
+    }
+    r
+}
+
+--- Return `x` modulo the modulus, for an `x` of any number of limbs.
+
+    `x` and the result are plain numbers, not in the Montgomery domain.
+    This takes `64 * wide` steps over the limbs of the modulus, whatever
+    the numbers are. ---
+pub fun Modulus.reduce<wide Int>(md &Modulus, x [wide]U64) [limbs]U64 {
+    rem(x, md.m)
+}
+
+--- Return `x` modulo `m`, for an `x` of any number of limbs and an `m` that may be even.
+
+    Panic when `m` is zero. This takes `64 * wide` steps over the limbs
+    of `m`, whatever the numbers are. ---
+pub fun rem<wide Int, limbs Int>(x [wide]U64, m [limbs]U64) [limbs]U64 {
+    if is_zero(m) {
+        panic("bigmod: the modulus must not be zero")
+    }
+    -- The bits of x go in one at a time from the top. The remainder is
+    -- below m, so twice the remainder plus one bit is below twice m, and
+    -- one conditional subtraction brings the result back into range.
+    mut r = [limbs of U64(0)]
+    for i in 0..wide {
+        let limb = x[wide - 1 - i]
+        for bit in 0..64 {
+            mut doubled = [limbs of U64(0)]
+            mut carry = (limb >> (63 - bit).to_u64_wrapping()) & 1
+            for j in 0..limbs {
+                doubled[j] = (r[j] << 1) | carry
+                carry = r[j] >> 63
+            }
+            r = reduce_carried(doubled, carry, m)
+        }
+    }
+    r
+}
+
+--- Return `x` with `hi` as one more limb on top, minus `m` if that number is at least `m`.
+
+    `hi` is 0 or 1, and the number with `hi` must be below twice `m`. ---
+fun reduce_carried<limbs Int>(x [limbs]U64, hi U64, m [limbs]U64) [limbs]U64 {
+    mut diff = [limbs of U64(0)]
+    mut borrow = U64(0)
+    for i in 0..limbs {
+        let d = x[i].to_u128() -% m[i].to_u128() -% borrow.to_u128()
+        diff[i] = d.to_u64_wrapping()
+        borrow = (d >> 127).to_u64_wrapping()
+    }
+    -- The number is below the modulus exactly when the subtraction borrowed
+    -- and `hi` is 0.
+    let keep = borrow & (hi ^ 1)
+    select(U64(0) -% keep, x, diff)
+}

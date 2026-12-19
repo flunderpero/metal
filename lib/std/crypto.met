@@ -1,6 +1,6 @@
 use std.hex
 
---- A digest of any kind with constant time equality check. ---
+--- This is a digest of any kind, with an equality check that takes constant time. ---
 pub struct Digest<size Int> {
     data [size]U8
 }
@@ -15,7 +15,7 @@ pub fun Digest.fmt(d &Digest, sw &mut StrWriter) void {
     sw.advance(size * 2)
 }
 
---- A constant-time comparison of two digests. ---
+--- Return whether two digests are equal, in constant time. ---
 pub fun Digest.eq(d &Digest, other &Digest) Bool {
     -- We accumulate the difference so that there is no data-dependent control-flow
     -- and also no early exit.
@@ -28,74 +28,81 @@ pub fun Digest.eq(d &Digest, other &Digest) Bool {
 
 --- Return the digest as raw bytes.
 
-    Never compare digests through the bytes, use `Digest.eq()`. ---
+    Never compare digests through the bytes. Use `Digest.eq()` for that. ---
 pub fun Digest.as_bytes(d &Digest) noescape []U8 {
     d.data[..]
 }
 
---- A key of exactly `size` bytes, owned by whoever holds it.
+--- This is a key of exactly `size` bytes, owned by whoever holds it.
 
     A key can be compared in constant time and has no printable form, so it
     cannot end up in a log by accident.
 
     Short-lived keys should be produced and used inside a `mem.wipe_after()` call. ---
 pub nocopy struct Key<size Int> {
-    data [size]U8
+    --- The bytes live in a secret whose length is always `size`.
+
+        This lets `as_secret()` hand the key, without a copy, to any function
+        that takes a secret. ---
+    secret Secret<size>
 }
 
---- A key holding a copy of `bytes`, which must be exactly `size` long. ---
+--- Return a key that holds a copy of `bytes`.
+
+    Panic when `bytes` is not exactly `size` bytes long. ---
 pub fun Key.new(bytes []U8) Key<size> {
     if bytes.len != size {
         panic("key: wrong number of bytes")
     }
     mut data = [size of U8(0)]
     _ = data[..].set(bytes)
-    Key(data)
+    Key(Secret(data, size))
 }
 
---- A constant-time comparison of two keys. ---
+--- Return whether two keys are equal, in constant time. ---
 pub fun Key.eq(k &Key, other &Key) Bool {
-    mut diff = U8(0)
-    for b, i in k.data {
-        diff = diff | (b ^ other.data[i])
-    }
-    diff == 0
+    k.secret.eq(&other.secret)
 }
 
 --- Return the key as raw bytes, for handing it to a cipher.
 
-    Never compare keys through the bytes, use `Key.eq()`. ---
+    Never compare keys through the bytes. Use `Key.eq()` for that. ---
 pub fun Key.as_bytes(k &Key) noescape []U8 {
-    k.data[..]
+    k.secret.data[..]
+}
+
+--- Return the key as a read-only secret, without copying it. ---
+pub fun Key.as_secret(k &Key) noescape &Secret<size> {
+    &k.secret
 }
 
 pub enum SecretErr Err = full
 
---- A secret of up to `max_len` bytes, such as a password, owned by
-    whoever holds it.
+--- This is a secret of up to `max_len` bytes, such as a password, owned by whoever holds it.
 
-    A secret starts out empty and is filled through `write()`, which is the
-    `io.Writer<U8>` shape, so a reader can deliver a password straight into
-    it without the bytes passing through a buffer of the caller's. It can
-    be compared in constant time and has no printable form.
+    A secret starts out empty and is filled through `write()`. That makes
+    a secret an `io.Writer<U8>`, so a reader can deliver a password
+    straight into the secret, and the bytes never pass through a buffer of
+    the caller. A secret can be compared in constant time and has no
+    printable form.
 
     Short-lived secrets should be produced and used inside a `mem.wipe_after()` call. ---
 pub nocopy struct Secret<max_len Int> {
     data [max_len]U8
-    -- How many bytes of `data` have been written.
+    --- This counts the bytes of `data` that have been written. ---
     len Int
 }
 
---- An empty secret, to be filled through `write()`. ---
+--- Return an empty secret, to be filled through `write()`. ---
 pub fun Secret.new() Secret<max_len> {
     Secret([max_len of U8(0)], 0)
 }
 
 --- Append `data` to the secret.
 
-    Fails with `SecretErr.full`, and writes nothing, when `data` does not
-    fit. A secret cut short would still look like a secret, which is worse
-    than an error. ---
+    Fail with `SecretErr.full`, and write nothing, when `data` does not
+    fit. A secret that was cut short would still look like a secret, which
+    is worse than an error. ---
 pub fun Secret.write(s &mut Secret, data []U8) !void {
     if s.len + data.len > max_len {
         return SecretErr.full
@@ -104,7 +111,7 @@ pub fun Secret.write(s &mut Secret, data []U8) !void {
     s.len += data.len
 }
 
---- A constant-time comparison of two secrets of the same length.
+--- Return whether two secrets are equal, in constant time for secrets of the same length.
 
     Secrets of different lengths are never equal, and that is decided
     before any byte is looked at. ---
@@ -121,7 +128,7 @@ pub fun Secret.eq(s &Secret, other &Secret) Bool {
 
 --- Return the secret as raw bytes, for feeding it to a hasher.
 
-    Never compare secrets through the bytes, use `Secret.eq()`. ---
+    Never compare secrets through the bytes. Use `Secret.eq()` for that. ---
 pub fun Secret.as_bytes(s &Secret) noescape []U8 {
     s.data[0..s.len]
 }

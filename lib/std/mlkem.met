@@ -1,0 +1,516 @@
+--- This module is ML-KEM-768 (FIPS 203), a key encapsulation mechanism that
+    resists quantum computers.
+
+    One side makes a key pair and sends the encapsulation key, 1184
+    bytes. The other side encapsulates: it gets a 32-byte shared secret
+    and a ciphertext of 1088 bytes to send back. The first side
+    decapsulates the same secret from that ciphertext.
+
+    Decapsulation and the handling of secrets run in constant time. The
+    port follows Go's crypto/internal/fips140/mlkem. ---
+
+use std.sha3
+use std.rand
+use std.crypto.Key
+
+pub enum MlkemErr Err = invalid_encapsulation_key | invalid_ciphertext
+
+--- This is an encapsulation key, the public half of a key pair. ---
+pub struct EncapsulationKey768 {
+    --- This is the vector t in the NTT domain. ---
+    t [768]U16
+    --- This is the matrix A in the NTT domain, with A[i][j] starting at
+        256 * (3 * i + j). ---
+    a [2304]U16
+    rho [32]U8
+    --- This is H(ek), the hash that binds the shared secret to this key. ---
+    h [32]U8
+}
+
+--- This is a decapsulation key, the private half of a key pair.
+
+    A short-lived key should be created and used inside a
+    `mem.wipe_after()` call. ---
+pub nocopy struct DecapsulationKey768 {
+    --- This is the secret vector s in the NTT domain. ---
+    s [768]U16
+    --- This is the seed of the implicit rejection. ---
+    z [32]U8
+    ek EncapsulationKey768
+}
+
+--- Return the key pair that `seed` determines (ML-KEM.KeyGen_internal).
+
+    `seed` is d followed by z of FIPS 203. A key fresh from
+    `rand.System.key()` is a good seed. The seed is all there is to the
+    key: to keep a key, store its seed. ---
+pub fun DecapsulationKey768.new(seed &Key<64>) DecapsulationKey768 {
+    let seed_bytes = seed.as_bytes()
+    let d = seed_bytes[0..32]
+    mut dk = DecapsulationKey768(
+        [768 of U16(0)],
+        [32 of U8(0)],
+        EncapsulationKey768([768 of U16(0)], [2304 of U16(0)], [32 of U8(0)], [32 of U8(0)]))
+    _ = dk.z[..].set(seed_bytes[32..64])
+    mut g = sha3.SHA3<64>.new()
+    g.update(d)
+    -- k is the module dimension, which FIPS 203 hashes as a domain separator.
+    let k = [U8(3)]
+    g.update(k[..])
+    let rho_sigma = g.digest_as_key()
+    let rho = rho_sigma.as_bytes()[0..32]
+    let sigma = rho_sigma.as_bytes()[32..64]
+    _ = dk.ek.rho[..].set(rho)
+    expand_matrix(&mut dk.ek)
+    mut e = [768 of U16(0)]
+    for i in 0..3 {
+        sample_cbd(sigma, i.to_u8_wrapping(), dk.s[256 * i..256 * i + 256])
+        ntt(dk.s[256 * i..256 * i + 256])
+        sample_cbd(sigma, (3 + i).to_u8_wrapping(), e[256 * i..256 * i + 256])
+        ntt(e[256 * i..256 * i + 256])
+    }
+    for i in 0..3 {
+        let t = dk.ek.t[256 * i..256 * i + 256]
+        _ = t.set(e[256 * i..256 * i + 256])
+        for j in 0..3 {
+            ntt_mul_add(t, dk.ek.a[256 * (3 * i + j)..256 * (3 * i + j) + 256], dk.s[256 * j..256 * j + 256])
+        }
+    }
+    let ek_bytes = dk.ek.bytes()
+    let h = sha3.sha3.<32>(ek_bytes[..])
+    _ = dk.ek.h[..].set(h.as_bytes())
+    dk
+}
+
+--- Return the encapsulation key, which goes to the other side. ---
+pub fun DecapsulationKey768.encapsulation_key(dk &DecapsulationKey768) noescape &EncapsulationKey768 {
+    &dk.ek
+}
+
+--- Return the shared secret in `ciphertext` (ML-KEM.Decaps).
+
+    A ciphertext that was not made for this key gives no error. It gives a
+    secret that the other side does not have, as FIPS 203 asks, and the
+    mismatch shows up when the secret is used. Fail with
+    `MlkemErr.invalid_ciphertext` only when `ciphertext` is not 1088 bytes
+    long. ---
+pub fun DecapsulationKey768.decapsulate(dk &DecapsulationKey768, ciphertext []U8) !Key<32> {
+    if ciphertext.len != 1088 {
+        return MlkemErr.invalid_ciphertext
+    }
+    let m = pke_decrypt(dk, ciphertext)
+    mut g = sha3.SHA3<64>.new()
+    g.update(m[..])
+    g.update(dk.ek.h[..])
+    let k_r = g.digest_as_key()
+    let k_prime = k_r.as_bytes()[0..32]
+    let r = k_r.as_bytes()[32..64]
+    mut j = sha3.SHAKE<256>.new()
+    j.update(dk.z[..])
+    j.update(ciphertext)
+    mut k_bar = [32 of U8(0)]
+    j.read(k_bar[..])
+    mut c_prime = [1088 of U8(0)]
+    pke_encrypt(&dk.ek, m[..], r, c_prime[..])
+    -- This is the implicit rejection. A mask picks K' when encrypting the
+    -- decrypted message gives `ciphertext` again, and the unrelated K-bar
+    -- otherwise.
+    mut diff = U8(0)
+    for i in 0..1088 {
+        diff = diff | (ciphertext[i] ^ c_prime[i])
+    }
+    -- `diff -% 1` has bits above the low 8 set only when `diff` is 0.
+    let mask = ((diff.to_u32() -% 1) >> 8).to_u8_wrapping()
+    mut out = [32 of U8(0)]
+    for i in 0..32 {
+        out[i] = (k_prime[i] & mask) | (k_bar[i] & ~mask)
+    }
+    Key<32>.new(out[..])
+}
+
+--- Return the key with the encoding `b` (ML-KEM.Encaps input check).
+
+    Fail with `MlkemErr.invalid_encapsulation_key` when `b` is not 1184
+    bytes long or holds a coefficient that is not below q. ---
+pub fun EncapsulationKey768.new(b []U8) !EncapsulationKey768 {
+    if b.len != 1184 {
+        return MlkemErr.invalid_encapsulation_key
+    }
+    mut ek = EncapsulationKey768([768 of U16(0)], [2304 of U16(0)], [32 of U8(0)], [32 of U8(0)])
+    for i in 0..3 {
+        if not decode12(b[384 * i..384 * i + 384], ek.t[256 * i..256 * i + 256]) {
+            return MlkemErr.invalid_encapsulation_key
+        }
+    }
+    _ = ek.rho[..].set(b[1152..])
+    let h = sha3.sha3.<32>(b)
+    _ = ek.h[..].set(h.as_bytes())
+    expand_matrix(&mut ek)
+    ek
+}
+
+--- Return the 1184-byte encoding of the key. ---
+pub fun EncapsulationKey768.bytes(ek &EncapsulationKey768) [1184]U8 {
+    mut out = [1184 of U8(0)]
+    for i in 0..3 {
+        encode12(ek.t[256 * i..256 * i + 256], out[384 * i..384 * i + 384])
+    }
+    _ = out[1152..].set(ek.rho[..])
+    out
+}
+
+--- Return a fresh shared secret and write its ciphertext for the owner of
+    the key to `ciphertext` (ML-KEM.Encaps).
+
+    Panic when `ciphertext` is not 1088 bytes long. ---
+pub fun EncapsulationKey768.encapsulate(ek &EncapsulationKey768, ciphertext []mut U8) Key<32> {
+    mut random = rand.system()
+    let m = random.key.<32>()
+    ek.encapsulate_with(&m, ciphertext)
+}
+
+--- Encapsulate with the message `m` in place of a random one
+    (ML-KEM.Encaps_internal). ---
+fun EncapsulationKey768.encapsulate_with(ek &EncapsulationKey768, m &Key<32>, ciphertext []mut U8) Key<32> {
+    if ciphertext.len != 1088 {
+        panic("mlkem: the ciphertext must be 1088 bytes")
+    }
+    mut g = sha3.SHA3<64>.new()
+    g.update(m.as_bytes())
+    g.update(ek.h[..])
+    let k_r = g.digest_as_key()
+    let r = k_r.as_bytes()[32..64]
+    pke_encrypt(ek, m.as_bytes(), r, ciphertext)
+    Key<32>.new(k_r.as_bytes()[0..32])
+}
+
+--- Fill A from rho, with A[i][j] sampled from rho, j and i. ---
+fun expand_matrix(ek &mut EncapsulationKey768) void {
+    for i in 0..3 {
+        for j in 0..3 {
+            sample_ntt(ek.rho[..], j.to_u8_wrapping(), i.to_u8_wrapping(), ek.a[256 * (3 * i + j)..256 * (3 * i + j) + 256])
+        }
+    }
+}
+
+--- Encrypt the 32-byte message `m` with the randomness `r` into the 1088
+    bytes of `c` (K-PKE.Encrypt). ---
+fun pke_encrypt(ek &EncapsulationKey768, m []U8, r []U8, c []mut U8) void {
+    mut r_hat = [768 of U16(0)]
+    mut e1 = [768 of U16(0)]
+    for i in 0..3 {
+        sample_cbd(r, i.to_u8_wrapping(), r_hat[256 * i..256 * i + 256])
+        ntt(r_hat[256 * i..256 * i + 256])
+        sample_cbd(r, (3 + i).to_u8_wrapping(), e1[256 * i..256 * i + 256])
+    }
+    mut e2 = [256 of U16(0)]
+    sample_cbd(r, 6, e2[..])
+    -- u = NTT^-1(A^T * r) + e1. The index 3 * j + i reads A transposed.
+    for i in 0..3 {
+        mut u = [256 of U16(0)]
+        for j in 0..3 {
+            ntt_mul_add(u[..], ek.a[256 * (3 * j + i)..256 * (3 * j + i) + 256], r_hat[256 * j..256 * j + 256])
+        }
+        inverse_ntt(u[..])
+        for x in 0..256 {
+            u[x] = add(u[x], e1[256 * i + x])
+        }
+        compress_encode10(u[..], c[320 * i..320 * i + 320])
+    }
+    mut v = [256 of U16(0)]
+    for i in 0..3 {
+        ntt_mul_add(v[..], ek.t[256 * i..256 * i + 256], r_hat[256 * i..256 * i + 256])
+    }
+    inverse_ntt(v[..])
+    mut mu = [256 of U16(0)]
+    decode_decompress1(m, mu[..])
+    for x in 0..256 {
+        let ve = add(v[x], e2[x])
+        v[x] = add(ve, mu[x])
+    }
+    compress_encode4(v[..], c[960..1088])
+}
+
+--- Return the 32-byte message that `c` holds (K-PKE.Decrypt). ---
+fun pke_decrypt(dk &DecapsulationKey768, c []U8) [32]U8 {
+    mut mask = [256 of U16(0)]
+    for i in 0..3 {
+        mut u = [256 of U16(0)]
+        decode_decompress10(c[320 * i..320 * i + 320], u[..])
+        ntt(u[..])
+        ntt_mul_add(mask[..], dk.s[256 * i..256 * i + 256], u[..])
+    }
+    inverse_ntt(mask[..])
+    mut w = [256 of U16(0)]
+    decode_decompress4(c[960..1088], w[..])
+    for x in 0..256 {
+        w[x] = sub(w[x], mask[x])
+    }
+    mut m = [32 of U8(0)]
+    compress_encode1(w[..], m[..])
+    m
+}
+
+--- Fill `out` with a polynomial whose coefficients are drawn uniformly
+    below q from SHAKE128(rho || j || i) (SampleNTT).
+
+    Rejection sampling makes the running time depend on the output, which
+    is public. ---
+fun sample_ntt(rho []U8, j U8, i U8, out []mut U16) void {
+    mut xof = sha3.SHAKE<128>.new()
+    xof.update(rho)
+    let indices = [j, i]
+    xof.update(indices[..])
+    mut buf = [168 of U8(0)]
+    mut off = buf.len
+    mut n = 0
+    for n < 256 {
+        if off == buf.len {
+            xof.read(buf[..])
+            off = 0
+        }
+        let d1 = buf[off].to_u16() | ((buf[off + 1].to_u16() & 15) << 8)
+        let d2 = (buf[off + 1].to_u16() >> 4) | (buf[off + 2].to_u16() << 4)
+        off += 3
+        if d1 < 3329 {
+            out[n] = d1
+            n += 1
+        }
+        if d2 < 3329 and n < 256 {
+            out[n] = d2
+            n += 1
+        }
+    }
+}
+
+--- Fill `out` with a polynomial of small coefficients from
+    SHAKE256(seed || b) (SamplePolyCBD with eta = 2). ---
+fun sample_cbd(seed []U8, b U8, out []mut U16) void {
+    mut prf = sha3.SHAKE<256>.new()
+    prf.update(seed)
+    let nonce = [b]
+    prf.update(nonce[..])
+    mut bytes = [128 of U8(0)]
+    prf.read(bytes[..])
+    for i in 0..128 {
+        let x = bytes[i].to_u16()
+        let a0 = (x & 1) + ((x >> 1) & 1)
+        let b0 = ((x >> 2) & 1) + ((x >> 3) & 1)
+        let a1 = ((x >> 4) & 1) + ((x >> 5) & 1)
+        let b1 = ((x >> 6) & 1) + ((x >> 7) & 1)
+        out[2 * i] = sub(a0, b0)
+        out[2 * i + 1] = sub(a1, b1)
+    }
+}
+
+--- Bring `a` from below 2q to below q without a branch. ---
+fun reduce_once(a U16) U16 {
+    let x = a -% 3329
+    x +% (x >> 15) *% 3329
+}
+
+fun add(a U16, b U16) U16 {
+    reduce_once(a + b)
+}
+
+fun sub(a U16, b U16) U16 {
+    reduce_once(a + 3329 - b)
+}
+
+--- Reduce `a`, which is below 2q^2, modulo q with Barrett's method.
+
+    The quotient by q is estimated as a * 5039 / 2^24, which is off by at
+    most one. ---
+fun reduce(a U32) U16 {
+    let quotient = ((a.to_u64() * 5039) >> 24).to_u32_wrapping()
+    let remainder = a - quotient * 3329
+    reduce_once(remainder.to_u16_wrapping())
+}
+
+fun mul(a U16, b U16) U16 {
+    reduce(a.to_u32() * b.to_u32())
+}
+
+--- Scale `x` from q down to 2^d and round to the nearest (Compress). ---
+fun compress(x U16, d U32) U16 {
+    let dividend = x.to_u32() << d
+    mut quotient = ((dividend.to_u64() * 5039) >> 24).to_u32_wrapping()
+    let remainder = dividend - quotient * 3329
+    -- A division could take a time that depends on `x`, so the quotient is
+    -- estimated as in `reduce()`, which leaves a remainder below 2q.
+    -- Rounding adds one for a remainder of at least q / 2 and one more for
+    -- at least 3q / 2. The sign of a wrapping subtraction tells each case.
+    quotient = quotient + (((1664 -% remainder) >> 31) & 1)
+    quotient = quotient + (((4993 -% remainder) >> 31) & 1)
+    (quotient & ((U32(1) << d) - 1)).to_u16_wrapping()
+}
+
+--- Scale `y` from 2^d up to q and round to the nearest (Decompress). ---
+fun decompress(y U16, d U32) U16 {
+    let dividend = y.to_u32() * 3329
+    let quotient = (dividend >> d) + ((dividend >> (d - 1)) & 1)
+    quotient.to_u16_wrapping()
+}
+
+--- Transform `f` in place with the NTT (FIPS 203 algorithm 9). ---
+fun ntt(f []mut U16) void {
+    mut k = 1
+    mut len = 128
+    for len >= 2 {
+        mut start = 0
+        for start < 256 {
+            let zeta = zetas[k]
+            k += 1
+            for j in start..start + len {
+                let t = mul(zeta, f[j + len])
+                f[j + len] = sub(f[j], t)
+                f[j] = add(f[j], t)
+            }
+            start += 2 * len
+        }
+        len = len / 2
+    }
+}
+
+--- Undo the NTT of `f` in place (FIPS 203 algorithm 10). ---
+fun inverse_ntt(f []mut U16) void {
+    mut k = 127
+    mut len = 2
+    for len <= 128 {
+        mut start = 0
+        for start < 256 {
+            let zeta = zetas[k]
+            k -= 1
+            for j in start..start + len {
+                let t = f[j]
+                f[j] = add(t, f[j + len])
+                let diff = sub(f[j + len], t)
+                f[j + len] = mul(zeta, diff)
+            }
+            start += 2 * len
+        }
+        len = len * 2
+    }
+    -- 3303 is 128^-1 modulo q.
+    for i in 0..256 {
+        f[i] = mul(f[i], 3303)
+    }
+}
+
+--- Add the product of `f` and `g` in the NTT domain to `acc` (FIPS 203 algorithm 11). ---
+fun ntt_mul_add(acc []mut U16, f []U16, g []U16) void {
+    for i in 0..128 {
+        let a0 = f[2 * i]
+        let a1 = f[2 * i + 1]
+        let b0 = g[2 * i]
+        let b1 = g[2 * i + 1]
+        let a1b1 = mul(a1, b1)
+        let c0 = reduce(a0.to_u32() * b0.to_u32() + a1b1.to_u32() * gammas[i].to_u32())
+        let c1 = reduce(a0.to_u32() * b1.to_u32() + a1.to_u32() * b0.to_u32())
+        acc[2 * i] = add(acc[2 * i], c0)
+        acc[2 * i + 1] = add(acc[2 * i + 1], c1)
+    }
+}
+
+--- Encode 256 coefficients below q into 384 bytes (ByteEncode_12). ---
+fun encode12(f []U16, out []mut U8) void {
+    for i in 0..128 {
+        let x = f[2 * i].to_u32() | (f[2 * i + 1].to_u32() << 12)
+        out[3 * i] = x.to_u8_wrapping()
+        out[3 * i + 1] = (x >> 8).to_u8_wrapping()
+        out[3 * i + 2] = (x >> 16).to_u8_wrapping()
+    }
+}
+
+--- Decode 384 bytes into 256 coefficients (ByteDecode_12), and return
+    whether every coefficient is below q. ---
+fun decode12(b []U8, out []mut U16) Bool {
+    mut ok = true
+    for i in 0..128 {
+        let x = b[3 * i].to_u32() | (b[3 * i + 1].to_u32() << 8) | (b[3 * i + 2].to_u32() << 16)
+        let c0 = (x & 0xFFF).to_u16_wrapping()
+        let c1 = (x >> 12).to_u16_wrapping()
+        ok = ok and c0 < 3329 and c1 < 3329
+        out[2 * i] = c0
+        out[2 * i + 1] = c1
+    }
+    ok
+}
+
+fun compress_encode10(f []U16, out []mut U8) void {
+    for i in 0..64 {
+        let x = compress(f[4 * i], 10).to_u64() |
+            (compress(f[4 * i + 1], 10).to_u64() << 10) |
+            (compress(f[4 * i + 2], 10).to_u64() << 20) |
+            (compress(f[4 * i + 3], 10).to_u64() << 30)
+        for j in 0..5 {
+            out[5 * i + j] = (x >> (8 * j).to_u64_wrapping()).to_u8_wrapping()
+        }
+    }
+}
+
+fun decode_decompress10(b []U8, out []mut U16) void {
+    for i in 0..64 {
+        mut x = U64(0)
+        for j in 0..5 {
+            x = x | (b[5 * i + j].to_u64() << (8 * j).to_u64_wrapping())
+        }
+        for j in 0..4 {
+            let y = ((x >> (10 * j).to_u64_wrapping()) & 0x3FF).to_u16_wrapping()
+            out[4 * i + j] = decompress(y, 10)
+        }
+    }
+}
+
+fun compress_encode4(f []U16, out []mut U8) void {
+    for i in 0..128 {
+        let lo = compress(f[2 * i], 4)
+        let hi = compress(f[2 * i + 1], 4)
+        out[i] = (lo | (hi << 4)).to_u8_wrapping()
+    }
+}
+
+fun decode_decompress4(b []U8, out []mut U16) void {
+    for i in 0..128 {
+        out[2 * i] = decompress(b[i].to_u16() & 15, 4)
+        out[2 * i + 1] = decompress(b[i].to_u16() >> 4, 4)
+    }
+}
+
+fun compress_encode1(f []U16, out []mut U8) void {
+    for i in 0..32 {
+        out[i] = 0
+    }
+    for i in 0..256 {
+        let bit = compress(f[i], 1).to_u8_wrapping()
+        out[i / 8] = out[i / 8] | (bit << (i % 8).to_u8_wrapping())
+    }
+}
+
+--- Decode bits to coefficients: 0 stays 0 and 1 becomes (q + 1) / 2, as FIPS 203 rounds q / 2. ---
+fun decode_decompress1(b []U8, out []mut U16) void {
+    for i in 0..256 {
+        let bit = ((b[i / 8] >> (i % 8).to_u8_wrapping()) & 1).to_u16()
+        out[i] = bit * 1665
+    }
+}
+
+let gammas = [
+    U16(17), 3312, 2761, 568, 583, 2746, 2649, 680, 1637, 1692, 723, 2606, 2288, 1041, 1100, 2229,
+    1409, 1920, 2662, 667, 3281, 48, 233, 3096, 756, 2573, 2156, 1173, 3015, 314, 3050, 279,
+    1703, 1626, 1651, 1678, 2789, 540, 1789, 1540, 1847, 1482, 952, 2377, 1461, 1868, 2687, 642,
+    939, 2390, 2308, 1021, 2437, 892, 2388, 941, 733, 2596, 2337, 992, 268, 3061, 641, 2688,
+    1584, 1745, 2298, 1031, 2037, 1292, 3220, 109, 375, 2954, 2549, 780, 2090, 1239, 1645, 1684,
+    1063, 2266, 319, 3010, 2773, 556, 757, 2572, 2099, 1230, 561, 2768, 2466, 863, 2594, 735,
+    2804, 525, 1092, 2237, 403, 2926, 1026, 2303, 1143, 2186, 2150, 1179, 2775, 554, 886, 2443,
+    1722, 1607, 1212, 2117, 1874, 1455, 1029, 2300, 2110, 1219, 2935, 394, 885, 2444, 2154, 1175]
+
+let zetas = [
+    U16(1), 1729, 2580, 3289, 2642, 630, 1897, 848, 1062, 1919, 193, 797, 2786, 3260, 569, 1746,
+    296, 2447, 1339, 1476, 3046, 56, 2240, 1333, 1426, 2094, 535, 2882, 2393, 2879, 1974, 821,
+    289, 331, 3253, 1756, 1197, 2304, 2277, 2055, 650, 1977, 2513, 632, 2865, 33, 1320, 1915,
+    2319, 1435, 807, 452, 1438, 2868, 1534, 2402, 2647, 2617, 1481, 648, 2474, 3110, 1227, 910,
+    17, 2761, 583, 2649, 1637, 723, 2288, 1100, 1409, 2662, 3281, 233, 756, 2156, 3015, 3050,
+    1703, 1651, 2789, 1789, 1847, 952, 1461, 2687, 939, 2308, 2437, 2388, 733, 2337, 268, 641,
+    1584, 2298, 2037, 3220, 375, 2549, 2090, 1645, 1063, 319, 2773, 757, 2099, 561, 2466, 2594,
+    2804, 1092, 403, 1026, 1143, 2150, 2775, 886, 1722, 1212, 1874, 1029, 2110, 2935, 885, 2154]

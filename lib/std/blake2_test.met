@@ -17,7 +17,7 @@ fun main() void {
         bytes
     }
 
-    -- RFC 7693 appendix A.
+    -- This is the example of RFC 7693 appendix A.
     suite.test("happy path", fun() {
         let @local = Arena()
         mut sut = blake2.Blake2b<64>.new()
@@ -33,8 +33,9 @@ fun main() void {
             hex.encode_str(key.as_bytes(), @local))
     })
 
-    -- From the BLAKE2 known-answer tests: the empty message, exactly one
-    -- block, and the longest sequence, which ends in a partial block.
+    -- The values are from the BLAKE2 known-answer tests: the empty message,
+    -- exactly one block, and the longest sequence, which ends in a partial
+    -- block.
     suite.test("known vectors", fun[counting]() {
         let @local = Arena()
         let empty = blake2.blake2b.<64>(counting(0))
@@ -54,8 +55,8 @@ fun main() void {
             fmt.to_str(longest, @local))
     })
 
-    -- From the BLAKE2 known-answer tests, keyed with the 64-byte key
-    -- 0, 1, ..., 63.
+    -- The values are from the BLAKE2 known-answer tests under the 64-byte
+    -- key 0, 1, ..., 63.
     suite.test("keyed", fun[counting]() {
         let @local = Arena()
         mut key = crypto.Secret<64>.new()
@@ -80,8 +81,8 @@ fun main() void {
     })
 
     -- The digest size is part of the hash, so "abc" gives unrelated
-    -- digests at 32, 20 and 1 bytes. Computed with the reference
-    -- implementation, which Python's hashlib wraps.
+    -- digests at 32, 20 and 1 bytes. The digests were computed with the
+    -- reference implementation, which Python's hashlib wraps.
     suite.test("digest sizes", fun() {
         let @local = Arena()
         let abc32 = blake2.blake2b.<32>(b"abc")
@@ -94,9 +95,9 @@ fun main() void {
         try test.eq("6b", fmt.to_str(abc1, @local))
     })
 
-    -- The 255-byte message in pieces. The first cut lands exactly on the
-    -- block boundary, so the full first block sits in the buffer until the
-    -- next piece arrives. The second hasher cuts one byte before and one
+    -- The 255-byte message is fed in pieces. The first cut lands exactly on
+    -- the block boundary, so the full first block sits in the buffer until
+    -- the next piece arrives. The second hasher cuts one byte before and one
     -- byte after the boundary.
     suite.test("streaming equals one-shot", fun[counting]() {
         let @local = Arena()

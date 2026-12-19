@@ -1,80 +1,116 @@
-use std.sha
 use std.crypto.Digest
 use std.crypto.Key
 use std.crypto.Secret
 
-shape Hash256 {
-    pub fun new() Hash256
-    pub fun update(h &mut Hash256, data []U8) void
-    pub fun digest(h &Hash256) Digest<32>
-    pub fun digest_as_key(h &Hash256) Key<32>
+--- This is the shape of a hash function that HMAC can use, with a digest of `size` bytes. ---
+pub shape Hash<size Int> {
+    pub fun new() Hash
+    pub fun block_len(h &Hash) Int
+    pub fun update(h &mut Hash, data []U8) void
+    pub fun digest(h &Hash) Digest<size>
+    pub fun digest_as_key(h &Hash) Key<size>
 }
 
---- A streaming HMAC-SHA-256 (RFC 2104).
+--- This is a streaming HMAC (RFC 2104) on the hash `T`, with a MAC of `size` bytes.
 
     `opad` is the key XORed with the outer pad, which is key-equivalent:
-    whoever reads those 64 bytes can forge MACs without ever seeing the key.
+    whoever reads those bytes can forge MACs without ever seeing the key.
     It stays in memory for the lifetime of the hasher. A short-lived hasher
     should be created and used inside a `mem.wipe_after()` call. ---
-pub nocopy struct HMAC256<T Hash256> {
+pub nocopy struct HMAC<size Int, T Hash<size>> {
     hash T
-    opad [64]U8
+    --- This function makes the hasher of the outer hash, which every MAC
+        needs anew. ---
+    new_hash fun() T
+    --- The key XORed with the outer pad lies in the first
+        `hash.block_len()` bytes.
+
+        144 bytes fit the block of every common hash. The largest is the
+        block of SHA3-224. ---
+    opad [144]U8
 }
 
-pub fun HMAC256.new<max_len Int>(key &Secret<max_len>) HMAC256 {
-    -- RFC 2104 section 2: a key longer than the block is hashed down to 32
-    -- bytes first, any other key is taken as it is. Both are then zero-padded
+--- Return a hasher keyed with `key`.
+
+    `new_hash` is the `new()` of the hash, such as `sha.SHA256.new`.
+
+    Panic for a hash whose block is longer than 144 bytes. ---
+pub fun HMAC.new<max_len Int>(new_hash fun() T, key &Secret<max_len>) HMAC<size, T> {
+    -- The inner hasher is nocopy, so it is built in place and fed there.
+    mut hmac = HMAC<size, T>(new_hash(), new_hash, [144 of U8(0)])
+    let block_len = hmac.hash.block_len()
+    if block_len > 144 {
+        panic("hmac: the block of the hash is longer than 144 bytes")
+    }
+    -- RFC 2104 section 2: a key longer than the block is hashed down
+    -- first, any other key is taken as it is. Both are then zero-padded
     -- to a full block.
     let key = {
-        mut k = [64 of U8(0)]
+        mut k = [144 of U8(0)]
         when {
-        case key.as_bytes().len <= 64:
+        case key.as_bytes().len <= block_len:
             _ = k[..].set(key.as_bytes())
         else:
-            mut h = T.new()
+            mut h = new_hash()
             h.update(key.as_bytes())
             let hashed = h.digest_as_key()
             _ = k[..].set(hashed.as_bytes())
         }
         k
     }
-    -- The two pads of RFC 2104, 0x36 for the inner hash and 0x5C for the
-    -- outer one. Every one of the 64 bytes takes part, the zero padding
-    -- included, so the tail of a short key becomes the bare pad byte.
-    mut opad = unsafe [64 uninit U8]
-    mut ipad = unsafe [64 uninit U8]
-    for i in 0..key.len {
-        opad[i] = 0x5c ^ key[i]
+    -- RFC 2104 has two pads, 0x36 for the inner hash and 0x5C for the outer
+    -- one. Every byte of the block takes part, the zero padding included,
+    -- so the tail of a short key becomes the bare pad byte.
+    mut ipad = [144 of U8(0)]
+    for i in 0..block_len {
+        hmac.opad[i] = 0x5c ^ key[i]
         ipad[i] = 0x36 ^ key[i]
     }
-    -- The inner hasher is nocopy, so it is built in place and fed there.
-    mut hmac = HMAC256(T.new(), opad)
-    hmac.hash.update(ipad[..])
+    hmac.hash.update(ipad[0..block_len])
     hmac
 }
 
-pub fun HMAC256.update(h &mut HMAC256, data []U8) void {
+--- Feed input bytes, in any number of calls of any size. ---
+pub fun HMAC.update(h &mut HMAC, data []U8) void {
     h.hash.update(data)
 }
 
---- The MAC of all bytes fed so far.
+--- Return the MAC of all bytes fed so far.
 
-    Be sure to always use `Digest.eq()` to compare hashes as it is
-    time-constant which `Slice.eq()` or `==` aren't.
+    Always compare MACs with `Digest.eq()`. It takes constant time,
+    which `Slice.eq()` and `==` do not.
 
     It is safe to continue with `update()` calls afterwards. ---
-pub fun HMAC256.digest(h &HMAC256) Digest<32> {
+pub fun HMAC.digest(h &HMAC) Digest<size> {
+    let key = h.digest_as_key()
+    mut data = [size of U8(0)]
+    _ = data[..].set(key.as_bytes())
+    Digest.new(data)
+}
+
+--- Return the MAC of all bytes fed so far as a key.
+
+    This is `digest()` for a MAC that is a secret, such as a key derived
+    with HMAC.
+
+    It is safe to continue with `update()` calls afterwards. ---
+pub fun HMAC.digest_as_key(h &HMAC) Key<size> {
     -- The outer half of RFC 2104's H((K ^ opad) || H((K ^ ipad) || m)). The
     -- inner hash was opened with the ipad block in `new` and has been eating
     -- the message ever since.
-    mut hash = T.new()
-    hash.update(h.opad[..])
-    hash.update(h.hash.digest().as_bytes())
-    hash.digest()
+    let inner = h.hash.digest_as_key()
+    mut hash = h.new_hash()
+    hash.update(h.opad[0..h.hash.block_len()])
+    hash.update(inner.as_bytes())
+    hash.digest_as_key()
 }
 
-pub fun hmac256<T Hash256, max_len Int>(key &Secret<max_len>, data []U8) Digest<32> {
-    mut hmac = HMAC256<T>.new(key)
-    hmac.update(data)
-    hmac.digest()
+--- Return the MAC of `data` under `key`.
+
+    `new_hash` is the `new()` of the hash, such as `sha.SHA256.new`. ---
+pub fun hmac<size Int, T Hash<size>, max_len Int>(
+    new_hash fun() T, key &Secret<max_len>, data []U8) Digest<size> {
+    mut h = HMAC.new(new_hash, key)
+    h.update(data)
+    h.digest()
 }

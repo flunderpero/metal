@@ -1,0 +1,496 @@
+--- This module makes and verifies RSA signatures (RFC 8017), PKCS #1 v1.5 and PSS, for moduli of 1024 to 4096 bits.
+
+    Verification runs on 4096-bit numbers. A smaller modulus leaves the
+    top limbs zero. Signing works with the two primes of the modulus (the
+    Chinese remainder theorem) on 2048-bit numbers and runs in constant
+    time. ---
+
+use std.bigmod
+use std.bigmod.Modulus
+use std.hmac
+use std.sha
+use std.rand
+use std.crypto.Secret
+
+pub enum RsaErr Err = invalid_public_key | invalid_private_key
+
+--- This names the hash function that produced the digest of a message. ---
+pub enum Hash(digest_len Int) U8 = sha256(32) | sha384(48) | sha512(64)
+
+--- This is an RSA public key: a modulus `n` and a public exponent `e`. ---
+pub struct PublicKey {
+    n Modulus<64>
+    --- This is the number of bytes of the modulus, k in RFC 8017. ---
+    size Int
+    --- This is the number of bits of the modulus. ---
+    bits Int
+    e U32
+}
+
+--- Return the key with the modulus `n`, given as big-endian bytes, and the exponent `e`.
+
+    Leading zero bytes of `n` are ignored, so the contents of a DER integer
+    can be passed as they are. Fail with `RsaErr.invalid_public_key` when
+    the modulus is even or has fewer than 1024 or more than 4096 bits, or
+    when `e` is even or below 3. ---
+pub fun PublicKey.new(n []U8, e U32) !PublicKey {
+    let n = without_leading_zeros(n)
+    if n.len == 0 or n.len > 512 or n[n.len - 1] & 1 == 0 or e < 3 or e & 1 == 0 {
+        return RsaErr.invalid_public_key
+    }
+    mut top_bits = 8
+    for n[0] >> (top_bits - 1).to_u8_wrapping() == 0 {
+        top_bits -= 1
+    }
+    let bits = 8 * (n.len - 1) + top_bits
+    if bits < 1024 {
+        return RsaErr.invalid_public_key
+    }
+    let limbs = bigmod.from_be.<64>(n)
+    let modulus = Modulus<64>.new(limbs)
+    PublicKey(modulus, n.len, bits, e)
+}
+
+--- Return whether `signature` is a valid RSASSA-PKCS1-v1_5 signature (RFC 8017 section 8.2.2) over `digest` by the key.
+
+    `digest` is the hash of the message under `hash`. The encoding is
+    rebuilt from the digest and compared as a whole, so no part of the
+    signature is parsed. ---
+pub fun PublicKey.verify_pkcs1v15(k &PublicKey, hash Hash, digest []U8, signature []U8) Bool {
+    if digest.len != hash.digest_len {
+        return false
+    }
+    mut em_buf = [512 of U8(0)]
+    let em = em_buf[0..k.size]
+    if not k.encrypt(signature, em) {
+        return false
+    }
+    mut expected_buf = [512 of U8(0)]
+    let expected = expected_buf[0..k.size]
+    pkcs1v15_encoding(hash, digest, expected)
+    em.eq(expected)
+}
+
+--- Return whether `signature` is a valid RSASSA-PSS signature (RFC 8017 section 8.1.2) over `digest` by the key.
+
+    `digest` is the hash of the message under `hash`, which is also the
+    hash of MGF1. The salt must be as long as the digest, and a signature
+    with any other salt is refused. ---
+pub fun PublicKey.verify_pss(k &PublicKey, hash Hash, digest []U8, signature []U8) Bool {
+    if digest.len != hash.digest_len {
+        return false
+    }
+    mut em_buf = [512 of U8(0)]
+    let em = em_buf[0..k.size]
+    if not k.encrypt(signature, em) {
+        return false
+    }
+    -- The encoded message has one bit less than the modulus. When the
+    -- modulus has 8m + 1 bits, the encoded message is a whole byte shorter,
+    -- and the byte in front of it must be zero.
+    let em_bits = k.bits - 1
+    let em_len = (em_bits + 7) / 8
+    if em_len < k.size and em[0] != 0 {
+        return false
+    }
+    let em_pss = em[k.size - em_len..]
+    match hash {
+        case Hash.sha256: verify_pss_encoding(sha.SHA256.new, digest, em_pss, em_bits)
+        case Hash.sha384: verify_pss_encoding(sha.SHA384.new, digest, em_pss, em_bits)
+        case Hash.sha512: verify_pss_encoding(sha.SHA512.new, digest, em_pss, em_bits)
+    }
+}
+
+--- Write RSAVP1 of `signature`, signature^e modulo n, into `em` and return whether `signature` was a valid input.
+
+    A valid input has exactly as many bytes as the modulus (RFC 8017
+    section 8.2.2) and is a number below the modulus (section 5.2.2). The
+    exponent is public, so the running time may depend on it. ---
+fun PublicKey.encrypt(k &PublicKey, signature []U8, em []mut U8) Bool {
+    if signature.len != k.size {
+        return false
+    }
+    let s = bigmod.from_be.<64>(signature)
+    if not k.n.is_reduced(s) {
+        return false
+    }
+    let e_bytes = [
+        (k.e >> 24).to_u8_wrapping(),
+        (k.e >> 16).to_u8_wrapping(),
+        (k.e >> 8).to_u8_wrapping(),
+        k.e.to_u8_wrapping()]
+    let s_mont = k.n.to_mont(s)
+    let m_mont = k.n.exp_public(s_mont, e_bytes[..])
+    let m = k.n.from_mont(m_mont)
+    bigmod.to_be(m, em)
+    true
+}
+
+--- This is an RSA private key, kept as the two primes of the modulus and the numbers that sign with them.
+
+    A short-lived key should be created and used inside a
+    `mem.wipe_after()` call. ---
+pub nocopy struct PrivateKey {
+    public PublicKey
+    p Modulus<32>
+    q Modulus<32>
+    --- This is q as a plain number, needed to join the two halves of a signature. ---
+    q_limbs [32]U64
+    --- This is q^-1 modulo p. ---
+    q_inv [32]U64
+    --- This is d modulo p - 1 in the last `p_size` bytes, big-endian. ---
+    dp [256]U8
+    --- This is d modulo q - 1 in the last `q_size` bytes, big-endian. ---
+    dq [256]U8
+    p_size Int
+    q_size Int
+}
+
+--- Return the private key with the modulus `n`, the public exponent `e`, the primes `p` and `q`, and the CRT values `dp`, `dq` and `q_inv` (RFC 8017 section 3.2).
+
+    These are the numbers of a PKCS #1 `RSAPrivateKey` apart from d. They
+    are big-endian, and leading zero bytes are ignored. p and q may have
+    up to 2048 bits each.
+
+    The numbers are checked against each other: p times q must be `n`,
+    `e` times `dp` must be 1 modulo p - 1, `e` times `dq` must be 1 modulo
+    q - 1, `q_inv` must be the inverse of q modulo p, and a signature made
+    with the key must verify. No check proves that p and q are prime. Fail
+    with `RsaErr.invalid_private_key` when a check fails or a number is too
+    long. Fail with `RsaErr.invalid_public_key` for an `n` and `e` that
+    `PublicKey.new()` refuses. ---
+pub fun PrivateKey.new<max_len Int>(
+    n []U8, e U32, p &Secret<max_len>, q &Secret<max_len>,
+    dp &Secret<max_len>, dq &Secret<max_len>, q_inv &Secret<max_len>) !PrivateKey {
+    let public = try PublicKey.new(n, e)
+    let p_bytes = without_leading_zeros(p.as_bytes())
+    let q_bytes = without_leading_zeros(q.as_bytes())
+    let dp_bytes = without_leading_zeros(dp.as_bytes())
+    let dq_bytes = without_leading_zeros(dq.as_bytes())
+    let q_inv_bytes = without_leading_zeros(q_inv.as_bytes())
+    if p_bytes.len > 256 or q_bytes.len > 256 or dp_bytes.len > p_bytes.len or
+        dq_bytes.len > q_bytes.len or q_inv_bytes.len > p_bytes.len {
+        return RsaErr.invalid_private_key
+    }
+    let p_limbs = bigmod.from_be.<32>(p_bytes)
+    let q_limbs = bigmod.from_be.<32>(q_bytes)
+    -- n is odd, so p * q = n makes p and q odd. `Modulus.new()` also wants
+    -- them above 1, so only 1 is left to refuse.
+    let zero = [32 of U64(0)]
+    let product = mul_add(p_limbs, q_limbs, zero)
+    let n_bytes = without_leading_zeros(n)
+    let n_limbs = bigmod.from_be.<64>(n_bytes)
+    mut one = [32 of U64(0)]
+    one[0] = 1
+    if not bigmod.eq(product, n_limbs) or bigmod.eq(p_limbs, one) or bigmod.eq(q_limbs, one) {
+        return RsaErr.invalid_private_key
+    }
+    let dp_limbs = bigmod.from_be.<32>(dp_bytes)
+    let dq_limbs = bigmod.from_be.<32>(dq_bytes)
+    if not is_crt_exponent(dp_limbs, e, p_limbs) or not is_crt_exponent(dq_limbs, e, q_limbs) {
+        return RsaErr.invalid_private_key
+    }
+    let p_mod = Modulus<32>.new(p_limbs)
+    let q_mod = Modulus<32>.new(q_limbs)
+    let q_inv_limbs = bigmod.from_be.<32>(q_inv_bytes)
+    if not p_mod.is_reduced(q_inv_limbs) {
+        return RsaErr.invalid_private_key
+    }
+    -- The check by signing below uses q^-1 only when the two halves of the
+    -- signature differ, so q^-1 is checked on its own.
+    let q_inv_mont = p_mod.to_mont(q_inv_limbs)
+    let q_mod_p = p_mod.reduce(q_limbs)
+    let should_be_one = p_mod.mul(q_inv_mont, q_mod_p)
+    if not bigmod.eq(should_be_one, one) {
+        return RsaErr.invalid_private_key
+    }
+    mut key = PrivateKey(
+        public, p_mod, q_mod, q_limbs, q_inv_limbs,
+        [256 of U8(0)], [256 of U8(0)], p_bytes.len, q_bytes.len)
+    _ = key.dp[256 - dp_bytes.len..].set(dp_bytes)
+    _ = key.dq[256 - dq_bytes.len..].set(dq_bytes)
+    -- The checks above also pass for a p or q that is not prime. Such a key
+    -- signs wrongly. Signing the number 2 and verifying the result shows
+    -- that, except for rare composites.
+    mut em_buf = [512 of U8(0)]
+    let em = em_buf[0..key.public.size]
+    em[em.len - 1] = 2
+    mut signature_buf = [512 of U8(0)]
+    if not key.decrypt(em, signature_buf[0..key.public.size]) {
+        return RsaErr.invalid_private_key
+    }
+    key
+}
+
+--- Return the public half of the key. ---
+pub fun PrivateKey.public_key(k &PrivateKey) noescape &PublicKey {
+    &k.public
+}
+
+--- Sign `digest` with RSASSA-PKCS1-v1_5 (RFC 8017 section 8.2.1) and write the signature into `out`.
+
+    `digest` is the hash of the message under `hash`. Return the part of
+    `out` that holds the signature. Panic when `digest` does not have the
+    length of that hash, or when `out` is shorter than the modulus, which
+    has 512 bytes at most. The same digest always gives the same
+    signature. ---
+pub fun PrivateKey.sign_pkcs1v15(k &PrivateKey, hash Hash, digest []U8, out []mut U8) []U8 {
+    if digest.len != hash.digest_len {
+        panic("rsa: the digest does not have the length of the hash")
+    }
+    mut em_buf = [512 of U8(0)]
+    let em = em_buf[0..k.public.size]
+    pkcs1v15_encoding(hash, digest, em)
+    k.sign_encoded(em, out)
+}
+
+--- Sign `digest` with RSASSA-PSS (RFC 8017 section 8.1.1) and write the signature into `out`.
+
+    `digest` is the hash of the message under `hash`, and `hash` is also
+    the hash of MGF1. The salt is random and as long as the digest, which
+    is the length that `verify_pss()` takes. Return the part of `out` that
+    holds the signature.
+
+    Panic when `digest` does not have the length of that hash, or when
+    `out` is shorter than the modulus, which has 512 bytes at most. Also
+    panic for a modulus of fewer than 1034 bits with SHA-512, because such
+    a modulus has no room for the salt. ---
+pub fun PrivateKey.sign_pss(k &PrivateKey, hash Hash, digest []U8, out []mut U8) []U8 {
+    mut random = rand.system()
+    mut salt_buf = [64 of U8(0)]
+    let salt = salt_buf[0..hash.digest_len]
+    random.sfill(salt)
+    k.sign_pss_with(hash, digest, salt, out)
+}
+
+--- Sign as `sign_pss()` does, but with the given `salt` in place of a random one. ---
+fun PrivateKey.sign_pss_with(k &PrivateKey, hash Hash, digest []U8, salt []U8, out []mut U8) []U8 {
+    if digest.len != hash.digest_len {
+        panic("rsa: the digest does not have the length of the hash")
+    }
+    let em_bits = k.public.bits - 1
+    let em_len = (em_bits + 7) / 8
+    if em_len < hash.digest_len + salt.len + 2 {
+        panic("rsa: the modulus is too small for PSS with this hash")
+    }
+    -- When the modulus has 8m + 1 bits the encoding is a byte shorter
+    -- and the byte in front stays zero.
+    mut em_buf = [512 of U8(0)]
+    let em = em_buf[0..k.public.size]
+    let em_pss = em[k.public.size - em_len..]
+    match hash {
+        case Hash.sha256: pss_encoding(sha.SHA256.new, digest, salt, em_pss, em_bits)
+        case Hash.sha384: pss_encoding(sha.SHA384.new, digest, salt, em_pss, em_bits)
+        case Hash.sha512: pss_encoding(sha.SHA512.new, digest, salt, em_pss, em_bits)
+    }
+    k.sign_encoded(em, out)
+}
+
+--- Sign the encoded message `em` and write the signature into `out`.
+
+    Return the part of `out` that holds the signature. The signature is
+    verified before it is returned, because a fault in the computation
+    would otherwise give away the primes. Panic when the signature does
+    not verify, or when `out` is shorter than the modulus. ---
+fun PrivateKey.sign_encoded(k &PrivateKey, em []U8, out []mut U8) []U8 {
+    if out.len < k.public.size {
+        panic("rsa: out is too small for the signature")
+    }
+    let signature = out[0..k.public.size]
+    if not k.decrypt(em, signature) {
+        panic("rsa: the signature does not verify, the computation was faulty")
+    }
+    signature
+}
+
+--- Write RSASP1 of `em` (RFC 8017 section 5.2.1) into `signature` and return whether the result verifies.
+
+    `em` is as long as the modulus and below it. The two halves come from
+    p and q (the Chinese remainder theorem), and the running time depends
+    only on the sizes of the numbers. ---
+fun PrivateKey.decrypt(k &PrivateKey, em []U8, signature []mut U8) Bool {
+    let c = bigmod.from_be.<64>(em)
+    let c_p = k.p.reduce(c)
+    let c_q = k.q.reduce(c)
+    let c_p_mont = k.p.to_mont(c_p)
+    let c_q_mont = k.q.to_mont(c_q)
+    let m_p_mont = k.p.exp(c_p_mont, k.dp[256 - k.p_size..])
+    let m_q_mont = k.q.exp(c_q_mont, k.dq[256 - k.q_size..])
+    let m_p = k.p.from_mont(m_p_mont)
+    let m_q = k.q.from_mont(m_q_mont)
+    -- m = m_q + h * q with h = (m_p - m_q) * q^-1 modulo p. This m is below
+    -- p * q, so it needs no reduction. m_q may be above p, so it is reduced
+    -- modulo p before the subtraction.
+    let m_q_mod_p = k.p.reduce(m_q)
+    let diff = k.p.sub(m_p, m_q_mod_p)
+    let diff_mont = k.p.to_mont(diff)
+    let h = k.p.mul(diff_mont, k.q_inv)
+    let m = mul_add(h, k.q_limbs, m_q)
+    bigmod.to_be(m, signature)
+    mut check_buf = [512 of U8(0)]
+    let check = check_buf[0..k.public.size]
+    if not k.public.encrypt(signature, check) {
+        return false
+    }
+    check.eq(em)
+}
+
+--- Write EMSA-PKCS1-v1_5-ENCODE (RFC 8017 section 9.2) of `digest` into `em`, which is as long as the modulus.
+
+    A modulus of at least 1024 bits always has room for the padding. ---
+fun pkcs1v15_encoding(hash Hash, digest []U8, em []mut U8) void {
+    let prefix = digest_info(hash)
+    let t_len = prefix.len + digest.len
+    em[0] = 0
+    em[1] = 1
+    for i in 2..em.len - t_len - 1 {
+        em[i] = 0xFF
+    }
+    em[em.len - t_len - 1] = 0
+    _ = em[em.len - t_len..].set(prefix[..])
+    _ = em[em.len - digest.len..].set(digest)
+}
+
+--- Write EMSA-PSS-ENCODE (RFC 8017 section 9.1.1) of `m_hash` with `salt` into all of `em`. ---
+fun pss_encoding<size Int, T hmac.Hash<size>>(
+    new_hash fun() T, m_hash []U8, salt []U8, em []mut U8, em_bits Int) void {
+    let em_len = em.len
+    mut h = new_hash()
+    let zeros = [8 of U8(0)]
+    h.update(zeros[..])
+    h.update(m_hash)
+    h.update(salt)
+    let m_prime_hash = h.digest()
+    let db = em[0..em_len - size - 1]
+    for i in 0..db.len {
+        db[i] = 0
+    }
+    db[db.len - salt.len - 1] = 1
+    _ = db[db.len - salt.len..].set(salt)
+    mgf1_xor(new_hash, m_prime_hash.as_bytes(), db)
+    db[0] = db[0] & (U8(0xFF) >> (8 * em_len - em_bits).to_u8_wrapping())
+    _ = em[em_len - size - 1..em_len - 1].set(m_prime_hash.as_bytes())
+    em[em_len - 1] = 0xBC
+}
+
+--- Return whether EMSA-PSS-VERIFY (RFC 8017 section 9.1.2) accepts `em` for `m_hash`, with a salt as long as the digest.
+
+    `em` is unmasked in place. ---
+fun verify_pss_encoding<size Int, T hmac.Hash<size>>(
+    new_hash fun() T, m_hash []U8, em []mut U8, em_bits Int) Bool {
+    let s_len = size
+    let em_len = em.len
+    if em_len < size + s_len + 2 or em[em_len - 1] != 0xBC {
+        return false
+    }
+    let db = em[0..em_len - size - 1]
+    let h = em[em_len - size - 1..em_len - 1]
+    let bit_mask = U8(0xFF) >> (8 * em_len - em_bits).to_u8_wrapping()
+    if db[0] & ~bit_mask != 0 {
+        return false
+    }
+    mgf1_xor(new_hash, h, db)
+    db[0] = db[0] & bit_mask
+    let ps_len = em_len - size - s_len - 2
+    for b in db[0..ps_len] {
+        if b != 0 {
+            return false
+        }
+    }
+    if db[ps_len] != 1 {
+        return false
+    }
+    let salt = db[db.len - s_len..]
+    mut check = new_hash()
+    let zeros = [8 of U8(0)]
+    check.update(zeros[..])
+    check.update(m_hash)
+    check.update(salt)
+    let h_check = check.digest()
+    h_check.as_bytes().eq(h)
+}
+
+--- XOR `out` with the mask that MGF1 (RFC 8017 appendix B.2.1) makes from `seed`. ---
+fun mgf1_xor<size Int, T hmac.Hash<size>>(new_hash fun() T, seed []U8, out []mut U8) void {
+    mut done = 0
+    mut counter = U32(0)
+    for done < out.len {
+        mut mgf = new_hash()
+        mgf.update(seed)
+        let counter_bytes = [
+            (counter >> 24).to_u8_wrapping(),
+            (counter >> 16).to_u8_wrapping(),
+            (counter >> 8).to_u8_wrapping(),
+            counter.to_u8_wrapping()]
+        mgf.update(counter_bytes[..])
+        let mask = mgf.digest()
+        let mask_bytes = mask.as_bytes()
+        for i in 0..size {
+            if done < out.len {
+                out[done] = out[done] ^ mask_bytes[i]
+                done += 1
+            }
+        }
+        counter += 1
+    }
+}
+
+--- Return the DER encoding of the DigestInfo of `hash` up to the digest itself (RFC 8017 section 9.2, note 1). ---
+fun digest_info(hash Hash) [19]U8 {
+    match hash {
+        case Hash.sha256: [
+            U8(0x30), 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01,
+            0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20]
+        case Hash.sha384: [
+            U8(0x30), 0x41, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01,
+            0x65, 0x03, 0x04, 0x02, 0x02, 0x05, 0x00, 0x04, 0x30]
+        case Hash.sha512: [
+            U8(0x30), 0x51, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01,
+            0x65, 0x03, 0x04, 0x02, 0x03, 0x05, 0x00, 0x04, 0x40]
+    }
+}
+
+--- Return `x * y + z`, which is below 2^4096 for numbers below 2^2048. ---
+fun mul_add(x [32]U64, y [32]U64, z [32]U64) [64]U64 {
+    mut r = [64 of U64(0)]
+    for i in 0..32 {
+        r[i] = z[i]
+    }
+    for i in 0..32 {
+        mut carry = U64(0)
+        for j in 0..32 {
+            let t = x[j].to_u128() * y[i].to_u128() + r[i + j].to_u128() + carry.to_u128()
+            r[i + j] = t.to_u64_wrapping()
+            carry = (t >> 64).to_u64_wrapping()
+        }
+        r[i + 32] = carry
+    }
+    r
+}
+
+--- Return whether `d` is the CRT exponent for `prime` (RFC 8017 section 3.2), which means that `e * d` is 1 modulo `prime - 1`.
+
+    `prime` must be odd and above 1. Only the answer shows in the running
+    time. ---
+fun is_crt_exponent(d [32]U64, e U32, prime [32]U64) Bool {
+    mut e_limbs = [32 of U64(0)]
+    e_limbs[0] = e.to_u64()
+    let zero = [32 of U64(0)]
+    let product = mul_add(e_limbs, d, zero)
+    -- `prime` is odd, so flipping its lowest bit subtracts 1.
+    mut prime_minus_1 = prime
+    prime_minus_1[0] = prime_minus_1[0] ^ 1
+    let remainder = bigmod.rem(product, prime_minus_1)
+    mut one = [32 of U64(0)]
+    one[0] = 1
+    bigmod.eq(remainder, one)
+}
+
+--- Return `b` without its leading zero bytes. ---
+fun without_leading_zeros(b []U8) []U8 {
+    mut rest = b
+    for rest.len > 0 and rest[0] == 0 {
+        rest = rest[1..]
+    }
+    rest
+}

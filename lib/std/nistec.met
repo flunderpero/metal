@@ -1,0 +1,549 @@
+--- This module holds the arithmetic behind `p256` and `p384`, which are the modules to use.
+
+    Both NIST curves are y^2 = x^3 - 3x + b over the integers modulo a
+    prime, with a group of prime order. Points are kept in projective
+    coordinates. They are added with the complete formulas of Renes,
+    Costello and Batina (eprint 2015/1060), which have no special cases
+    for doubling or for the point at infinity. Together with `bigmod`,
+    this keeps the running time independent of secret scalars. ---
+
+use std.bigmod
+use std.bigmod.Modulus
+use std.hmac
+use std.crypto.Key
+
+pub enum EcErr Err = invalid_point | invalid_private_key
+
+--- This is a curve with a = -3.
+
+    A coordinate has `limbs` 64-bit limbs and is encoded in `8 * limbs`
+    bytes. ---
+pub struct Curve<limbs Int> {
+    --- This is the prime of the field. ---
+    p Modulus<limbs>
+    --- This is the order of the group. ---
+    n Modulus<limbs>
+    --- The coefficient b is kept in the Montgomery domain of `p`. ---
+    b [limbs]U64
+    --- The generator is kept in the Montgomery domain of `p`. ---
+    g Point<limbs>
+}
+
+--- This is a point (x / z, y / z) in projective coordinates.
+
+    Each coordinate is in the Montgomery domain of the field. The point at
+    infinity has z = 0. ---
+pub struct Point<limbs Int> {
+    x [limbs]U64
+    y [limbs]U64
+    z [limbs]U64
+}
+
+--- Return the curve with field prime `p`, group order `n`, coefficient `b` and generator (`gx`, `gy`). ---
+pub fun Curve.new(p [limbs]U64, n [limbs]U64, b [limbs]U64, gx [limbs]U64, gy [limbs]U64) Curve<limbs> {
+    let field = Modulus<limbs>.new(p)
+    let order = Modulus<limbs>.new(n)
+    let b_mont = field.to_mont(b)
+    let gx_mont = field.to_mont(gx)
+    let gy_mont = field.to_mont(gy)
+    let one = field.one()
+    let g = Point<limbs>(gx_mont, gy_mont, one)
+    Curve<limbs>(field, order, b_mont, g)
+}
+
+--- Write the public key of `private_key` into `out` as an uncompressed point (SEC 1 section 2.3.3).
+
+    `out` must be `1 + 16 * limbs` bytes long. Fail with
+    `EcErr.invalid_private_key` when `private_key` is zero or not below
+    the group order. ---
+pub fun Curve.public_key<size Int>(c &Curve, private_key &Key<size>, out []mut U8) !void {
+    let k = try c.private_scalar(private_key)
+    let point = c.scalar_mult(c.g, k)
+    c.encode(point, out)
+}
+
+--- Return the ECDH shared secret, which is the x-coordinate of `private_key` times the point `peer_public_key`.
+
+    Fail with `EcErr.invalid_point` when `peer_public_key` is not an
+    uncompressed point on the curve, and with
+    `EcErr.invalid_private_key` for a scalar that `public_key()` refuses. ---
+pub fun Curve.shared_secret<size Int>(
+    c &Curve, private_key &Key<size>, peer_public_key []U8) !Key<size> {
+    let k = try c.private_scalar(private_key)
+    let q = try c.decode(peer_public_key)
+    let shared = c.scalar_mult(q, k)
+    -- A valid point times a scalar from 1 to n - 1 is never the point at
+    -- infinity, because the group has prime order.
+    let x = try c.affine_x(shared) else { return EcErr.invalid_point }
+    mut out = [size of U8(0)]
+    bigmod.to_be(x, out[..])
+    Key<size>.new(out[..])
+}
+
+--- Sign `digest` with `private_key` (ECDSA, FIPS 186-5 section 6.4.1) and write the DER-encoded signature into `out`.
+
+    The nonce comes from the HMAC-DRBG of RFC 6979, with the hash that
+    `new_hash` makes. The generator is seeded with the key, the digest and
+    `entropy`. `entropy` is the additional data k' of RFC 6979 section 3.6.
+    With empty `entropy` the signature is the deterministic one of RFC
+    6979. Fresh random `entropy` makes every signature different, and even
+    bad randomness never gives two digests the same nonce.
+
+    `out` must have room for `16 * limbs + 8` bytes. Return the slice of
+    `out` holding the signature. Fail with `EcErr.invalid_private_key`
+    for a scalar that `public_key()` refuses. ---
+pub fun Curve.sign<size Int, hash_size Int, T hmac.Hash<hash_size>>(
+    c &Curve, new_hash fun() T, private_key &Key<size>, digest []U8, entropy []U8, out []mut U8) ![]U8 {
+    let x = try c.private_scalar(private_key)
+    if out.len < 16 * limbs + 8 {
+        panic("nistec: out is too small for the signature")
+    }
+    let e = c.digest_scalar(digest)
+    mut e_bytes = [size of U8(0)]
+    bigmod.to_be(e, e_bytes[..])
+    -- Steps b to g of RFC 6979 section 3.2.
+    let zeros = [hash_size of U8(0)]
+    let ones = [hash_size of U8(1)]
+    mut k = Key<hash_size>.new(zeros[..])
+    mut v = Key<hash_size>.new(ones[..])
+    for round in 0..2 {
+        mut mac = hmac.HMAC.new(new_hash, k.as_secret())
+        mac.update(v.as_bytes())
+        let separator = [round.to_u8_wrapping()]
+        mac.update(separator[..])
+        mac.update(private_key.as_bytes())
+        mac.update(e_bytes[..])
+        mac.update(entropy)
+        k = mac.digest_as_key()
+        v = next_v(new_hash, &k, &v)
+    }
+    mut first = true
+    for {
+        -- Step h.3: a candidate that is out of range, or that makes r or
+        -- s zero, moves the generator on to the next one.
+        if not first {
+            mut mac = hmac.HMAC.new(new_hash, k.as_secret())
+            mac.update(v.as_bytes())
+            let separator = [U8(0)]
+            mac.update(separator[..])
+            k = mac.digest_as_key()
+            v = next_v(new_hash, &k, &v)
+        }
+        first = false
+        -- The order has exactly 64 * limbs bits, so the candidate is the
+        -- first `size` bytes of the generated output as they are.
+        mut t = [size of U8(0)]
+        mut filled = 0
+        for filled < size {
+            v = next_v(new_hash, &k, &v)
+            filled += t[filled..].set(v.as_bytes())
+        }
+        let nonce = bigmod.from_be.<limbs>(t[..])
+        if bigmod.is_zero(nonce) or not c.n.is_reduced(nonce) {
+            continue
+        }
+        let point = c.scalar_mult(c.g, nonce)
+        let point_x = try c.affine_x(point) else { continue }
+        -- The x-coordinate is below the field prime, which is below twice
+        -- the order.
+        let r = c.n.reduce_once(point_x)
+        let nonce_mont = c.n.to_mont(nonce)
+        let nonce_inv = c.n.inv_prime(nonce_mont)
+        let r_mont = c.n.to_mont(r)
+        let x_mont = c.n.to_mont(x)
+        let e_mont = c.n.to_mont(e)
+        let rx = c.n.mul(r_mont, x_mont)
+        let sum = c.n.add(e_mont, rx)
+        let s_mont = c.n.mul(nonce_inv, sum)
+        let s = c.n.from_mont(s_mont)
+        if bigmod.is_zero(r) or bigmod.is_zero(s) {
+            continue
+        }
+        mut r_bytes = [size of U8(0)]
+        mut s_bytes = [size of U8(0)]
+        bigmod.to_be(r, r_bytes[..])
+        bigmod.to_be(s, s_bytes[..])
+        return encode_signature(r_bytes[..], s_bytes[..], out)
+    }
+    panic("unreachable")
+}
+
+--- Return whether `signature` is a valid ECDSA signature (FIPS 186-5 section 6.4.2) over `digest` by `public_key`.
+
+    `public_key` is an uncompressed point. `signature` is the DER-encoded
+    sequence of the integers r and s, not their fixed-size concatenation.
+    A malformed key or signature is not valid. ---
+pub fun Curve.verify(c &Curve, public_key []U8, digest []U8, signature []U8) Bool {
+    let q = try c.decode(public_key) else { return false }
+    let sig = try parse_signature(signature) else { return false }
+    let size = 8 * limbs
+    if sig.r.len > size or sig.s.len > size {
+        return false
+    }
+    let r = bigmod.from_be.<limbs>(sig.r)
+    let s = bigmod.from_be.<limbs>(sig.s)
+    if bigmod.is_zero(r) or bigmod.is_zero(s) or not c.n.is_reduced(r) or not c.n.is_reduced(s) {
+        return false
+    }
+    let e = c.digest_scalar(digest)
+    let s_mont = c.n.to_mont(s)
+    let w = c.n.inv_prime(s_mont)
+    let e_mont = c.n.to_mont(e)
+    let r_mont = c.n.to_mont(r)
+    let u1_mont = c.n.mul(e_mont, w)
+    let u2_mont = c.n.mul(r_mont, w)
+    let u1 = c.n.from_mont(u1_mont)
+    let u2 = c.n.from_mont(u2_mont)
+    let p1 = c.scalar_mult(c.g, u1)
+    let p2 = c.scalar_mult(q, u2)
+    let sum = c.add(p1, p2)
+    let x = try c.affine_x(sum) else { return false }
+    -- x is below the field prime, which is below twice the order.
+    let v = c.n.reduce_once(x)
+    bigmod.eq(v, r)
+}
+
+--- Decode the uncompressed point `b` (SEC 1 section 2.3.4), which must lie on the curve.
+
+    The compressed form and the encoding of the point at infinity fail
+    with `EcErr.invalid_point`, as does anything that is not on the
+    curve. ---
+pub fun Curve.decode(c &Curve, b []U8) !Point<limbs> {
+    let size = 8 * limbs
+    if b.len != 1 + 2 * size or b[0] != 4 {
+        return EcErr.invalid_point
+    }
+    let x = bigmod.from_be.<limbs>(b[1..1 + size])
+    let y = bigmod.from_be.<limbs>(b[1 + size..])
+    if not c.p.is_reduced(x) or not c.p.is_reduced(y) {
+        return EcErr.invalid_point
+    }
+    let xm = c.p.to_mont(x)
+    let ym = c.p.to_mont(y)
+    let y2 = c.p.mul(ym, ym)
+    let x2 = c.p.mul(xm, xm)
+    let x3 = c.p.mul(x2, xm)
+    let two_x = c.p.add(xm, xm)
+    let three_x = c.p.add(two_x, xm)
+    let rhs_without_b = c.p.sub(x3, three_x)
+    let rhs = c.p.add(rhs_without_b, c.b)
+    if not bigmod.eq(y2, rhs) {
+        return EcErr.invalid_point
+    }
+    Point<limbs>(xm, ym, c.p.one())
+}
+
+--- Write `point` into `out` as an uncompressed point, which takes `1 + 16 * limbs` bytes.
+
+    Panic for the point at infinity, which has no such encoding. ---
+pub fun Curve.encode(c &Curve, point Point<limbs>, out []mut U8) void {
+    let size = 8 * limbs
+    if out.len != 1 + 2 * size {
+        panic("nistec: out does not fit an uncompressed point")
+    }
+    if bigmod.is_zero(point.z) {
+        panic("nistec: the point at infinity has no encoding")
+    }
+    let z_inv = c.p.inv_prime(point.z)
+    let xm = c.p.mul(point.x, z_inv)
+    let ym = c.p.mul(point.y, z_inv)
+    let x = c.p.from_mont(xm)
+    let y = c.p.from_mont(ym)
+    out[0] = 4
+    bigmod.to_be(x, out[1..1 + size])
+    bigmod.to_be(y, out[1 + size..])
+}
+
+--- Return the affine x-coordinate of `point`, out of the Montgomery domain, or nothing for the point at infinity. ---
+pub fun Curve.affine_x(c &Curve, point Point<limbs>) ?[limbs]U64 {
+    if bigmod.is_zero(point.z) {
+        return None()
+    }
+    let z_inv = c.p.inv_prime(point.z)
+    let xm = c.p.mul(point.x, z_inv)
+    c.p.from_mont(xm)
+}
+
+--- Return the point at infinity, the neutral element of the group. ---
+pub fun Curve.identity(c &Curve) Point<limbs> {
+    Point<limbs>([limbs of U64(0)], c.p.one(), [limbs of U64(0)])
+}
+
+--- Return `p1 + p2` for any two points, equal ones and the point at infinity included.
+
+    This is Algorithm 4 of Renes, Costello and Batina for a = -3, in the
+    order of the paper. ---
+pub fun Curve.add(c &Curve, p1 Point<limbs>, p2 Point<limbs>) Point<limbs> {
+    let f = &c.p
+    mut t0 = f.mul(p1.x, p2.x)
+    mut t1 = f.mul(p1.y, p2.y)
+    mut t2 = f.mul(p1.z, p2.z)
+    mut t3 = f.add(p1.x, p1.y)
+    mut t4 = f.add(p2.x, p2.y)
+    t3 = f.mul(t3, t4)
+    t4 = f.add(t0, t1)
+    t3 = f.sub(t3, t4)
+    t4 = f.add(p1.y, p1.z)
+    mut x3 = f.add(p2.y, p2.z)
+    t4 = f.mul(t4, x3)
+    x3 = f.add(t1, t2)
+    t4 = f.sub(t4, x3)
+    x3 = f.add(p1.x, p1.z)
+    mut y3 = f.add(p2.x, p2.z)
+    x3 = f.mul(x3, y3)
+    y3 = f.add(t0, t2)
+    y3 = f.sub(x3, y3)
+    mut z3 = f.mul(c.b, t2)
+    x3 = f.sub(y3, z3)
+    z3 = f.add(x3, x3)
+    x3 = f.add(x3, z3)
+    z3 = f.sub(t1, x3)
+    x3 = f.add(t1, x3)
+    y3 = f.mul(c.b, y3)
+    t1 = f.add(t2, t2)
+    t2 = f.add(t1, t2)
+    y3 = f.sub(y3, t2)
+    y3 = f.sub(y3, t0)
+    t1 = f.add(y3, y3)
+    y3 = f.add(t1, y3)
+    t1 = f.add(t0, t0)
+    t0 = f.add(t1, t0)
+    t0 = f.sub(t0, t2)
+    t1 = f.mul(t4, y3)
+    t2 = f.mul(t0, y3)
+    y3 = f.mul(x3, z3)
+    y3 = f.add(y3, t2)
+    x3 = f.mul(t3, x3)
+    x3 = f.sub(x3, t1)
+    z3 = f.mul(t4, z3)
+    t1 = f.mul(t3, t0)
+    z3 = f.add(z3, t1)
+    Point<limbs>(x3, y3, z3)
+}
+
+--- Return `p + p`, the point at infinity included.
+
+    This is Algorithm 6 of Renes, Costello and Batina for a = -3, in the
+    order of the paper. ---
+pub fun Curve.double(c &Curve, p Point<limbs>) Point<limbs> {
+    let f = &c.p
+    mut t0 = f.mul(p.x, p.x)
+    let t1 = f.mul(p.y, p.y)
+    mut t2 = f.mul(p.z, p.z)
+    mut t3 = f.mul(p.x, p.y)
+    t3 = f.add(t3, t3)
+    mut z3 = f.mul(p.x, p.z)
+    z3 = f.add(z3, z3)
+    mut y3 = f.mul(c.b, t2)
+    y3 = f.sub(y3, z3)
+    mut x3 = f.add(y3, y3)
+    y3 = f.add(x3, y3)
+    x3 = f.sub(t1, y3)
+    y3 = f.add(t1, y3)
+    y3 = f.mul(x3, y3)
+    x3 = f.mul(x3, t3)
+    t3 = f.add(t2, t2)
+    t2 = f.add(t2, t3)
+    z3 = f.mul(c.b, z3)
+    z3 = f.sub(z3, t2)
+    z3 = f.sub(z3, t0)
+    t3 = f.add(z3, z3)
+    z3 = f.add(z3, t3)
+    t3 = f.add(t0, t0)
+    t0 = f.add(t3, t0)
+    t0 = f.sub(t0, t2)
+    t0 = f.mul(t0, z3)
+    y3 = f.add(y3, t0)
+    t0 = f.mul(p.y, p.z)
+    t0 = f.add(t0, t0)
+    z3 = f.mul(t0, z3)
+    x3 = f.sub(x3, z3)
+    z3 = f.mul(t0, t1)
+    z3 = f.add(z3, z3)
+    z3 = f.add(z3, z3)
+    Point<limbs>(x3, y3, z3)
+}
+
+--- Return `k` times `q`, in constant time with respect to `k`.
+
+    The scalar is taken in fixed windows of 4 bits. The multiples 1 to 15
+    of `q` are computed up front. For every window each multiple is read,
+    and a mask keeps the wanted one. So neither the sequence of operations
+    nor the memory accesses depend on `k`. A window of 0 adds the point at
+    infinity, which the complete formulas handle like any other point. ---
+pub fun Curve.scalar_mult(c &Curve, q Point<limbs>, k [limbs]U64) Point<limbs> {
+    mut table = [15 of q]
+    for i in 1..15 {
+        table[i] = if i % 2 == 1 {
+            c.double(table[i / 2])
+        } else {
+            c.add(table[i - 1], q)
+        }
+    }
+    mut acc = c.identity()
+    for i in 0..limbs {
+        let limb = k[limbs - 1 - i]
+        for nibble in 0..16 {
+            if i != 0 or nibble != 0 {
+                acc = c.double(acc)
+                acc = c.double(acc)
+                acc = c.double(acc)
+                acc = c.double(acc)
+            }
+            let window = (limb >> (60 - 4 * nibble).to_u64_wrapping()) & 15
+            mut chosen = c.identity()
+            for j in 1..16 {
+                let d = window ^ j.to_u64_wrapping()
+                -- All ones when d is 0: d - 1 then wraps to all ones,
+                -- while for d from 1 to 15 its top bit stays clear.
+                let mask = U64(0) -% ((d -% 1) >> 63)
+                chosen = select_point(mask, table[j - 1], chosen)
+            }
+            acc = c.add(acc, chosen)
+        }
+    }
+    acc
+}
+
+--- Return the scalar of `private_key`, which must be from 1 to n - 1. ---
+fun Curve.private_scalar<size Int>(c &Curve, private_key &Key<size>) ![limbs]U64 {
+    if size != 8 * limbs {
+        panic("nistec: the private key does not have the size of the curve")
+    }
+    let k = bigmod.from_be.<limbs>(private_key.as_bytes())
+    if bigmod.is_zero(k) or not c.n.is_reduced(k) {
+        return EcErr.invalid_private_key
+    }
+    k
+}
+
+--- Return the leftmost bits of `digest` as a number modulo the group order.
+
+    As many bits are taken as the order has. The orders of both curves
+    have exactly 64 * limbs bits. So the cut is at a byte boundary, and a
+    number of that many bits is below twice the order. ---
+fun Curve.digest_scalar(c &Curve, digest []U8) [limbs]U64 {
+    let size = 8 * limbs
+    let e_len = if digest.len < size { digest.len } else { size }
+    let e_wide = bigmod.from_be.<limbs>(digest[0..e_len])
+    c.n.reduce_once(e_wide)
+}
+
+--- Return the next V of the HMAC-DRBG of RFC 6979, which is the HMAC of the current `v` with the key `k`. ---
+fun next_v<size Int, T hmac.Hash<size>>(new_hash fun() T, k &Key<size>, v &Key<size>) Key<size> {
+    mut mac = hmac.HMAC.new(new_hash, k.as_secret())
+    mac.update(v.as_bytes())
+    mac.digest_as_key()
+}
+
+--- Write the DER encoding of `Ecdsa-Sig-Value` with the big-endian integers `r` and `s` into `out`, and return the slice of `out` that holds it. ---
+fun encode_signature(r []U8, s []U8, out []mut U8) []U8 {
+    mut pos = 2
+    for value in [r, s] {
+        mut v = value
+        for v.len > 1 and v[0] == 0 {
+            v = v[1..]
+        }
+        -- A top bit that is set would read as a minus sign, so a zero byte
+        -- goes in front.
+        let pad = if v[0] >= 0x80 { 1 } else { 0 }
+        out[pos] = 0x02
+        out[pos + 1] = (pad + v.len).to_u8_wrapping()
+        pos += 2
+        if pad == 1 {
+            out[pos] = 0
+            pos += 1
+        }
+        _ = out[pos..].set(v)
+        pos += v.len
+    }
+    -- The sequence of two integers of up to 49 bytes each stays below 128
+    -- bytes, which the short form of the length covers.
+    out[0] = 0x30
+    out[1] = (pos - 2).to_u8_wrapping()
+    out[0..pos]
+}
+
+--- Return `a` if `mask` is all ones and `b` if it is zero. ---
+fun select_point<limbs Int>(mask U64, a Point<limbs>, b Point<limbs>) Point<limbs> {
+    let x = bigmod.select(mask, a.x, b.x)
+    let y = bigmod.select(mask, a.y, b.y)
+    let z = bigmod.select(mask, a.z, b.z)
+    Point<limbs>(x, y, z)
+}
+
+--- These are the integers r and s of an ECDSA signature, big-endian without leading zeros. ---
+struct Signature {
+    r []U8
+    s []U8
+}
+
+--- Return the integers of the DER encoding of `Ecdsa-Sig-Value` (RFC 3279 section 2.2.3), or nothing if `der` is not exactly that.
+
+    DER allows one encoding per value: lengths and integers take as few
+    bytes as possible, and nothing may follow the sequence. Negative
+    integers are refused, since r and s are positive. ---
+fun parse_signature(der []U8) ?Signature {
+    let seq = try read_element(der, 0x30) else { return None() }
+    if seq.rest.len != 0 {
+        return None()
+    }
+    let r = try read_element(seq.contents, 0x02) else { return None() }
+    let s = try read_element(r.rest, 0x02) else { return None() }
+    if s.rest.len != 0 {
+        return None()
+    }
+    let r_value = try positive_integer(r.contents) else { return None() }
+    let s_value = try positive_integer(s.contents) else { return None() }
+    Signature(r_value, s_value)
+}
+
+--- This is a DER element that was split off the front of a byte string. ---
+struct Element {
+    contents []U8
+    --- These are the bytes after the element. ---
+    rest []U8
+}
+
+--- Return the DER element with tag `tag` at the start of `b`, or nothing if there is none.
+
+    A length may take up to two bytes, which is plenty for a signature.
+    It must be in the shortest form, as DER requires. ---
+fun read_element(b []U8, tag U8) ?Element {
+    if b.len < 2 or b[0] != tag {
+        return None()
+    }
+    mut header = 2
+    mut len = b[1].to_int()
+    when {
+    case b[1] < 0x80:
+    case b[1] == 0x81 and b.len >= 3 and b[2] >= 0x80:
+        header = 3
+        len = b[2].to_int()
+    case b[1] == 0x82 and b.len >= 4 and b[2] != 0:
+        header = 4
+        len = (b[2].to_int() << 8) | b[3].to_int()
+    else:
+        return None()
+    }
+    if b.len - header < len {
+        return None()
+    }
+    Element(b[header..header + len], b[header + len..])
+}
+
+--- Return the contents `b` of a DER integer without the leading zero byte, or nothing if the integer is negative or not minimal. ---
+fun positive_integer(b []U8) ?[]U8 {
+    if b.len == 0 or b[0] & 0x80 != 0 {
+        return None()
+    }
+    if b.len > 1 and b[0] == 0 {
+        -- A leading zero byte is allowed only where the next byte would
+        -- read as negative without it.
+        if b[1] & 0x80 == 0 {
+            return None()
+        }
+        return b[1..]
+    }
+    b
+}

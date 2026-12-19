@@ -1,0 +1,119 @@
+use std.test
+use std.aes
+use std.hex
+use std.fmt
+use std.sha
+use std.crypto
+
+fun main() void {
+    let @local = Arena()
+    let suite = test.Suite.new("aes", @local)
+    let plaintext = try hex.decode_arr.<16>("00112233445566778899aabbccddeeff".as_bytes()) else { panic("not hex") }
+    let nonce = try hex.decode_arr.<12>("cafebabefacedbaddecaf888".as_bytes()) else { panic("not hex") }
+
+    -- The values are the worked example of FIPS 197 appendix B.
+    suite.test("happy path", fun() {
+        let @local = Arena()
+        let key_bytes = try hex.decode_arr.<16>("2b7e151628aed2a6abf7158809cf4f3c".as_bytes())
+        let block = try hex.decode_arr.<16>("3243f6a8885a308d313198a2e0370734".as_bytes())
+        let key = crypto.Key<16>.new(key_bytes[..])
+        let sut = aes.AES<16>.new(&key)
+        let out = sut.encrypt_block(block)
+        try test.eq("3925841d02dc09fbdc118597196a0b32", hex.encode_str(out[..], @local))
+    })
+
+    -- The values are from FIPS 197 appendix C. The three key sizes differ
+    -- in the number of rounds and in the key expansion, where only a
+    -- 32-byte key takes an extra S-box step.
+    suite.test("every key size", fun[plaintext]() {
+        let @local = Arena()
+        let key16_bytes = try hex.decode_arr.<16>("000102030405060708090a0b0c0d0e0f".as_bytes())
+        let key16 = crypto.Key<16>.new(key16_bytes[..])
+        let aes128 = aes.AES<16>.new(&key16)
+        let out128 = aes128.encrypt_block(plaintext)
+        try test.eq("69c4e0d86a7b0430d8cdb78070b4c55a", hex.encode_str(out128[..], @local))
+        let key24_bytes = try hex.decode_arr.<24>("000102030405060708090a0b0c0d0e0f1011121314151617".as_bytes())
+        let key24 = crypto.Key<24>.new(key24_bytes[..])
+        let aes192 = aes.AES<24>.new(&key24)
+        let out192 = aes192.encrypt_block(plaintext)
+        try test.eq("dda97ca4864cdfe06eaf70a0ec0d7191", hex.encode_str(out192[..], @local))
+        let key32_bytes = try hex.decode_arr.<32>(
+            "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f".as_bytes())
+        let key32 = crypto.Key<32>.new(key32_bytes[..])
+        let aes256 = aes.AES<32>.new(&key32)
+        let out256 = aes256.encrypt_block(plaintext)
+        try test.eq("8ea2b7ca516745bfeafc49904b496089", hex.encode_str(out256[..], @local))
+    })
+
+    -- 43 bytes are one pass over two blocks and a partial third block, so
+    -- both block slots and the cut-off end are used.
+    suite.test("counter mode", fun[nonce]() {
+        let @local = Arena()
+        let key_bytes = try hex.decode_arr.<16>("2b7e151628aed2a6abf7158809cf4f3c".as_bytes())
+        let key = crypto.Key<16>.new(key_bytes[..])
+        let sut = aes.AES<16>.new(&key)
+        mut data = [43 of U8(0)]
+        _ = data[..].set(b"The quick brown fox jumps over the lazy dog")
+        let next = sut.xor_ctr(nonce, 2, data[..])
+        try test.eq(
+            "556e023525297cb62d46fa54277b1c6849ef108e6e936fae6bc1a33a9f80703b3176898cdd3ac0585f5bda",
+            hex.encode_str(data[..], @local))
+        try test.eq(U32(5), next)
+    })
+
+    -- A single block uses only the first slot, so the counter moves on by
+    -- one, not by the two blocks a pass computes.
+    suite.test("counter mode with one block", fun[nonce]() {
+        let @local = Arena()
+        let key_bytes = try hex.decode_arr.<16>("2b7e151628aed2a6abf7158809cf4f3c".as_bytes())
+        let key = crypto.Key<16>.new(key_bytes[..])
+        let sut = aes.AES<16>.new(&key)
+        mut data = [16 of U8(0)]
+        _ = data[..].set(b"The quick brown ")
+        let next = sut.xor_ctr(nonce, 2, data[..])
+        try test.eq("556e023525297cb62d46fa54277b1c68", hex.encode_str(data[..], @local))
+        try test.eq(U32(3), next)
+    })
+
+    -- The largest counter is still a valid block, and the counter after it
+    -- wraps to 0.
+    suite.test("the last counter", fun[nonce]() {
+        let @local = Arena()
+        let key_bytes = try hex.decode_arr.<16>("2b7e151628aed2a6abf7158809cf4f3c".as_bytes())
+        let key = crypto.Key<16>.new(key_bytes[..])
+        let sut = aes.AES<16>.new(&key)
+        mut data = [16 of U8(0)]
+        let next = sut.xor_ctr(nonce, 0xFFFF_FFFF, data[..])
+        try test.eq("eea67aa28c871c456bcf81603cc64062", hex.encode_str(data[..], @local))
+        try test.eq(U32(0), next)
+    })
+
+    -- 4096 bytes are 256 blocks and about 50,000 S-box evaluations. That
+    -- makes every one of the 256 S-box inputs all but certain to occur,
+    -- which a handful of single blocks does not guarantee. The keystream
+    -- is compared through its SHA-256.
+    suite.test("a long keystream", fun[nonce]() {
+        let @local = Arena()
+        let key16_bytes = try hex.decode_arr.<16>("2b7e151628aed2a6abf7158809cf4f3c".as_bytes())
+        let key16 = crypto.Key<16>.new(key16_bytes[..])
+        let aes128 = aes.AES<16>.new(&key16)
+        mut stream128 = @local.slice.<U8>(4096, 0)
+        _ = aes128.xor_ctr(nonce, 2, stream128)
+        let digest128 = sha.sha256(stream128)
+        try test.eq(
+            "906c27e0f8b4ea14c6e689d674ae5acc82988c367d53338753dd698848fd4cf1",
+            fmt.to_str(digest128, @local))
+        let key32_bytes = try hex.decode_arr.<32>(
+            "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f".as_bytes())
+        let key32 = crypto.Key<32>.new(key32_bytes[..])
+        let aes256 = aes.AES<32>.new(&key32)
+        mut stream256 = @local.slice.<U8>(4096, 0)
+        _ = aes256.xor_ctr(nonce, 2, stream256)
+        let digest256 = sha.sha256(stream256)
+        try test.eq(
+            "46ac441dcc5dbd1b6a6c3b5c793d99a7275efeacdb4acc78957991044df4338c",
+            fmt.to_str(digest256, @local))
+    })
+
+    _ = suite.run()
+}

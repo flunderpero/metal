@@ -1,0 +1,154 @@
+use std.test
+use std.field25519.Element
+use std.hex
+
+fun main() void {
+    let @local = Arena()
+    let suite = test.Suite.new("field25519", @local)
+    -- `a_bytes` is 2^200 + 12345 and `b_bytes` is 3^150, both little-endian.
+    -- The expected values are from Python's integers modulo p = 2^255 - 19.
+    let a_bytes = try hex.decode_arr.<32>(
+        "3930000000000000000000000000000000000000000000000001000000000000".as_bytes()) else { panic("not hex") }
+    let b_bytes = try hex.decode_arr.<32>(
+        "19e2c663fb92e616cc60cfbdff014c11e75ab431a364681da18cb9a29b350000".as_bytes()) else { panic("not hex") }
+
+    suite.test("happy path", fun[a_bytes, b_bytes]() {
+        let @local = Arena()
+        let a = Element.from_bytes(a_bytes)
+        let b = Element.from_bytes(b_bytes)
+        let product = a.mul(b)
+        let product_bytes = product.to_bytes()
+        try test.eq(
+            "e8520b4adbd2319d4d1ed1eae89e3c990e7b136dcf1b1227639e90cc8d19ac70",
+            hex.encode_str(product_bytes[..], @local))
+        let sum = a.add(b)
+        let sum_bytes = sum.to_bytes()
+        try test.eq(
+            "5212c763fb92e616cc60cfbdff014c11e75ab431a364681da18db9a29b350000",
+            hex.encode_str(sum_bytes[..], @local))
+        let diff = a.sub(b)
+        let diff_bytes = diff.to_bytes()
+        try test.eq(
+            "0d4e399c046d19e9339f304200feb3ee18a54bce5c9b97e25e74465d64caff7f",
+            hex.encode_str(diff_bytes[..], @local))
+        let square = a.square()
+        let square_bytes = square.to_bytes()
+        try test.eq(
+            "b16c150900000000000000000000000000002600000000000072600000000000",
+            hex.encode_str(square_bytes[..], @local))
+        let inverse = a.invert()
+        let inverse_bytes = inverse.to_bytes()
+        try test.eq(
+            "57e3317bf434ccbec2669c10da6fb73bb35d721623b73e1a762147a862261071",
+            hex.encode_str(inverse_bytes[..], @local))
+        let times_121666 = a.mul32(121666)
+        let times_121666_bytes = times_121666.to_bytes()
+        try test.eq(
+            "b231865900000000000000000000000000000000000000000042db0100000000",
+            hex.encode_str(times_121666_bytes[..], @local))
+        let negated = a.neg()
+        let negated_bytes = negated.to_bytes()
+        try test.eq(
+            "b4cffffffffffffffffffffffffffffffffffffffffffffffffeffffffffff7f",
+            hex.encode_str(negated_bytes[..], @local))
+        -- Zero has no inverse and gives zero.
+        let zero = Element.zero()
+        let zero_inverse = zero.invert()
+        try test.ok(zero_inverse.eq(zero))
+    })
+
+    -- Any 32 bytes decode to an element. The top bit is dropped and a
+    -- number of p or more is reduced: p is 0, p + 1 is 1, and all ones is
+    -- 2^255 - 1, which is 18. `to_bytes()` always gives the reduced
+    -- encoding, so equal elements compare equal however they were reached.
+    suite.test("encodings", fun() {
+        let @local = Arena()
+        let p_bytes = try hex.decode_arr.<32>(
+            "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f".as_bytes())
+        let p = Element.from_bytes(p_bytes)
+        let p_encoded = p.to_bytes()
+        try test.eq(
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            hex.encode_str(p_encoded[..], @local))
+        let p_plus_1_bytes = try hex.decode_arr.<32>(
+            "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f".as_bytes())
+        let p_plus_1 = Element.from_bytes(p_plus_1_bytes)
+        let one = Element.one()
+        try test.ok(p_plus_1.eq(one))
+        let all_ones = Element.from_bytes([32 of U8(0xFF)])
+        let all_ones_bytes = all_ones.to_bytes()
+        try test.eq(
+            "1200000000000000000000000000000000000000000000000000000000000000",
+            hex.encode_str(all_ones_bytes[..], @local))
+        let p_minus_1_bytes = try hex.decode_arr.<32>(
+            "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f".as_bytes())
+        let p_minus_1 = Element.from_bytes(p_minus_1_bytes)
+        let p_minus_1_encoded = p_minus_1.to_bytes()
+        try test.eq(
+            "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            hex.encode_str(p_minus_1_encoded[..], @local))
+        let minus_one = one.neg()
+        try test.ok(minus_one.eq(p_minus_1))
+        try test.not_ok(minus_one.eq(one))
+    })
+
+    -- The root is always the non-negative one, which has an even encoding.
+    -- The root of 4 is 2. The root of 1/4 is (p - 1) / 2 and not its
+    -- negation 1/2, which is odd. The root of 4a^2 / 4 is -a, since a is
+    -- odd. -1 has a root because p is 1 modulo 4. 2 has none because p is
+    -- 5 modulo 8, and 1 / 0 has none either.
+    suite.test("square roots", fun[a_bytes]() {
+        let @local = Arena()
+        let one = Element.one()
+        let four = Element.from_bytes([U8(4), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        let two = try Element.sqrt_ratio(four, one) else { return test.AssertErr.not_found }
+        let two_bytes = two.to_bytes()
+        try test.eq(
+            "0200000000000000000000000000000000000000000000000000000000000000",
+            hex.encode_str(two_bytes[..], @local))
+        let half = try Element.sqrt_ratio(one, four) else { return test.AssertErr.not_found }
+        let half_bytes = half.to_bytes()
+        try test.eq(
+            "f6ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3f",
+            hex.encode_str(half_bytes[..], @local))
+        let a = Element.from_bytes(a_bytes)
+        let a_square = a.square()
+        let four_a_square = a_square.mul(four)
+        let a_abs = try Element.sqrt_ratio(four_a_square, four) else { return test.AssertErr.not_found }
+        let a_abs_bytes = a_abs.to_bytes()
+        try test.eq(
+            "b4cffffffffffffffffffffffffffffffffffffffffffffffffeffffffffff7f",
+            hex.encode_str(a_abs_bytes[..], @local))
+        let minus_one = one.neg()
+        let i = try Element.sqrt_ratio(minus_one, one) else { return test.AssertErr.not_found }
+        let i_bytes = i.to_bytes()
+        try test.eq(
+            "b0a00e4a271beec478e42fad0618432fa7d7fb3d99004d2b0bdfc14f8024832b",
+            hex.encode_str(i_bytes[..], @local))
+        let two_again = one.add(one)
+        let not_square = Element.sqrt_ratio(two_again, one)
+        try test.ok(not_square.is_none())
+        let zero = Element.zero()
+        let no_root = Element.sqrt_ratio(one, zero)
+        try test.ok(no_root.is_none())
+    })
+
+    suite.test("select and swap", fun[a_bytes, b_bytes]() {
+        let a = Element.from_bytes(a_bytes)
+        let b = Element.from_bytes(b_bytes)
+        let first = Element.select(U64.max_value, a, b)
+        try test.ok(first.eq(a))
+        let second = Element.select(0, a, b)
+        try test.ok(second.eq(b))
+        mut x = a
+        mut y = b
+        Element.swap(&mut x, &mut y, 0)
+        try test.ok(x.eq(a))
+        try test.ok(y.eq(b))
+        Element.swap(&mut x, &mut y, 1)
+        try test.ok(x.eq(b))
+        try test.ok(y.eq(a))
+    })
+
+    _ = suite.run()
+}

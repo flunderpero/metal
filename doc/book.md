@@ -1588,6 +1588,252 @@ test.met:3:45: a parameter after `...` cannot be U8: C passes it widened, declar
                                                 ^^
 ```
 
+## Standard Library
+
+### Cryptography
+
+The standard library has these building blocks:
+
+- Hashes: `sha`, `sha3`, `blake2`
+- Message authentication and key derivation: `hmac`, `hkdf`, `argon2`
+- Encryption: `aesgcm`, `chacha20poly1305`
+- Key exchange: `x25519`, `p256`, `p384`, `mlkem`
+- Signatures: `ed25519`, `p256`, `p384`, `rsa`
+- Random numbers: `rand`
+
+The other crypto modules, such as `aes` and `bigmod`, are the parts that
+these are built from. TLS itself is not in the library yet.
+
+#### Keys, Secrets And Digests
+
+The modules share three types of `std.crypto`:
+
+- `Key<size>` is a key of exactly `size` bytes.
+- `Secret<max_len>` is a secret of up to `max_len` bytes, such as a
+  password.
+- `Digest<size>` is the result of a hash. It is public.
+
+A function takes a secret key as a `Key` or a `Secret`, never as a plain
+slice. Neither of the two can be printed, so a key cannot end up in a log
+by accident.
+
+All three types have an `eq()` that compares in constant time. Its running
+time does not show where two values differ.
+
+```metall
+use std.io
+use std.sha
+
+fun main() void {
+    let digest = sha.sha256(b"hello")
+    -- A digest is public and prints as hex.
+    io.println(digest)
+    -- `eq()` takes the same time for every other digest.
+    let same = sha.sha256(b"hello")
+    io.println(digest.eq(&same))
+}
+```
+
+```output
+2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+true
+```
+
+A `Secret` starts out empty and is filled with `write()`:
+
+```metall
+use std.io
+use std.crypto.Secret
+
+fun main() !void {
+    -- This secret has room for 64 bytes.
+    mut expected = Secret<64>.new()
+    try expected.write(b"correct horse")
+    mut given = Secret<64>.new()
+    try given.write(b"battery staple")
+    io.println(expected.eq(&given))
+}
+```
+
+```output
+false
+```
+
+#### Randomness
+
+`rand.system()` is the cryptographically secure generator (CSPRNG). It
+reads from the operating system. Use it for keys, nonces and everything
+else that an attacker must not guess.
+
+`rand.PCG` is a fast generator (PRNG) for tests and simulations. The same
+seeds always give the same numbers. Never use it for a secret.
+
+```metall
+use std.io
+use std.rand
+
+fun main() void {
+    -- Two keys from the operating system.
+    mut system = rand.system()
+    let a = system.key.<32>()
+    let b = system.key.<32>()
+    io.println(a.eq(&b))
+
+    -- Two generators with the same seeds.
+    mut first = rand.PCG.new(1, 2)
+    mut second = rand.PCG.new(1, 2)
+    io.println(first.u64() == second.u64())
+}
+```
+
+```output
+false
+true
+```
+
+#### Short-Lived Secrets
+
+`mem.wipe_after()` runs a function and then wipes what the function left
+behind: the stack, the registers and every arena created inside it. The
+result of the function is not wiped. So create and use a short-lived
+secret inside the function, and return only what may stay in memory.
+
+```metall
+use std.io
+use std.mem
+use std.rand
+use std.x25519
+
+fun main() !void {
+    -- Both private keys and both shared secrets exist only inside the
+    -- function. Only the answer leaves it.
+    let agree = try mem.wipe_after(fun() !Bool {
+        mut system = rand.system()
+        let alice = system.key.<32>()
+        let bob = system.key.<32>()
+        let alice_public = x25519.public_key(&alice)
+        let bob_public = x25519.public_key(&bob)
+        let alice_shared = try x25519.shared_secret(&alice, bob_public)
+        let bob_shared = try x25519.shared_secret(&bob, alice_public)
+        alice_shared.eq(&bob_shared)
+    })
+    io.println(agree)
+}
+```
+
+```output
+true
+```
+
+The wiping itself is not implemented yet. Today `mem.wipe_after()` only
+runs the function. Code that uses it now gets the wiping later without a
+change.
+
+#### Review
+
+An AI model reviewed these modules. No cryptographer has audited them.
+
+- The model was Claude Fable 5.2 (`claude-fable-5-2`) by Anthropic. It ran
+  in Claude Code 2.1.332 to 2.1.337 with effort `xhigh`.
+- The review ran from 2026-11-27 to 2026-12-07.
+- It covered `aes`, `aesgcm`, `argon2`, `bigmod`, `blake2`, `chacha`,
+  `chacha20poly1305`, `crypto`, `ed25519`, `field25519`, `hkdf`, `hmac`,
+  `mlkem`, `nistec`, `p256`, `p384`, `poly1305`, `rand`, `rsa`, `sha`,
+  `sha3` and `x25519`.
+
+Most of the reviewed modules were also written with an AI model. So this
+review is not an independent audit.
+
+The review looked for the known mistakes of each algorithm. It also left
+two tests behind:
+
+- The test vectors of Project Wycheproof, which are made to break
+  implementations. About 7,700 of them apply, and all of those pass.
+- A run under valgrind. It fails when compiled code jumps on a secret or
+  uses one as a memory address.
+
+#### Limitations
+
+- The code is written against timing attacks. It makes no claim about
+  power analysis or fault injection.
+- Constant time is checked on Linux only, for arm64 and x86-64. X25519,
+  Ed25519, ML-KEM and ChaCha20-Poly1305 are checked at opt `fast` only.
+- `mem.wipe_after()` does not wipe yet.
+- The modules do not offer every variant of an algorithm. ML-KEM comes as
+  ML-KEM-768 only, and RSA keys cannot be generated.
+
+## Code From Other Projects
+
+Some modules of the standard library follow the code of other projects.
+Their licenses ask that the notices below stay with the code and with what
+is built from it.
+
+### Go
+
+`std.mlkem` is a port of `crypto/internal/fips140/mlkem` of Go
+(https://go.dev). `std.field25519` follows
+`crypto/internal/fips140/edwards25519/field` and `std.x25519` follows
+`crypto/ecdh`.
+
+```
+Copyright 2009 The Go Authors.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google LLC nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### BearSSL
+
+`std.aes` follows `aes_ct` of BearSSL (https://bearssl.org) and `std.aesgcm`
+follows its `ghash_ctmul64`.
+
+```
+Copyright (c) 2016 Thomas Pornin <pornin@bolet.org>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## TODO's
 
 Things to document:

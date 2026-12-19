@@ -1,0 +1,140 @@
+use std.test
+use std.p384
+use std.hex
+use std.crypto
+
+fun main() void {
+    let @local = Arena()
+    let suite = test.Suite.new("p384", @local)
+    -- This is the public key of RFC 6979 appendix A.2.6.
+    let rfc6979_public = try hex.decode_arr.<97>(
+        "04ec3a4e415b4e19a4568618029f427fa5da9a8bc4ae92e02e06aae5286b300c64\
+        def8f0ea9055866064a254515480bc138015d9b72d7d57244ea8ef9ac0c6218967\
+        08a59367f9dfb9f54ca84b3f1c9db1288b231c3ae0d4fe7344fd2533264720".as_bytes()) else { panic("not hex") }
+
+    -- The private key, its public key and the signature over SHA-384 of
+    -- "sample" are from RFC 6979 appendix A.2.6.
+    suite.test("happy path", fun[rfc6979_public]() {
+        let @local = Arena()
+        let private_bytes = try hex.decode_arr.<48>(
+            "6b9d3dad2e1b8c1c05b19875b6659f4de23c3b667bf297ba9aa47740787137d8\
+            96d5724e4c70a825f872c9ea60d2edf5".as_bytes())
+        let key = crypto.Key<48>.new(private_bytes[..])
+        let public = try p384.public_key(&key)
+        try test.eq(
+            "04ec3a4e415b4e19a4568618029f427fa5da9a8bc4ae92e02e06aae5286b300c64\
+            def8f0ea9055866064a254515480bc138015d9b72d7d57244ea8ef9ac0c6218967\
+            08a59367f9dfb9f54ca84b3f1c9db1288b231c3ae0d4fe7344fd2533264720",
+            hex.encode_str(public[..], @local))
+        mut digest = try hex.decode_arr.<48>(
+            "9a9083505bc92276aec4be312696ef7bf3bf603f4bbd381196a029f340585312\
+            313bca4a9b5b890efee42c77b1ee25fe".as_bytes())
+        let signature = try hex.decode_arr.<104>(
+            "306602310094edbb92a5ecb8aad4736e56c691916b3f88140666ce9fa73d64c4\
+            ea95ad133c81a648152e44acf96e36dd1e80fabe4602310099ef4aeb15f178ce\
+            a1fe40db2603138f130e740a19624526203b6351d0a3a94fa329c145786e679e\
+            7b82c71a38628ac8".as_bytes())
+        try test.ok(p384.verify(rfc6979_public[..], digest[..], signature[..]))
+        digest[0] = digest[0] ^ 1
+        try test.not_ok(p384.verify(rfc6979_public[..], digest[..], signature[..]))
+    })
+
+    -- Without entropy the nonce is the one of RFC 6979, so the signatures
+    -- over SHA-384 of "sample" and "test" match the deterministic ones of
+    -- Go's crypto/ecdsa.
+    suite.test("deterministic signatures", fun() {
+        let @local = Arena()
+        let private_bytes = try hex.decode_arr.<48>(
+            "6b9d3dad2e1b8c1c05b19875b6659f4de23c3b667bf297ba9aa47740787137d8\
+            96d5724e4c70a825f872c9ea60d2edf5".as_bytes())
+        let key = crypto.Key<48>.new(private_bytes[..])
+        let sample_digest = try hex.decode_arr.<48>(
+            "9a9083505bc92276aec4be312696ef7bf3bf603f4bbd381196a029f340585312\
+            313bca4a9b5b890efee42c77b1ee25fe".as_bytes())
+        mut out = [104 of U8(0)]
+        let sample = try p384.sign_with(&key, sample_digest[..], "".as_bytes(), out[..])
+        try test.eq(
+            "306602310094edbb92a5ecb8aad4736e56c691916b3f88140666ce9fa73d64c4\
+            ea95ad133c81a648152e44acf96e36dd1e80fabe4602310099ef4aeb15f178ce\
+            a1fe40db2603138f130e740a19624526203b6351d0a3a94fa329c145786e679e\
+            7b82c71a38628ac8",
+            hex.encode_str(sample, @local))
+        let test_digest = try hex.decode_arr.<48>(
+            "768412320f7b0aa5812fce428dc4706b3cae50e02a64caa16a782249bfe8efc4\
+            b7ef1ccb126255d196047dfedf17a0a9".as_bytes())
+        let test_signature = try p384.sign_with(&key, test_digest[..], "".as_bytes(), out[..])
+        try test.eq(
+            "30660231008203b63d3c853e8d77227fb377bcf7b7b772e97892a80f36ab775d\
+            509d7a5feb0542a7f0812998da8f1dd3ca3cf023db023100ddd0760448d42d8a\
+            43af45af836fce4de8be06b485e9b61b827c2f13173923e06a739f040649a667\
+            bf3b828246baa5a5",
+            hex.encode_str(test_signature, @local))
+    })
+
+    -- Fresh randomness goes into every nonce, so two signatures over the
+    -- same digest differ, and both verify. So does one over a digest
+    -- shorter than the order.
+    suite.test("randomized signatures", fun[rfc6979_public]() {
+        let private_bytes = try hex.decode_arr.<48>(
+            "6b9d3dad2e1b8c1c05b19875b6659f4de23c3b667bf297ba9aa47740787137d8\
+            96d5724e4c70a825f872c9ea60d2edf5".as_bytes())
+        let key = crypto.Key<48>.new(private_bytes[..])
+        let digest = [48 of U8(0x5A)]
+        mut out1 = [104 of U8(0)]
+        mut out2 = [104 of U8(0)]
+        let signature1 = try p384.sign(&key, digest[..], out1[..])
+        let signature2 = try p384.sign(&key, digest[..], out2[..])
+        try test.not_ok(signature1.eq(signature2))
+        try test.ok(p384.verify(rfc6979_public[..], digest[..], signature1))
+        try test.ok(p384.verify(rfc6979_public[..], digest[..], signature2))
+        let short_digest = [32 of U8(0x5A)]
+        let short_signature = try p384.sign(&key, short_digest[..], out1[..])
+        try test.ok(p384.verify(rfc6979_public[..], short_digest[..], short_signature))
+    })
+
+    -- The keys and the shared secret are from RFC 5903 section 8.2.
+    suite.test("ecdh", fun() {
+        let @local = Arena()
+        let i_bytes = try hex.decode_arr.<48>(
+            "099f3c7034d4a2c699884d73a375a67f7624ef7c6b3c0f160647b67414dce655\
+            e35b538041e649ee3faef896783ab194".as_bytes())
+        let r_bytes = try hex.decode_arr.<48>(
+            "41cb0779b4bdb85d47846725fbec3c9430fab46cc8dc5060855cc9bda0aa2942\
+            e0308312916b8ed2960e4bd55a7448fc".as_bytes())
+        let i = crypto.Key<48>.new(i_bytes[..])
+        let r = crypto.Key<48>.new(r_bytes[..])
+        let gi = try p384.public_key(&i)
+        let gr = try p384.public_key(&r)
+        try test.eq(
+            "04667842d7d180ac2cde6f74f37551f55755c7645c20ef73e31634fe72b4c55ee6\
+            de3ac808acb4bdb4c88732aee95f41aa9482ed1fc0eeb9cafc4984625ccfc23f65\
+            032149e0e144ada024181535a0f38eeb9fcff3c2c947dae69b4c634573a81c",
+            hex.encode_str(gi[..], @local))
+        let gir = try p384.shared_secret(&i, gr[..])
+        let gri = try p384.shared_secret(&r, gi[..])
+        try test.eq(
+            "11187331c279962d93d604243fd592cb9d0a926f422e47187521287e7156c5c4\
+            d603135569b9e9d09cf5d4a270f59746",
+            hex.encode_str(gir.as_bytes(), @local))
+        try test.eq(
+            "11187331c279962d93d604243fd592cb9d0a926f422e47187521287e7156c5c4\
+            d603135569b9e9d09cf5d4a270f59746",
+            hex.encode_str(gri.as_bytes(), @local))
+    })
+
+    -- A digest shorter than the order is used whole. A SHA-256 signature
+    -- by a P-384 key is such a case, and a certificate may carry one. The
+    -- signature over SHA-256 of "sample" is from RFC 6979 appendix A.2.6.
+    suite.test("a digest shorter than the order", fun[rfc6979_public]() {
+        let digest = try hex.decode_arr.<32>(
+            "af2bdbe1aa9b6ec1e2ade1d694f41fc71a831d0268e9891562113d8a62add1bf".as_bytes())
+        let signature = try hex.decode_arr.<103>(
+            "3065023021b13d1e013c7fa1392d03c5f99af8b30c570c6f98d4ea8e354b63a2\
+            1d3daa33bde1e888e63355d92fa2b3c36d8fb2cd023100f3aa443fb107745bf4\
+            bd77cb3891674632068a10ca67e3d45db2266fa7d1feebefdc63eccd1ac42ec0\
+            cb8668a4fa0ab0".as_bytes())
+        try test.ok(p384.verify(rfc6979_public[..], digest[..], signature[..]))
+    })
+
+    _ = suite.run()
+}

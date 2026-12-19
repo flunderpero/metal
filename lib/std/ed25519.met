@@ -1,0 +1,329 @@
+--- This module makes and verifies Ed25519 signatures (RFC 8032).
+
+    A private key comes from a 32-byte seed. A public key is 32 bytes long
+    and a signature is 64. Signing is deterministic and runs in constant
+    time. ---
+
+use std.bigmod
+use std.bigmod.Modulus
+use std.field25519.Element
+use std.sha
+use std.crypto.Key
+
+--- This is the order L = 2^252 + 27742317777372353535851937790883648493 of
+    the group that the base point generates. ---
+let order = [U64(0x5812_631A_5CF5_D3ED), 0x14DE_F9DE_A2F7_9CD6, 0, 0x1000_0000_0000_0000]
+
+--- This is the curve constant d = -121665 / 121666, little-endian. ---
+let d_bytes = [
+    U8(0xa3), 0x78, 0x59, 0x13, 0xca, 0x4d, 0xeb, 0x75, 0xab, 0xd8, 0x41, 0x41, 0x4d, 0x0a, 0x70, 0x00,
+    0x98, 0xe8, 0x79, 0x77, 0x79, 0x40, 0xc7, 0x8c, 0x73, 0xfe, 0x6f, 0x2b, 0xee, 0x6c, 0x03, 0x52]
+--- This is 2 * d, little-endian. ---
+let d2_bytes = [
+    U8(0x59), 0xf1, 0xb2, 0x26, 0x94, 0x9b, 0xd6, 0xeb, 0x56, 0xb1, 0x83, 0x82, 0x9a, 0x14, 0xe0, 0x00,
+    0x30, 0xd1, 0xf3, 0xee, 0xf2, 0x80, 0x8e, 0x19, 0xe7, 0xfc, 0xdf, 0x56, 0xdc, 0xd9, 0x06, 0x24]
+--- This is the x coordinate of the base point, little-endian. ---
+let base_x_bytes = [
+    U8(0x1a), 0xd5, 0x25, 0x8f, 0x60, 0x2d, 0x56, 0xc9, 0xb2, 0xa7, 0x25, 0x95, 0x60, 0xc7, 0x2c, 0x69,
+    0x5c, 0xdc, 0xd6, 0xfd, 0x31, 0xe2, 0xa4, 0xc0, 0xfe, 0x53, 0x6e, 0xcd, 0xd3, 0x36, 0x69, 0x21]
+--- This is the y coordinate of the base point, little-endian. ---
+let base_y_bytes = [
+    U8(0x58), 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66,
+    0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66]
+
+--- This is a private key with its secret scalar, the prefix for the
+    nonces and the public key.
+
+    A short-lived key should be created and used inside a
+    `mem.wipe_after()` call. ---
+pub nocopy struct PrivateKey {
+    --- This is the scalar s modulo L, which comes from the first half of
+        the SHA-512 of the seed. ---
+    scalar [4]U64
+    --- This is the second half of the SHA-512 of the seed, from which
+        every nonce is derived. ---
+    prefix [32]U8
+    public [32]U8
+}
+
+--- Return the key that `seed` determines (RFC 8032 section 5.1.5).
+
+    Any 32 bytes are a seed, so a key fresh from `rand.System.key()` is
+    ready to use. ---
+pub fun PrivateKey.new(seed &Key<32>) PrivateKey {
+    mut hasher = sha.SHA512.new()
+    hasher.update(seed.as_bytes())
+    let h = hasher.digest_as_key()
+    let h_bytes = h.as_bytes()
+    mut s_bytes = [32 of U8(0)]
+    _ = s_bytes[..].set(h_bytes[0..32])
+    s_bytes[0] = s_bytes[0] & 248
+    s_bytes[31] = s_bytes[31] & 127
+    s_bytes[31] = s_bytes[31] | 64
+    let s_wide = from_le.<4>(s_bytes[..])
+    -- The base point has order L, so reducing the scalar modulo L changes
+    -- no result. `sign()` needs the scalar reduced for its arithmetic.
+    let l = Modulus<4>.new(order)
+    let s = l.reduce(s_wide)
+    let base = base_point()
+    let a = scalar_mult(base, s)
+    let public = a.encode()
+    mut key = PrivateKey(s, [32 of U8(0)], public)
+    _ = key.prefix[..].set(h_bytes[32..64])
+    key
+}
+
+--- Return the public key, which is 32 bytes long. ---
+pub fun PrivateKey.public_key(k &PrivateKey) [32]U8 {
+    k.public
+}
+
+--- Return the signature of `message` (RFC 8032 section 5.1.6).
+
+    The nonce is derived from the key and the message, so the same message
+    always gives the same signature. ---
+pub fun PrivateKey.sign(k &PrivateKey, message []U8) [64]U8 {
+    let l = Modulus<4>.new(order)
+    mut nonce_hasher = sha.SHA512.new()
+    nonce_hasher.update(k.prefix[..])
+    nonce_hasher.update(message)
+    let nonce_hash = nonce_hasher.digest_as_key()
+    let nonce_wide = from_le.<8>(nonce_hash.as_bytes())
+    let r = l.reduce(nonce_wide)
+    let base = base_point()
+    let r_point = scalar_mult(base, r)
+    let r_bytes = r_point.encode()
+    let challenge = challenge_scalar(&l, r_bytes[..], k.public[..], message)
+    -- S = r + k * s modulo L. `mul()` is a Montgomery product, so with k
+    -- in the Montgomery domain and s outside of it the result is the
+    -- plain k * s.
+    let challenge_mont = l.to_mont(challenge)
+    let ks = l.mul(challenge_mont, k.scalar)
+    let s = l.add(r, ks)
+    mut signature = [64 of U8(0)]
+    _ = signature[0..32].set(r_bytes[..])
+    for i in 0..32 {
+        signature[32 + i] = (s[i / 8] >> (8 * (i % 8)).to_u64_wrapping()).to_u8_wrapping()
+    }
+    signature
+}
+
+--- Return whether `signature` is a valid signature of `message` by
+    `public_key` (RFC 8032 section 5.1.7).
+
+    The check is [S]B = R + [k]A without the cofactor. A public key that is
+    not the canonical encoding of a point is not valid, and neither is an S
+    of L or more. ---
+pub fun verify(public_key []U8, message []U8, signature []U8) Bool {
+    if public_key.len != 32 or signature.len != 64 {
+        return false
+    }
+    let a = try decode(public_key) else { return false }
+    let l = Modulus<4>.new(order)
+    let s = from_le.<4>(signature[32..64])
+    if not l.is_reduced(s) {
+        return false
+    }
+    let challenge = challenge_scalar(&l, signature[0..32], public_key, message)
+    -- R would be [S]B - [k]A. Comparing its encoding with the one in the
+    -- signature spares decoding R, and refuses an R that is not encoded
+    -- canonically.
+    let base = base_point()
+    let sb = scalar_mult(base, s)
+    let minus_a = a.neg()
+    let ka = scalar_mult(minus_a, challenge)
+    let r_point = sb.add(ka)
+    let r_bytes = r_point.encode()
+    r_bytes[..].eq(signature[0..32])
+}
+
+--- Return the challenge k = SHA-512(R || A || message) modulo L. ---
+fun challenge_scalar(l &Modulus<4>, r []U8, public_key []U8, message []U8) [4]U64 {
+    mut hasher = sha.SHA512.new()
+    hasher.update(r)
+    hasher.update(public_key)
+    hasher.update(message)
+    let h = hasher.digest()
+    let h_wide = from_le.<8>(h.as_bytes())
+    l.reduce(h_wide)
+}
+
+--- This is a point of edwards25519 in extended coordinates.
+
+    The point is (x / z, y / z), and t is x * y / z. ---
+struct Point {
+    x Element
+    y Element
+    z Element
+    t Element
+}
+
+fun base_point() Point {
+    let x = Element.from_bytes(base_x_bytes)
+    let y = Element.from_bytes(base_y_bytes)
+    let one = Element.one()
+    let t = x.mul(y)
+    Point(x, y, one, t)
+}
+
+--- Return the neutral element (0, 1). ---
+fun identity() Point {
+    let zero = Element.zero()
+    let one = Element.one()
+    Point(zero, one, one, zero)
+}
+
+--- Return `p + q`, for any two points (RFC 8032 section 5.1.4).
+
+    The formulas are complete: they hold for equal points and for the
+    neutral element as well. ---
+fun Point.add(p Point, q Point) Point {
+    let d2 = Element.from_bytes(d2_bytes)
+    let p_y_minus_x = p.y.sub(p.x)
+    let q_y_minus_x = q.y.sub(q.x)
+    let a = p_y_minus_x.mul(q_y_minus_x)
+    let p_y_plus_x = p.y.add(p.x)
+    let q_y_plus_x = q.y.add(q.x)
+    let b = p_y_plus_x.mul(q_y_plus_x)
+    let t_d2 = p.t.mul(d2)
+    let c = t_d2.mul(q.t)
+    let zz = p.z.mul(q.z)
+    let d = zz.add(zz)
+    let e = b.sub(a)
+    let f = d.sub(c)
+    let g = d.add(c)
+    let h = b.add(a)
+    let x3 = e.mul(f)
+    let y3 = g.mul(h)
+    let z3 = f.mul(g)
+    let t3 = e.mul(h)
+    Point(x3, y3, z3, t3)
+}
+
+--- Return `p + p` (RFC 8032 section 5.1.4). ---
+fun Point.double(p Point) Point {
+    let a = p.x.square()
+    let b = p.y.square()
+    let zz = p.z.square()
+    let c = zz.add(zz)
+    let h = a.add(b)
+    let x_plus_y = p.x.add(p.y)
+    let x_plus_y2 = x_plus_y.square()
+    let e = h.sub(x_plus_y2)
+    let g = a.sub(b)
+    let f = c.add(g)
+    let x3 = e.mul(f)
+    let y3 = g.mul(h)
+    let z3 = f.mul(g)
+    let t3 = e.mul(h)
+    Point(x3, y3, z3, t3)
+}
+
+fun Point.neg(p Point) Point {
+    let x = p.x.neg()
+    let t = p.t.neg()
+    Point(x, p.y, p.z, t)
+}
+
+--- Return the encoding of `p` (RFC 8032 section 5.1.2). ---
+fun Point.encode(p Point) [32]U8 {
+    let z_inv = p.z.invert()
+    let x = p.x.mul(z_inv)
+    let y = p.y.mul(z_inv)
+    let x_bytes = x.to_bytes()
+    mut out = y.to_bytes()
+    out[31] = out[31] | ((x_bytes[0] & 1) << 7)
+    out
+}
+
+--- Return the point with the encoding `b` (RFC 8032 section 5.1.3), or
+    nothing if `b` is not the encoding of a point.
+
+    A y of 2^255 - 19 or more is refused, and so is x = 0 with the sign bit
+    set. The RFC asks for both, although many implementations take them. ---
+fun decode(b []U8) ?Point {
+    mut y_bytes = [32 of U8(0)]
+    _ = y_bytes[..].set(b)
+    let sign = y_bytes[31] >> 7
+    y_bytes[31] = y_bytes[31] & 0x7F
+    let y = Element.from_bytes(y_bytes)
+    let canonical = y.to_bytes()
+    if not canonical[..].eq(y_bytes[..]) {
+        return None()
+    }
+    -- x^2 = (y^2 - 1) / (d * y^2 + 1), from the curve equation
+    -- -x^2 + y^2 = 1 + d * x^2 * y^2.
+    let one = Element.one()
+    let y2 = y.square()
+    let u = y2.sub(one)
+    let d = Element.from_bytes(d_bytes)
+    let dy2 = d.mul(y2)
+    let v = dy2.add(one)
+    let x_abs = try Element.sqrt_ratio(u, v) else { return None() }
+    let zero = Element.zero()
+    if sign == 1 and x_abs.eq(zero) {
+        return None()
+    }
+    let x = if sign == 1 { x_abs.neg() } else { x_abs }
+    let t = x.mul(y)
+    Point(x, y, one, t)
+}
+
+--- Return `k` times `q`, in constant time with respect to `k`.
+
+    The scalar is taken in windows of 4 bits. The multiples 1 to 15 of `q`
+    are computed up front. For every window all 15 are read and a mask
+    keeps the wanted one, so neither the operations nor the memory
+    accesses depend on `k`. A window of 0 adds the neutral element. ---
+fun scalar_mult(q Point, k [4]U64) Point {
+    mut table = [15 of q]
+    for i in 1..15 {
+        table[i] = if i % 2 == 1 {
+            table[i / 2].double()
+        } else {
+            table[i - 1].add(q)
+        }
+    }
+    mut acc = identity()
+    for i in 0..4 {
+        let limb = k[3 - i]
+        for nibble in 0..16 {
+            if i != 0 or nibble != 0 {
+                acc = acc.double()
+                acc = acc.double()
+                acc = acc.double()
+                acc = acc.double()
+            }
+            let window = (limb >> (60 - 4 * nibble).to_u64_wrapping()) & 15
+            mut chosen = identity()
+            for j in 1..16 {
+                let d = window ^ j.to_u64_wrapping()
+                -- All ones when d is 0: d - 1 then wraps to all ones,
+                -- while for d from 1 to 15 its top bit stays clear.
+                let mask = U64(0) -% ((d -% 1) >> 63)
+                chosen = select_point(mask, table[j - 1], chosen)
+            }
+            acc = acc.add(chosen)
+        }
+    }
+    acc
+}
+
+fun select_point(mask U64, a Point, b Point) Point {
+    let x = Element.select(mask, a.x, b.x)
+    let y = Element.select(mask, a.y, b.y)
+    let z = Element.select(mask, a.z, b.z)
+    let t = Element.select(mask, a.t, b.t)
+    Point(x, y, z, t)
+}
+
+--- Return the number that the little-endian bytes `b` encode.
+
+    `b` is at most `8 * limbs` bytes long. ---
+fun from_le<limbs Int>(b []U8) [limbs]U64 {
+    mut x = [limbs of U64(0)]
+    for byte, i in b {
+        x[i / 8] = x[i / 8] | byte.to_u64() << (8 * (i % 8)).to_u64_wrapping()
+    }
+    x
+}

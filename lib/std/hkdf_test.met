@@ -1,0 +1,159 @@
+use std.test
+use std.hkdf
+use std.hex
+use std.sha
+use std.crypto
+
+fun main() void {
+    let @local = Arena()
+    let suite = test.Suite.new("hkdf", @local)
+
+    -- The values are from RFC 5869 appendix A.1.
+    suite.test("happy path", fun() {
+        let @local = Arena()
+        mut ikm = crypto.Secret<22>.new()
+        try ikm.write([22 of U8(0x0b)][..])
+        mut salt = crypto.Secret<13>.new()
+        try salt.write([U8(0x00), 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c][..])
+        let info = [U8(0xf0), 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9]
+        let prk = hkdf.extract(sha.SHA256.new, &salt, &ikm)
+        try test.eq(
+            "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5",
+            hex.encode_str(prk.as_bytes(), @local))
+        let okm = hkdf.expand.<42, 32, sha.SHA256>(&prk, info[..])
+        try test.eq(
+            "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865",
+            hex.encode_str(okm.as_bytes(), @local))
+    })
+
+    -- The values are from RFC 5869 appendix A.2. The 82 bytes of output
+    -- take three blocks, the last one cut short, so the chaining of each
+    -- block on the one before is checked twice.
+    suite.test("longer inputs and outputs", fun() {
+        let @local = Arena()
+        let ikm_bytes = try hex.decode_arr.<80>(
+            "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\
+            202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f\
+            404142434445464748494a4b4c4d4e4f".as_bytes())
+        let salt_bytes = try hex.decode_arr.<80>(
+            "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f\
+            808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f\
+            a0a1a2a3a4a5a6a7a8a9aaabacadaeaf".as_bytes())
+        let info = try hex.decode_arr.<80>(
+            "b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf\
+            d0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeef\
+            f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff".as_bytes())
+        mut ikm = crypto.Secret<80>.new()
+        try ikm.write(ikm_bytes[..])
+        mut salt = crypto.Secret<80>.new()
+        try salt.write(salt_bytes[..])
+        let prk = hkdf.extract(sha.SHA256.new, &salt, &ikm)
+        try test.eq(
+            "06a6b88c5853361a06104c9ceb35b45cef760014904671014a193f40c15fc244",
+            hex.encode_str(prk.as_bytes(), @local))
+        let okm = hkdf.expand.<82, 32, sha.SHA256>(&prk, info[..])
+        try test.eq(
+            "b11e398dc80327a1c8e7f78c596a49344f012eda2d4efad8a050cc4c19afa97c\
+            59045a99cac7827271cb41c65e590e09da3275600c2f09b8367793a9aca3db71\
+            cc30c58179ec3e87c14c01d5c1f3434f1d87",
+            hex.encode_str(okm.as_bytes(), @local))
+    })
+
+    -- The values are from RFC 5869 appendix A.3.
+    suite.test("empty salt and info", fun() {
+        let @local = Arena()
+        mut ikm = crypto.Secret<22>.new()
+        try ikm.write([22 of U8(0x0b)][..])
+        let salt = crypto.Secret<0>.new()
+        let info []U8 = []
+        let prk = hkdf.extract(sha.SHA256.new, &salt, &ikm)
+        try test.eq(
+            "19ef24a32c717b167f33a91d6f648bdf96596776afdb6377ac434c1c293ccb04",
+            hex.encode_str(prk.as_bytes(), @local))
+        let okm = hkdf.expand.<42, 32, sha.SHA256>(&prk, info)
+        try test.eq(
+            "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8",
+            hex.encode_str(okm.as_bytes(), @local))
+    })
+
+    -- RFC 5869 treats a missing salt as `size` zero bytes, so an empty salt
+    -- must give the same key. The value is the early secret of the TLS 1.3
+    -- handshake in RFC 8448 section 3.
+    suite.test("empty salt is the same as zeros", fun() {
+        let @local = Arena()
+        mut ikm = crypto.Secret<32>.new()
+        try ikm.write([32 of U8(0)][..])
+        let empty = crypto.Secret<0>.new()
+        mut zeros = crypto.Secret<32>.new()
+        try zeros.write([32 of U8(0)][..])
+        let unsalted = hkdf.extract(sha.SHA256.new, &empty, &ikm)
+        let zero_salted = hkdf.extract(sha.SHA256.new, &zeros, &ikm)
+        try test.eq(
+            "33ad0a1c607ec03b09e6cd9893680ce210adf300aa1f2660e1b22e10f170f92a",
+            hex.encode_str(unsalted.as_bytes(), @local))
+        try test.eq(
+            "33ad0a1c607ec03b09e6cd9893680ce210adf300aa1f2660e1b22e10f170f92a",
+            hex.encode_str(zero_salted.as_bytes(), @local))
+    })
+
+    -- Output that ends exactly on a block boundary stops without starting
+    -- a block that it does not need.
+    suite.test("output of whole blocks", fun() {
+        let @local = Arena()
+        mut ikm = crypto.Secret<22>.new()
+        try ikm.write([22 of U8(0x0b)][..])
+        mut salt = crypto.Secret<13>.new()
+        try salt.write([U8(0x00), 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c][..])
+        let info = [U8(0xf0), 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9]
+        let prk = hkdf.extract(sha.SHA256.new, &salt, &ikm)
+        let one = hkdf.expand.<32, 32, sha.SHA256>(&prk, info[..])
+        try test.eq(
+            "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf",
+            hex.encode_str(one.as_bytes(), @local))
+        let two = hkdf.expand.<64, 32, sha.SHA256>(&prk, info[..])
+        try test.eq(
+            "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf\
+            34007208d5b887185865b4b0a85a993b89b9b65683d60f0106d28fff039d0b6f",
+            hex.encode_str(two.as_bytes(), @local))
+    })
+
+    -- The block counter is a single byte, so 255 blocks are the most that
+    -- HKDF can give. A counter that starts at 0 or wraps early changes the
+    -- last block.
+    suite.test("the longest output", fun() {
+        let @local = Arena()
+        mut ikm = crypto.Secret<22>.new()
+        try ikm.write([22 of U8(0x0b)][..])
+        mut salt = crypto.Secret<13>.new()
+        try salt.write([U8(0x00), 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c][..])
+        let info = [U8(0xf0), 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9]
+        let prk = hkdf.extract(sha.SHA256.new, &salt, &ikm)
+        let okm = hkdf.expand.<8160, 32, sha.SHA256>(&prk, info[..])
+        let last = okm.as_bytes()[8128..]
+        try test.eq(
+            "76a3f78bcffe95fecf91923c22ad6ee64d48a6d1b981d7e523d5c0f22154ee88",
+            hex.encode_str(last, @local))
+    })
+
+    -- These are the inputs of RFC 5869 appendix A.1 under SHA-384. The PRK
+    -- is then 48 bytes and the hash blocks are 128 bytes, so a size taken
+    -- from SHA-256 gives other values.
+    suite.test("sha384", fun() {
+        let @local = Arena()
+        mut ikm = crypto.Secret<22>.new()
+        try ikm.write([22 of U8(0x0b)][..])
+        mut salt = crypto.Secret<13>.new()
+        try salt.write([U8(0x00), 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c][..])
+        let info = [U8(0xf0), 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9]
+        let prk = hkdf.extract(sha.SHA384.new, &salt, &ikm)
+        try test.eq(
+            "704b39990779ce1dc548052c7dc39f303570dd13fb39f7acc564680bef80e8dec70ee9a7e1f3e293ef68eceb072a5ade",
+            hex.encode_str(prk.as_bytes(), @local))
+        let okm = hkdf.expand.<42, 48, sha.SHA384>(&prk, info[..])
+        try test.eq(
+            "9b5097a86038b805309076a44b3a9f38063e25b516dcbf369f394cfab43685f748b6457763e4f0204fc5",
+            hex.encode_str(okm.as_bytes(), @local))
+    })
+
+    _ = suite.run()
+}

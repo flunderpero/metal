@@ -25,9 +25,9 @@ fun main() void {
         bytes
     }
 
-    -- The example from RFC 8439 section 2.8.2: encrypt the sunscreen text
-    -- with associated data, compare ciphertext and tag with the RFC, then
-    -- decrypt again.
+    -- This is the example of RFC 8439 section 2.8.2. The test encrypts the
+    -- sunscreen text with associated data, compares ciphertext and tag with
+    -- the RFC, then decrypts again.
     suite.test("happy path (chacha20-poly1305)", fun[key_x80_to_x9f, aad, sunscreen]() {
         let @local = Arena()
         let nonce = [U8(0x07), 0x00, 0x00, 0x00, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47]
@@ -46,8 +46,8 @@ fun main() void {
         try test.ok(plaintext.eq(sunscreen))
     })
 
-    -- The example from draft-irtf-cfrg-xchacha-03 appendix A.3.1, the same
-    -- message and associated data under a 24-byte nonce.
+    -- This is the example of draft-irtf-cfrg-xchacha-03 appendix A.3.1. The
+    -- example has the same message and associated data under a 24-byte nonce.
     suite.test("happy path (xchacha20-poly1305)", fun[key_x80_to_x9f, aad, sunscreen]() {
         let @local = Arena()
         let nonce = [
@@ -103,12 +103,12 @@ fun main() void {
             than as /\u{201c}work in progress./\u{201d}"))
     })
 
-    -- RFC 8439 section 2.6 and appendix A.4. The Poly1305 key is the first
-    -- half of keystream block 0. The second half is thrown away, and the
-    -- encryption starts at block 1. An implementation that took the wrong
-    -- block or the wrong half would still decrypt its own output and fail
-    -- only against other implementations, so both halves of the rule are
-    -- checked here.
+    -- The rule is in RFC 8439 section 2.6, and the values are from appendix
+    -- A.4. The Poly1305 key is the first half of keystream block 0. The
+    -- second half is thrown away, and the encryption starts at block 1. An
+    -- implementation that took the wrong block or the wrong half would
+    -- still decrypt its own output and fail only against other
+    -- implementations, so both halves of the rule are checked here.
     suite.test("poly1305 key is the first half of block 0", fun() {
         let @local = Arena()
         mut zero_key = crypto.Key<32>.new([32 of U8(0)][..])

@@ -3,7 +3,7 @@ use std.ffi
 
 pub enum AeadErr Err = bad_tag
 
---- Authenticated encryption with associated data.
+--- This is the shape of a cipher for authenticated encryption with associated data (AEAD).
 
     An AEAD cipher encrypts a message and at the same time computes a tag
     over it: a short value that only someone with the key can produce. The
@@ -59,8 +59,8 @@ pub shape Aead<nonce_size Int, tag_size Int> {
 
         `nonce` must not have been used with this key before.
 
-        `aad` is the associated data, see `encrypt()`. The caller keeps it
-        and the tag, and passes both to `decrypt_detached()`.
+        `aad` is the associated data, as in `encrypt()`. The caller keeps
+        it and the tag, and passes both to `decrypt_detached()`.
 
         `out` must have room for `plaintext.len` bytes. It may be the same
         slice as `plaintext`, which encrypts in place. Any other overlap of
@@ -83,9 +83,9 @@ pub shape Aead<nonce_size Int, tag_size Int> {
         out []mut U8) !void
 }
 
---- Allocate a buffer that `encrypt()` can write a plaintext of `plaintext_len` bytes into.
+--- Allocate an `out` buffer for encrypting a plaintext of `plaintext_len` bytes with `encrypt()`.
 
-    The buffer is `plaintext_len` plus the tag size of the cipher long. ---
+    The buffer has `plaintext_len` bytes plus the tag size of the cipher. ---
 pub fun make_encrypt_buf<n Int, t Int, A Aead<n, t>>(
     cipher &A, plaintext_len Int, @a Arena) []mut U8 {
     @a.slice.<U8>(plaintext_len + t, 0)
@@ -96,8 +96,8 @@ pub fun make_encrypt_buf<n Int, t Int, A Aead<n, t>>(
     An operation reads `input` and `aad` and writes `out`. If `out` began
     somewhere inside `input`, or overlapped `aad`, some bytes would be
     overwritten before they are read. The one overlap that works is `out`
-    starting exactly where `input` starts: the operations transform byte
-    by byte, so every byte is read before it is written, and that is how
+    starting exactly where `input` starts. The operations transform byte
+    by byte, so every byte is read before it is written. That is how
     encrypting and decrypting in place is done. ---
 pub fun assert_aliasing_rules(aad []U8, input []U8, out []mut U8) void {
     if out.len < input.len {

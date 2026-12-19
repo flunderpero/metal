@@ -1,9 +1,10 @@
+use std.bigmod
 use std.crypto.Digest
 use std.crypto.Key
 
---- A Poly1305 one-time authenticator (RFC 8439).
+--- This is a Poly1305 one-time authenticator (RFC 8439).
 
-    The message is read as the coefficients of a polynomial, the polynomial
+    The message is read as the coefficients of a polynomial. The polynomial
     is evaluated at the secret point `r` modulo the prime 2^130 - 5, and the
     second key half `s` is added to hide the result. That value is the tag.
 
@@ -11,21 +12,22 @@ use std.crypto.Key
     reveal `r`, and with `r` anyone can forge tags. The AEAD construction
     derives a fresh key per nonce from the cipher stream.
 
-    Compare tags with `Digest.eq()`, which is constant time. A short-lived
-    authenticator should be created and used inside a `mem.wipe_after()`
-    call. ---
+    Compare tags with `Digest.eq()`, which takes constant time. A
+    short-lived authenticator should be created and used inside a
+    `mem.wipe_after()` call. ---
 pub nocopy struct Poly1305 {
-    -- The clamped `r` in five limbs of 26 bits. Clamping zeroes the top
-    -- bits of every limb, which is what keeps the products below 2^64.
+    --- This is the clamped `r` in five limbs of 26 bits. ---
     r [5]U64
-    -- The second key half as four little-endian words, added at the end.
+    --- This is the second key half as four little-endian words. ---
     s [4]U64
-    -- The running polynomial value in five limbs of 26 bits. Between blocks
-    -- the limbs are only partially carried and may exceed 26 bits slightly.
+    --- This is the running polynomial value in five limbs of 26 bits.
+
+        Between blocks the carries are passed only once, so limb 1 may
+        exceed 26 bits slightly. ---
     h [5]U64
-    -- Input bytes parked here until a full 16-byte block is together.
+    --- Input bytes are parked here until a full 16-byte block is together. ---
     buf [16]U8
-    -- How many bytes of `buf` are filled.
+    --- This counts the filled bytes of `buf`. ---
     buf_len Int
 }
 
@@ -60,7 +62,7 @@ pub fun poly1305(key &Key<32>, data []U8) Digest<16> {
     p.tag()
 }
 
---- Feed input bytes. Any number of calls of any size. ---
+--- Feed input bytes, in any number of calls of any size. ---
 pub fun Poly1305.update(p &mut Poly1305, data []U8) void {
     mut data = data
     -- Finish the seam first: top up a partially filled buffer and process it
@@ -83,14 +85,15 @@ pub fun Poly1305.update(p &mut Poly1305, data []U8) void {
     p.buf_len = data.len
 }
 
---- The tag of all bytes fed so far.
+--- Return the tag of all bytes fed so far.
 
     It is safe to continue with `update()` calls afterwards. ---
 pub fun Poly1305.tag(p &Poly1305) Digest<16> {
     mut p = Poly1305(p.r, p.s, p.h, p.buf, p.buf_len)
     -- A final partial block is closed with a single 0x01 byte and zeros. The
-    -- 0x01 takes the place of the high bit a full block gets, so a message
-    -- ending in zeros and the same message cut short give different tags.
+    -- 0x01 takes the place of the high bit that a full block gets, so a
+    -- message ending in zeros and the same message cut short give different
+    -- tags.
     if p.buf_len > 0 {
         p.buf[p.buf_len] = 1
         for i in p.buf_len + 1..16 {
@@ -136,11 +139,12 @@ pub fun Poly1305.tag(p &Poly1305) Digest<16> {
     -- The subtraction wrapped exactly when h was below the prime. Then the
     -- top bit of g[4] is set, and the mask becomes all zeros.
     let mask = (g[4] >> 63) -% 1
-    for i in 0..5 {
-        h[i] = (h[i] & ~mask) | (g[i] & mask)
-    }
-    -- Back from five limbs of 26 bits to four words of 32. Anything above
-    -- 2^128 is dropped, as is the carry out of the final addition of s.
+    -- `select()` hides the mask from the optimizer, which would otherwise
+    -- make a branch of the pick.
+    h = bigmod.select(mask, g, h)
+    -- The value goes back from five limbs of 26 bits to four words of 32
+    -- bits. Anything above 2^128 is dropped, as is the carry out of the
+    -- final addition of s.
     let w0 = (h[0] | h[1] << 26) & 0xffff_ffff
     let w1 = (h[1] >> 6 | h[2] << 20) & 0xffff_ffff
     let w2 = (h[2] >> 12 | h[3] << 14) & 0xffff_ffff
@@ -168,8 +172,8 @@ pub fun Poly1305.tag(p &Poly1305) Digest<16> {
     `hibit` is 2^24 for a full block, which sets bit 128 of the 130-bit
     block value, and 0 for the padded final block.
 
-    Nothing in here may branch on, or index by, the data, so the running
-    time is independent of key and message. ---
+    Nothing in here may branch on the data or use it as an index, so the
+    running time is independent of key and message. ---
 fun Poly1305.block(p &mut Poly1305, m []U8, hibit U64) void {
     -- The block is cut into 26-bit limbs the same way r was.
     let h0 = p.h[0] + (le32(m, 0) & 0x3ff_ffff)
@@ -177,12 +181,12 @@ fun Poly1305.block(p &mut Poly1305, m []U8, hibit U64) void {
     let h2 = p.h[2] + ((le32(m, 6) >> 4) & 0x3ff_ffff)
     let h3 = p.h[3] + ((le32(m, 9) >> 6) & 0x3ff_ffff)
     let h4 = p.h[4] + (le32(m, 12) >> 8 | hibit)
-    -- Schoolbook multiplication of two five-limb numbers. A product of limbs
-    -- i and j lands at limb i + j. Limbs 5 and up are past 2^130, and since
-    -- 2^130 is 5 modulo the prime, they fold back to limb i + j - 5 times 5.
-    -- Every sum below stays under 2^64: the limbs of h are at most 27 bits,
-    -- the clamped limbs of r at most 26, so a product has at most 53 bits,
-    -- and the factor 5 and the five terms add fewer than 6 bits.
+    -- This is the schoolbook multiplication of two five-limb numbers. A
+    -- product of limbs i and j lands at limb i + j. Limbs 5 and up are past
+    -- 2^130, and since 2^130 is 5 modulo the prime, they fold back to limb
+    -- i + j - 5 times 5. Every sum below stays under 2^64. The limbs of h
+    -- are below 2^28 and the limbs of r below 2^26, so a product is below
+    -- 2^54. The factor 5 and the five terms add fewer than 5 bits.
     let r0 = p.r[0]
     let r1 = p.r[1]
     let r2 = p.r[2]
@@ -199,8 +203,8 @@ fun Poly1305.block(p &mut Poly1305, m []U8, hibit U64) void {
     let d4 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0
     -- One pass of carries brings every limb back to 26 bits, except that the
     -- carry folded from the top into limb 0 may leave a small excess in
-    -- limb 1. That is fine, the next block absorbs it, and `tag` carries
-    -- fully before it reads the value.
+    -- limb 1. That is fine, because the next block absorbs the excess, and
+    -- `tag` carries fully before it reads the value.
     mut c = d0 >> 26
     p.h[0] = d0 & 0x3ff_ffff
     let e1 = d1 + c
@@ -221,7 +225,7 @@ fun Poly1305.block(p &mut Poly1305, m []U8, hibit U64) void {
     p.h[1] += c
 }
 
---- Four bytes starting at `i`, little-endian. ---
+--- Return the four bytes that start at `i` as a little-endian number. ---
 fun le32(b []U8, i Int) U64 {
     b[i].to_u64() |
         b[i + 1].to_u64() << 8 |

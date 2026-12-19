@@ -1,0 +1,75 @@
+--- # Valgrind
+
+    Count, with valgrind, how often an operation jumps on a secret.
+
+    Valgrind follows every byte of a program and knows which ones were
+    never given a value. It reports a jump whose direction depends on such
+    a byte, and a memory access whose address does. So a secret is marked
+    as never given a value. From then on valgrind follows everything that
+    is worked out from the secret, and its reports are exactly what
+    constant time code must not have. ---
+use std.ffi
+use std.io
+use std.test
+
+-- These are the functions of `valgrind.c`.
+extern fun valgrind_make_mem_undefined(p ffi.PtrMut<U8>, n Int) void
+extern fun valgrind_make_mem_defined(p ffi.PtrMut<U8>, n Int) void
+extern fun valgrind_count_errors() Int
+extern fun running_on_valgrind() Int
+
+--- Tell valgrind that `value` is public from here on, though it comes from a secret. ---
+pub fun mark_public<T>(value &mut T) void {
+    let p = ffi.ref_ptr_mut(value)
+    let bytes = unsafe p.cast_ptr.<U8>()
+    unsafe valgrind_make_mem_defined(bytes, ffi.sizeof.<T>())
+}
+
+--- Fail unless `op` makes valgrind report `public_jumps` times for each of `secrets`.
+
+    `op` runs the operation with one secret and returns a byte of the
+    result, one that the secret changes.
+
+    `public_jumps` is how often one call jumps on something that comes
+    from the secret and is public all the same, such as whether a private
+    key is valid. It is 0 for most operations. ---
+pub fun assert_constant_time<n Int, size Int>(secrets [n][size]U8, public_jumps Int, op fun([size]U8) U8) !void {
+    if (unsafe running_on_valgrind()) == 0 {
+        panic("this must run under valgrind, see `just test-constant-time`")
+    }
+    mut reports = [n of 0]
+    mut results = [n of U8(0)]
+    for i in 0..n {
+        mut secret = secrets[i]
+        unsafe valgrind_make_mem_undefined(ffi.slice_ptr_mut(secret[..]), size)
+        let before = unsafe valgrind_count_errors()
+        mut result = op(secret)
+        let after = unsafe valgrind_count_errors()
+        reports[i] = after - before
+        -- The result comes from the secret, and the checks below jump on
+        -- it. Those jumps are not the operation's.
+        mark_public(&mut result)
+        results[i] = result
+    }
+    mut as_expected = true
+    for i in 0..n {
+        if reports[i] != public_jumps {
+            as_expected = false
+        }
+    }
+    if not as_expected {
+        let @local = Arena()
+        for i in 0..n {
+            io.println(f"secret {i}: {reports[i]} reports, expected {public_jumps}".build(@local))
+        }
+    }
+    try test.ok(as_expected, "a jump or a memory address depends on the secret")
+    -- An operation that ignores its secret would pass whatever it does.
+    mut ignored = true
+    for i in 1..n {
+        if results[i] != results[0] {
+            ignored = false
+        }
+    }
+    try test.not_ok(ignored, "the result does not depend on the secret")
+}

@@ -36,7 +36,7 @@ fmt:
 
 # Run all tests.
 #   opt: none, safe, fast - see `CompilerOpts`
-test opt="none" target="native": (test-go opt target) (test-lib opt target) (test-cling-sync opt target)
+test opt="none" target="native": (test-go opt target) (test-lib opt target) (test-cling-sync opt target) (test-wycheproof opt target) (test-constant-time opt target)
 
 # Run Go tests.
 #   opt:    none, safe, fast - run the E2E tests with this opt-level, see `CompilerOpts`
@@ -84,6 +84,82 @@ test-lib opt="none" target="native":
 #   target: native, wasm32, wasm64
 test-cling-sync opt="none" target="native":
     just -f examples/cling-sync/justfile test {{opt}} {{target}}
+
+# Run the Wycheproof test vectors against the crypto modules of lib/std.
+# They are skipped at opt none, where they take over half a minute. They are
+# also skipped on wasm, which cannot read the vector files.
+#   opt:    safe, fast - see `CompilerOpts`
+#   target: native
+test-wycheproof opt="safe" target="native":
+    #!/usr/bin/env bash
+    set -uo pipefail
+
+    file=test/wycheproof/wycheproof_test.met
+    if [ "{{opt}}" = "none" ] || [ "{{target}}" != "native" ]; then
+        echo ">>> $file (skipped at opt {{opt}} on {{target}})"
+        exit 0
+    fi
+    out=$(mktemp)
+    trap 'rm -f "$out"' EXIT
+    echo ">>> $file"
+    # Capture to a file, see `test-lib`.
+    go run ./metallc/... run --opt {{opt}} "$file" 2>&1 | tee "$out"
+    if [ "${PIPESTATUS[0]}" -ne 0 ] || grep -q "FAILED" "$out"; then
+        echo "At least one test FAILED"
+        exit 1
+    fi
+    echo "All tests passed"
+
+# Check that the crypto modules of lib/std do not jump on a secret or use one
+# as a memory address. Only the native architecture is checked. Valgrind
+# does the checking and exists for Linux only, so this is skipped on every
+# other system. It is also skipped at opt none, where every `+`, `-` and `*`
+# on a secret keeps its jump to a panic.
+#   opt:    safe, fast - see `CompilerOpts`
+#   target: native
+test-constant-time opt="safe" target="native":
+    #!/usr/bin/env bash
+    set -uo pipefail
+
+    dir=test/constant_time
+    if [ "$(uname -s)" != "Linux" ] || [ "{{opt}}" = "none" ] || [ "{{target}}" != "native" ]; then
+        echo ">>> $dir (skipped at opt {{opt}} on $(uname -s) {{target}})"
+        exit 0
+    fi
+    if ! command -v valgrind >/dev/null; then
+        echo "valgrind is not installed"
+        exit 1
+    fi
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    cc -O2 -fPIC -c -o "$tmp/valgrind.o" "$dir/valgrind.c" || exit 1
+    failed=0
+    for name in constant_time_test constant_time_fast_only_test; do
+        file="$dir/$name.met"
+        if [ "$name" = "constant_time_fast_only_test" ] && [ "{{opt}}" != "fast" ]; then
+            echo ">>> $file (skipped at opt {{opt}})"
+            echo ""
+            continue
+        fi
+        echo ">>> $file"
+        go run ./metallc/... build --opt {{opt}} -link "$tmp/valgrind.o" -o "$tmp/$name" "$file" || exit 1
+        # Capture to a file, see `test-lib`. Valgrind writes its reports to a
+        # log of its own. The log is shown only when a test fails, because
+        # the jumps that a test expects are in it too. `--num-callers=1`
+        # gives a jump one entry, whatever called the function it is in.
+        # Without `--error-limit=no` valgrind stops after 1000 entries.
+        valgrind --quiet --error-limit=no --num-callers=1 --show-error-list=yes --log-file="$tmp/valgrind.log" "$tmp/$name" 2>&1 | tee "$tmp/out"
+        if [ "${PIPESTATUS[0]}" -ne 0 ] || grep -q "FAILED" "$tmp/out"; then
+            failed=1
+            cat "$tmp/valgrind.log"
+        fi
+        echo ""
+    done
+    if [ $failed -ne 0 ]; then
+        echo "At least one test FAILED"
+        exit 1
+    fi
+    echo "All tests passed"
 
 benchmarks *args:
     just -f benchmarks/justfile {{args}}

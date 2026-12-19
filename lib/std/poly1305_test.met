@@ -16,7 +16,7 @@ fun main() void {
         statements include oral statements in IETF sessions, as well as written and \
         electronic communications made at any time or place, which are addressed to"
 
-    -- RFC 8439 section 2.5.2.
+    -- The values are from RFC 8439 section 2.5.2.
     poly1305_suite.test("happy path", fun() {
         let @local = Arena()
         let key_bytes = [
@@ -30,8 +30,8 @@ fun main() void {
         try test.eq("a8061dc1305136c6c22b8baf0c0127a9", fmt.to_str(sut.tag(), @local))
     })
 
-    -- RFC 8439 appendix A.3, vectors 1 to 4. With r zero the tag is just s,
-    -- with s zero the tag is the bare polynomial value.
+    -- These are vectors 1 to 4 of RFC 8439 appendix A.3. With r zero the tag
+    -- is just s. With s zero the tag is the bare polynomial value.
     poly1305_suite.test("known vectors", fun[poly1305_hex, ietf]() {
         try test.eq(
             "00000000000000000000000000000000",
@@ -65,9 +65,9 @@ fun main() void {
                 And the mome raths outgrabe."))
     })
 
-    -- RFC 8439 appendix A.3, vectors 5 to 11. Each one is built to trip a
-    -- specific shortcut in the limb arithmetic, and the RFC's question for
-    -- each is quoted above the case.
+    -- These are vectors 5 to 11 of RFC 8439 appendix A.3. Each one is built
+    -- to trip a specific shortcut in the limb arithmetic, and the RFC's
+    -- question for each is quoted above the case.
     poly1305_suite.test("reduction edge cases", fun[poly1305_hex]() {
         mut r_2 = [32 of U8(0)]
         r_2[0] = 2
@@ -142,9 +142,9 @@ fun main() void {
                 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00][..]))
     })
 
-    -- The message from section 2.5.2 fed in three pieces. The cut at 3 stops
-    -- inside the first block, the piece from 3 to 20 runs across the block
-    -- boundary at 16, and the last piece ends in a partial block.
+    -- The message from section 2.5.2 is fed in three pieces. The cut at 3
+    -- stops inside the first block, the piece from 3 to 20 runs across the
+    -- block boundary at 16, and the last piece ends in a partial block.
     poly1305_suite.test("streaming equals one-shot", fun() {
         let @local = Arena()
         let key_bytes = [

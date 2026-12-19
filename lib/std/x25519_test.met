@@ -1,0 +1,131 @@
+use std.test
+use std.x25519
+use std.hex
+use std.crypto
+
+fun main() void {
+    let @local = Arena()
+    let suite = test.Suite.new("x25519", @local)
+
+    -- RFC 7748 section 6.1: both sides derive their public keys and arrive
+    -- at the same shared secret.
+    suite.test("happy path", fun() {
+        let @local = Arena()
+        let alice_bytes = try hex.decode_arr.<32>("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a".as_bytes())
+        let bob_bytes = try hex.decode_arr.<32>("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb".as_bytes())
+        let alice = crypto.Key<32>.new(alice_bytes[..])
+        let bob = crypto.Key<32>.new(bob_bytes[..])
+        let alice_public = x25519.public_key(&alice)
+        let bob_public = x25519.public_key(&bob)
+        try test.eq(
+            "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+            hex.encode_str(alice_public[..], @local))
+        try test.eq(
+            "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+            hex.encode_str(bob_public[..], @local))
+        let alice_shared = try x25519.shared_secret(&alice, bob_public)
+        let bob_shared = try x25519.shared_secret(&bob, alice_public)
+        try test.eq(
+            "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742",
+            hex.encode_str(alice_shared.as_bytes(), @local))
+        try test.eq(
+            "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742",
+            hex.encode_str(bob_shared.as_bytes(), @local))
+    })
+
+    -- These vectors are from RFC 7748 section 5.2. Their scalars are not
+    -- clamped yet, so clamping is checked along with the ladder.
+    suite.test("known vectors", fun() {
+        let @local = Arena()
+        let k1_bytes = try hex.decode_arr.<32>("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4".as_bytes())
+        let u1 = try hex.decode_arr.<32>("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c".as_bytes())
+        let k1 = crypto.Key<32>.new(k1_bytes[..])
+        let out1 = try x25519.shared_secret(&k1, u1)
+        try test.eq(
+            "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552",
+            hex.encode_str(out1.as_bytes(), @local))
+        let k2_bytes = try hex.decode_arr.<32>("4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d".as_bytes())
+        let u2 = try hex.decode_arr.<32>("e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493".as_bytes())
+        let k2 = crypto.Key<32>.new(k2_bytes[..])
+        let out2 = try x25519.shared_secret(&k2, u2)
+        try test.eq(
+            "95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac7957",
+            hex.encode_str(out2.as_bytes(), @local))
+    })
+
+    -- This is the iteration of RFC 7748 section 5.2. Each output becomes
+    -- the next scalar, and the old scalar becomes the next point. A
+    -- thousand rounds run the field arithmetic through values that no
+    -- hand-picked vector reaches.
+    suite.test("iterated", fun() {
+        let @local = Arena()
+        mut nine = [32 of U8(0)]
+        nine[0] = 9
+        mut k = crypto.Key<32>.new(nine[..])
+        mut u = nine
+        for i in 0..1000 {
+            let r = try x25519.shared_secret(&k, u)
+            _ = u[..].set(k.as_bytes())
+            k = crypto.Key<32>.new(r.as_bytes())
+            if i == 0 {
+                try test.eq(
+                    "422c8e7a6227d7bca1350b3e2bb7279f7897b87bb6854b783c60e80311ae3079",
+                    hex.encode_str(k.as_bytes(), @local))
+            }
+        }
+        try test.eq(
+            "684cf59ba83309552800ef566f2f4d3c1c3887c49360e3875f2eb94d99532c51",
+            hex.encode_str(k.as_bytes(), @local))
+    })
+
+    -- RFC 7748 section 5 says to ignore the top bit of a u-coordinate. A
+    -- decoder that kept the bit would get a different result.
+    suite.test("the top bit of the point is ignored", fun() {
+        let @local = Arena()
+        let k_bytes = try hex.decode_arr.<32>("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4".as_bytes())
+        mut u = try hex.decode_arr.<32>("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c".as_bytes())
+        u[31] = u[31] | 0x80
+        let k = crypto.Key<32>.new(k_bytes[..])
+        let out = try x25519.shared_secret(&k, u)
+        try test.eq(
+            "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552",
+            hex.encode_str(out.as_bytes(), @local))
+    })
+
+    -- RFC 7748 section 5 asks to accept a u-coordinate at or above the
+    -- prime and to reduce it. 2^255 - 19 + 9 is the base point 9 in
+    -- disguise, so the result is the public key.
+    suite.test("a point above the prime is reduced", fun() {
+        let @local = Arena()
+        let alice_bytes = try hex.decode_arr.<32>("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a".as_bytes())
+        let alice = crypto.Key<32>.new(alice_bytes[..])
+        let p_plus_9 = try hex.decode_arr.<32>("f6ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f".as_bytes())
+        let out = try x25519.shared_secret(&alice, p_plus_9)
+        try test.eq(
+            "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+            hex.encode_str(out.as_bytes(), @local))
+    })
+
+    -- Points of small order give an all-zero secret for every private key,
+    -- which a peer could use to force a known secret. The points here are
+    -- 0, 1, a point of order 8, and the prime minus 1, the prime and the
+    -- prime plus 1, which are -1, 0 and 1 modulo the prime.
+    suite.test("low order points are refused", fun() {
+        let alice_bytes = try hex.decode_arr.<32>("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a".as_bytes())
+        let alice = crypto.Key<32>.new(alice_bytes[..])
+        let zero = [32 of U8(0)]
+        try test.err(x25519.shared_secret(&alice, zero), x25519.X25519Err.low_order_point)
+        let one = try hex.decode_arr.<32>("0100000000000000000000000000000000000000000000000000000000000000".as_bytes())
+        try test.err(x25519.shared_secret(&alice, one), x25519.X25519Err.low_order_point)
+        let order_8 = try hex.decode_arr.<32>("e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800".as_bytes())
+        try test.err(x25519.shared_secret(&alice, order_8), x25519.X25519Err.low_order_point)
+        let p_minus_1 = try hex.decode_arr.<32>("ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f".as_bytes())
+        try test.err(x25519.shared_secret(&alice, p_minus_1), x25519.X25519Err.low_order_point)
+        let p = try hex.decode_arr.<32>("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f".as_bytes())
+        try test.err(x25519.shared_secret(&alice, p), x25519.X25519Err.low_order_point)
+        let p_plus_1 = try hex.decode_arr.<32>("eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f".as_bytes())
+        try test.err(x25519.shared_secret(&alice, p_plus_1), x25519.X25519Err.low_order_point)
+    })
+
+    _ = suite.run()
+}

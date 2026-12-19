@@ -45,6 +45,11 @@ _build_image:
         tar -C /usr/local/bin -xzf /tmp/just.tgz just; \
         rm -f /tmp/*.tgz
     ENV PATH=/usr/local/go/bin:$PATH
+    # valgrind runs the constant time test. It cannot start a program without
+    # the symbols of the dynamic loader, which are in libc6-dbg.
+    RUN apt-get update \
+        && apt-get install -y --no-install-recommends valgrind libc6-dbg \
+        && apt-get clean && rm -rf /var/lib/apt/lists/*
     DOCKERFILE
 
 # Run `just <args>` inside the linux podman container. metallc links LLVM in

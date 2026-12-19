@@ -6,8 +6,7 @@ use std.poly1305
 use std.crypto.Digest
 use std.crypto.Key
 
---- ChaCha20-Poly1305 (RFC 8439): the ChaCha20 stream cipher for the
-    encryption and Poly1305 for the tag, with a 96-bit nonce.
+--- This is ChaCha20-Poly1305 (RFC 8439) with a 96-bit nonce and a 16-byte tag.
 
     96 bits are too few to pick nonces at random. The chance of a repeat
     grows with every message and is already too high after a few billion
@@ -20,7 +19,7 @@ pub nocopy struct ChaCha20Poly1305 {
     key Key<32>
 }
 
---- A cipher holding its own copy of `key`. ---
+--- Return a cipher that holds its own copy of `key`. ---
 pub fun ChaCha20Poly1305.new(key &Key<32>) ChaCha20Poly1305 {
     ChaCha20Poly1305(Key<32>.new(key.as_bytes()))
 }
@@ -47,7 +46,7 @@ pub fun ChaCha20Poly1305.encrypt(
 
     `nonce` and `aad` must be the ones that were passed to `encrypt()`.
 
-    `out` must have room for `ciphertext.len - tag_size` bytes. It may
+    `out` must have room for `ciphertext.len - 16` bytes. It may
     be the same slice as `ciphertext`, which decrypts in place. Any
     other overlap of `out` with `ciphertext` or `aad` panics.
 
@@ -65,12 +64,15 @@ pub fun ChaCha20Poly1305.decrypt(
 
     `nonce` must not have been used with this key before.
 
-    `aad` is the associated data, see `encrypt()`. The caller keeps it and
-    the tag, and passes both to `decrypt_detached()`.
+    `aad` is the associated data, as in `encrypt()`. The caller keeps it
+    and the tag, and passes both to `decrypt_detached()`.
 
     `out` must have room for `plaintext.len` bytes. It may be the same
     slice as `plaintext`, which encrypts in place. Any other overlap of
-    `out` with `plaintext` or `aad` panics. ---
+    `out` with `plaintext` or `aad` panics.
+
+    Panic for a plaintext longer than 256 GiB minus 64 bytes, which is
+    the limit of RFC 8439. ---
 pub fun ChaCha20Poly1305.encrypt_detached(
     c &ChaCha20Poly1305, nonce [12]U8, aad []U8, plaintext []U8, out []mut U8) Digest<16> {
     mut stream = chacha.ChaCha20.new(&c.key, nonce)
@@ -85,7 +87,7 @@ pub fun ChaCha20Poly1305.encrypt_detached(
     slice as `ciphertext`, which decrypts in place. Any other overlap of
     `out` with `ciphertext` or `aad` panics.
 
-    Fails with `AeadErr.bad_tag` when the tag does not match, and then
+    Fail with `AeadErr.bad_tag` when the tag does not match, and then
     `out` is left as it was. ---
 pub fun ChaCha20Poly1305.decrypt_detached(
     c &ChaCha20Poly1305, nonce [12]U8, aad []U8, ciphertext []U8, tag &Digest<16>,
@@ -94,12 +96,12 @@ pub fun ChaCha20Poly1305.decrypt_detached(
     decrypt_detached(&mut stream, aad, ciphertext, tag, out)
 }
 
---- XChaCha20-Poly1305: ChaCha20-Poly1305 with a 192-bit nonce.
+--- This is XChaCha20-Poly1305, which is ChaCha20-Poly1305 with a 192-bit nonce.
 
-    The first 16 nonce bytes are mixed into the key before anything else
-    happens, see `chacha.ChaCha20.new_x()`. 192 bits are enough to pick
-    every nonce at random: even after 2^64 messages under one key the
-    chance of a repeat is about 2^-65.
+    `chacha.ChaCha20.new_x()` mixes the first 16 nonce bytes into the key
+    before anything else happens. 192 bits are enough to pick every nonce
+    at random: even after 2^64 messages under one key the chance of a
+    repeat is about 2^-65.
 
     A short-lived cipher should be created and used inside a
     `mem.wipe_after()` call. ---
@@ -107,7 +109,7 @@ pub nocopy struct XChaCha20Poly1305 {
     key Key<32>
 }
 
---- A cipher holding its own copy of `key`. ---
+--- Return a cipher that holds its own copy of `key`. ---
 pub fun XChaCha20Poly1305.new(key &Key<32>) XChaCha20Poly1305 {
     XChaCha20Poly1305(Key<32>.new(key.as_bytes()))
 }
@@ -153,12 +155,15 @@ pub fun XChaCha20Poly1305.decrypt(
     `nonce` must not have been used with this key before. It can be picked
     at random.
 
-    `aad` is the associated data, see `encrypt()`. The caller keeps it and
-    the tag, and passes both to `decrypt_detached()`.
+    `aad` is the associated data, as in `encrypt()`. The caller keeps it
+    and the tag, and passes both to `decrypt_detached()`.
 
     `out` must have room for `plaintext.len` bytes. It may be the same
     slice as `plaintext`, which encrypts in place. Any other overlap of
-    `out` with `plaintext` or `aad` panics. ---
+    `out` with `plaintext` or `aad` panics.
+
+    Panic for a plaintext longer than 256 GiB minus 64 bytes, which is
+    the limit of RFC 8439. ---
 pub fun XChaCha20Poly1305.encrypt_detached(
     c &XChaCha20Poly1305, nonce [24]U8, aad []U8, plaintext []U8, out []mut U8) Digest<16> {
     mut stream = chacha.ChaCha20.new_x(&c.key, nonce)
@@ -173,7 +178,7 @@ pub fun XChaCha20Poly1305.encrypt_detached(
     slice as `ciphertext`, which decrypts in place. Any other overlap of
     `out` with `ciphertext` or `aad` panics.
 
-    Fails with `AeadErr.bad_tag` when the tag does not match, and then
+    Fail with `AeadErr.bad_tag` when the tag does not match, and then
     `out` is left as it was. ---
 pub fun XChaCha20Poly1305.decrypt_detached(
     c &XChaCha20Poly1305, nonce [24]U8, aad []U8, ciphertext []U8, tag &Digest<16>,
@@ -182,7 +187,9 @@ pub fun XChaCha20Poly1305.decrypt_detached(
     decrypt_detached(&mut stream, aad, ciphertext, tag, out)
 }
 
---- What both ciphers do in `encrypt()`. They only differ in how `cipher` is set up. ---
+--- Do the work of `encrypt()` for both ciphers.
+
+    The ciphers differ only in how `cipher` is set up. ---
 fun encrypt(cipher &mut chacha.ChaCha20, aad []U8, plaintext []U8, out []mut U8) []U8 {
     if out.len < plaintext.len + 16 {
         panic("aead: out is too small for the ciphertext and the tag")
@@ -192,7 +199,9 @@ fun encrypt(cipher &mut chacha.ChaCha20, aad []U8, plaintext []U8, out []mut U8)
     out[0..plaintext.len + 16]
 }
 
---- What both ciphers do in `decrypt()`. They only differ in how `cipher` is set up. ---
+--- Do the work of `decrypt()` for both ciphers.
+
+    The ciphers differ only in how `cipher` is set up. ---
 fun decrypt(cipher &mut chacha.ChaCha20, aad []U8, ciphertext []U8, out []mut U8) ![]U8 {
     -- A ciphertext shorter than a tag cannot end in one.
     if ciphertext.len < 16 {
@@ -206,7 +215,9 @@ fun decrypt(cipher &mut chacha.ChaCha20, aad []U8, ciphertext []U8, out []mut U8
     out[0..len]
 }
 
---- What both ciphers do in `encrypt_detached()`. They only differ in how `stream` is set up. ---
+--- Do the work of `encrypt_detached()` for both ciphers.
+
+    The ciphers differ only in how `stream` is set up. ---
 fun encrypt_detached(
     stream &mut chacha.ChaCha20, aad []U8, plaintext []U8, out []mut U8) Digest<16> {
     aead.assert_aliasing_rules(aad, plaintext, out)
@@ -219,14 +230,15 @@ fun encrypt_detached(
     mac(&otk, aad, ciphertext)
 }
 
---- What both ciphers do in `decrypt_detached()`. They only differ in how `stream` is set up. ---
+--- Do the work of `decrypt_detached()` for both ciphers.
+
+    The ciphers differ only in how `stream` is set up. ---
 fun decrypt_detached(
     stream &mut chacha.ChaCha20, aad []U8, ciphertext []U8, tag &Digest<16>, out []mut U8) !void {
     aead.assert_aliasing_rules(aad, ciphertext, out)
     let otk = one_time_key(stream)
-    -- Compute the tag over the ciphertext as it was received and compare
-    -- it with the tag that came with it. Only a match proves that the
-    -- ciphertext is what was sent, so nothing is decrypted before that.
+    -- Nothing is decrypted before the tag matches. Only a match proves
+    -- that the ciphertext is what was sent.
     if not mac(&otk, aad, ciphertext).eq(tag) {
         return AeadErr.bad_tag
     }
@@ -237,24 +249,18 @@ fun decrypt_detached(
     stream.xor(plaintext)
 }
 
---- The Poly1305 key for this message.
+--- Return the Poly1305 key for this message.
 
-    Poly1305 needs a new key for every message. RFC 8439 takes it from
-    the cipher stream: the first 32 bytes of block 0 are the key, the rest
-    of block 0 is dropped. Encryption then starts at block 1. ---
+    Poly1305 needs a new key for every message. RFC 8439 takes the key
+    from the cipher stream: the first 32 bytes of block 0 are the key, and
+    the rest of block 0 is dropped. Encryption then starts at block 1. ---
 fun one_time_key(stream &mut chacha.ChaCha20) Key<32> {
     mut block = [64 of U8(0)]
     stream.xor(block[..])
     Key<32>.new(block[0..32])
 }
 
---- The tag over `aad` and `ciphertext` (RFC 8439 section 2.8).
-
-    Poly1305 gets `aad` and `ciphertext`, each padded with zeros to a
-    multiple of 16 bytes, followed by both lengths as 8-byte little-endian
-    numbers. The lengths tell the two parts apart: without them, moving
-    bytes from the end of `aad` to the start of `ciphertext` could give
-    the same tag. ---
+--- Return the tag over `aad` and `ciphertext` (RFC 8439 section 2.8). ---
 fun mac(otk &Key<32>, aad []U8, ciphertext []U8) Digest<16> {
     let zeros = [16 of U8(0)]
     mut p = poly1305.Poly1305.new(otk)
@@ -271,7 +277,7 @@ fun mac(otk &Key<32>, aad []U8, ciphertext []U8) Digest<16> {
     p.tag()
 }
 
---- Whether `out` starts at the same address as `input`.
+--- Return whether `out` starts at the same address as `input`.
 
     If so, the input is already in `out` and there is nothing to copy. ---
 fun is_in_place(input []U8, out []mut U8) Bool {

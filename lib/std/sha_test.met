@@ -95,4 +95,118 @@ fun main() void {
     })
 
     _ = sha256_suite.run()
+
+    let sha512_suite = test.Suite.new("sha512", @local)
+    let sha512hex = fun[@local](s Str) Str {
+        let digest = sha.sha512(s.as_bytes())
+        fmt.to_str(digest, @local)
+    }
+
+    sha512_suite.test("happy path", fun() {
+        let @local = Arena()
+        mut h = sha.SHA512.new()
+        h.update("abc".as_bytes())
+        try test.eq(
+            "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+            f"{h.digest()}".build(@local))
+        let key = h.digest_as_key()
+        try test.eq(
+            "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+            hex.encode_str(key.as_bytes(), @local))
+    })
+
+    sha512_suite.test("known vectors", fun[sha512hex]() {
+        try test.eq(
+            "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e",
+            sha512hex(""))
+        try test.eq(
+            "204a8fc6dda82f0a0ced7beb8e08a41657c16ef468b228a8279be331a703c33596fd15c13b1b07f9aa1d3bea57789ca031ad85c7a71dd70354ec631238ca3445",
+            sha512hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"))
+        try test.eq(
+            "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909",
+            sha512hex("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"))
+    })
+
+    -- Closing a message needs 17 padding bytes minimum (the 0x80 marker
+    -- plus 16 length bytes), so a 111-byte message finishes in one block
+    -- and at exactly 112 the padding spills into a second one.
+    sha512_suite.test("padding boundaries", fun[sha512hex]() {
+        let @local = Arena()
+        try test.eq(
+            "fa9121c7b32b9e01733d034cfc78cbf67f926c7ed83e82200ef86818196921760b4beff48404df811b953828274461673c68d04e297b0eb7b2b4d60fc6b566a2",
+            sha512hex("a".repeat(111, @local)))
+        try test.eq(
+            "c01d080efd492776a1c43bd23dd99d0a2e626d481e16782e75d54c2503b5dc32bd05f0f1ba33e568b88fd2d970929b719ecbb152f58f130a407c8830604b70ca",
+            sha512hex("a".repeat(112, @local)))
+    })
+
+    sha512_suite.test("streaming equals one-shot", fun() {
+        let @local = Arena()
+        mut data = @local.slice.<U8>(300, 0)
+        for i in 0..data.len {
+            data[i] = i.to_u8_wrapping()
+        }
+        let want = fmt.to_str(sha.sha512(data), @local)
+        for chunk_size in [Int(1), 7, 128][..] {
+            mut h = sha.SHA512.new()
+            h.update("".as_bytes())
+            mut rest = data[0..data.len]
+            for rest.len > 0 {
+                let n = if chunk_size < rest.len { chunk_size } else { rest.len }
+                h.update(rest[0..n])
+                rest = rest[n..]
+            }
+            try test.eq(want, fmt.to_str(h.digest(), @local))
+        }
+    })
+
+    sha512_suite.test("digest does not disturb the stream", fun[sha512hex]() {
+        let @local = Arena()
+        mut h = sha.SHA512.new()
+        h.update("hello ".as_bytes())
+        try test.eq(sha512hex("hello "), fmt.to_str(h.digest(), @local))
+        h.update("world".as_bytes())
+        try test.eq(sha512hex("hello world"), fmt.to_str(h.digest(), @local))
+    })
+
+    sha512_suite.test("one million a", fun[sha512hex]() {
+        let @local = Arena()
+        try test.eq(
+            "e718483d0ce769644e2e42c7bc15b4638e1f98b13b2044285632a803afa973ebde0ff244877ea60a4cb0432ce577c31beb009c5c2c49aa2e4eadb217ad8cc09b",
+            sha512hex("a".repeat(1000000, @local)))
+    })
+
+    _ = sha512_suite.run()
+
+    let sha384_suite = test.Suite.new("sha384", @local)
+    let sha384hex = fun[@local](s Str) Str {
+        let digest = sha.sha384(s.as_bytes())
+        fmt.to_str(digest, @local)
+    }
+
+    -- SHA-384 runs the SHA-512 code, so only what differs is checked: the
+    -- start values and the cut to 48 bytes, through both digest forms.
+    sha384_suite.test("happy path", fun() {
+        let @local = Arena()
+        mut h = sha.SHA384.new()
+        h.update("abc".as_bytes())
+        try test.eq(
+            "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7",
+            f"{h.digest()}".build(@local))
+        let key = h.digest_as_key()
+        try test.eq(
+            "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7",
+            hex.encode_str(key.as_bytes(), @local))
+    })
+
+    sha384_suite.test("known vectors", fun[sha384hex]() {
+        try test.eq(
+            "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b",
+            sha384hex(""))
+        try test.eq(
+            "09330c33f71147e83d192fc782cd1b4753111b173b3b05d22fa08086e3b0f712fcc7c71a557e2db966c3e9fa91746039",
+            sha384hex("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"))
+    })
+
+    _ = sha384_suite.run()
 }

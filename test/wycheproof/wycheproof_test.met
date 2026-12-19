@@ -1,0 +1,707 @@
+--- # Wycheproof
+
+    This test runs the test vectors of Project Wycheproof against the
+    crypto modules of std.
+
+    The vectors are made to break implementations: edge cases of the
+    arithmetic, malformed encodings, and inputs that only a careless check
+    takes.
+
+    `testvectors_v1` holds files of https://github.com/C2SP/wycheproof at
+    commit c0cfeee0654850a5f407628a00381e6e685227cd, unchanged. They are
+    read relative to the working directory, so the test must run from the
+    root of the repository. `just test-wycheproof` runs it there.
+
+    A vector is `valid`, `invalid` or `acceptable`. The last kind is input
+    that an implementation may take or refuse, and each test says what the
+    module does with it. Each test also pins how many vectors it ran, so a
+    file that changed or a field that was not found cannot pass unnoticed. ---
+use std.test
+use std.json
+use std.fs
+use std.io
+use std.hex
+use std.sha
+use std.crypto
+use std.list.List
+use std.aesgcm
+use std.chacha20poly1305
+use std.hmac
+use std.hkdf
+use std.x25519
+use std.ed25519
+use std.p256
+use std.p384
+use std.rsa
+use std.mlkem
+
+enum VectorErr Err = missing_field | unknown_hash | unknown_size
+
+--- This counts the checked vectors and those that the module got wrong. ---
+struct Run {
+    --- The report of a wrong vector names this file. ---
+    file Str
+    checked Int
+    wrong Int
+}
+
+--- Return a run that has checked nothing yet. ---
+fun Run.new() Run {
+    Run("", 0, 0)
+}
+
+--- Read the file `name` of `testvectors_v1`. ---
+fun Run.load(run &mut Run, name Str, @a Arena) !json.Value {
+    run.file = name
+    let path_str = f"test/wycheproof/testvectors_v1/{name}.json".build(@a)
+    let path = fs.Path.from_str(path_str)
+    let data = try fs.read_file(path, @a)
+    json.decode(data, @a)
+}
+
+--- Count the vector `t` and print it when the module is wrong about it.
+
+    `took` says whether the module took the input of the vector. Taking
+    it is right for a `valid` vector and wrong for an `invalid` one. For
+    an `acceptable` vector `took` must equal `takes_acceptable`.
+
+    `same_output` says whether the output of the module is the one of the
+    vector. Another output is wrong for every vector. ---
+fun Run.check(run &mut Run, t json.Value, took Bool, same_output Bool = true, takes_acceptable Bool = false) void {
+    run.checked += 1
+    let result = t.get("result").as_str().or_default("")
+    let right = when result {
+        case "valid": took and same_output
+        case "invalid": not took
+        case "acceptable": (took == takes_acceptable) and same_output
+        else: false
+    }
+    if right {
+        return void
+    }
+    run.wrong += 1
+    let outcome = when {
+        case not took: "refused"
+        case not same_output: "taken with another output"
+        else: "taken"
+    }
+    let @local = Arena()
+    let id = t.get("tcId").as_int().or_default(0)
+    let comment = t.get("comment").as_str().or_default("")
+    io.println(f"{run.file} tcId {id} is {result} but was {outcome}: {comment}".build(@local))
+}
+
+--- Iterate the elements of the JSON array `v`, or nothing for any other value. ---
+fun items(v json.Value) SliceIter<json.Value> {
+    match v {
+        case &mut List<json.Value> l: l.iter()
+        else:
+            let none []json.Value = []
+            none.iter()
+    }
+}
+
+--- Return the bytes that the field `key` of `v` holds as hex. ---
+fun bytes(v json.Value, key Str, @a Arena) ![]U8 {
+    let text = try v.get(key).as_str().or_err(VectorErr.missing_field)
+    let digits = text.as_bytes()
+    let out = @a.slice.<U8>(digits.len / 2, 0)
+    hex.decode(digits, out)
+}
+
+--- Return the big-endian number `digits` in exactly `n` bytes.
+
+    Wycheproof writes a private key as a number. Some have a zero byte in
+    front and some lack their leading zeros. ---
+fun number<n Int>(digits []U8) [n]U8 {
+    mut out = [n of U8(0)]
+    mut i = 0
+    for i < n and i < digits.len {
+        out[n - 1 - i] = digits[digits.len - 1 - i]
+        i += 1
+    }
+    out
+}
+
+--- Hash `msg` into `out` with the hash that a test group names. ---
+fun hash(name Str, msg []U8, out []mut U8) ![]U8 {
+    when name {
+        case "SHA-256":
+            let digest = sha.sha256(msg)
+            let n = out.set(digest.as_bytes())
+            out[0..n]
+        case "SHA-384":
+            let digest = sha.sha384(msg)
+            let n = out.set(digest.as_bytes())
+            out[0..n]
+        case "SHA-512":
+            let digest = sha.sha512(msg)
+            let n = out.set(digest.as_bytes())
+            out[0..n]
+        else: return VectorErr.unknown_hash
+    }
+}
+
+--- Return the hash of `std.rsa` that a test group names. ---
+fun rsa_hash(name Str) !rsa.Hash {
+    when name {
+        case "SHA-256": rsa.Hash.sha256
+        case "SHA-384": rsa.Hash.sha384
+        case "SHA-512": rsa.Hash.sha512
+        else: return VectorErr.unknown_hash
+    }
+}
+
+--- Check the AES-GCM vector `t`, whose key has `key_size` bytes.
+
+    A vector that opens must give its message, and sealing that message
+    must give its ciphertext and tag back. ---
+fun aes_gcm<key_size Int>(run &mut Run, t json.Value) !void {
+    let @local = Arena()
+    let key_bytes = try bytes(t, "key", @local)
+    let key = crypto.Key<key_size>.new(key_bytes)
+    let cipher = aesgcm.AesGcm<key_size>.new(&key)
+    let iv = try bytes(t, "iv", @local)
+    mut nonce = [12 of U8(0)]
+    _ = nonce[..].set(iv)
+    let aad = try bytes(t, "aad", @local)
+    let msg = try bytes(t, "msg", @local)
+    let ct = try bytes(t, "ct", @local)
+    let tag = try bytes(t, "tag", @local)
+    let sealed = @local.slice.<U8>(ct.len + tag.len, 0)
+    _ = sealed[0..ct.len].set(ct)
+    _ = sealed[ct.len..].set(tag)
+    let opened = @local.slice.<U8>(ct.len, 0)
+    let plaintext = try cipher.decrypt(nonce, aad, sealed, opened) else {
+        run.check(t, false)
+        return void
+    }
+    let resealed = @local.slice.<U8>(msg.len + 16, 0)
+    let ciphertext = cipher.encrypt(nonce, aad, msg, resealed)
+    let same = plaintext.eq(msg) and ciphertext.eq(sealed)
+    run.check(t, true, same_output = same)
+}
+
+--- Check the HKDF-SHA-256 vector `t`, which asks for `n` bytes of output. ---
+fun hkdf_sha256<n Int>(run &mut Run, t json.Value) !void {
+    let @local = Arena()
+    let ikm_bytes = try bytes(t, "ikm", @local)
+    mut ikm = crypto.Secret<128>.new()
+    try ikm.write(ikm_bytes)
+    let salt_bytes = try bytes(t, "salt", @local)
+    mut salt = crypto.Secret<128>.new()
+    try salt.write(salt_bytes)
+    let info = try bytes(t, "info", @local)
+    let okm = try bytes(t, "okm", @local)
+    let prk = hkdf.extract(sha.SHA256.new, &salt, &ikm)
+    let out = hkdf.expand.<n, 32, sha.SHA256>(&prk, info)
+    let same = out.as_bytes().eq(okm)
+    run.check(t, true, same_output = same)
+}
+
+--- Check the HKDF-SHA-384 vector `t`, which asks for `n` bytes of output. ---
+fun hkdf_sha384<n Int>(run &mut Run, t json.Value) !void {
+    let @local = Arena()
+    let ikm_bytes = try bytes(t, "ikm", @local)
+    mut ikm = crypto.Secret<128>.new()
+    try ikm.write(ikm_bytes)
+    let salt_bytes = try bytes(t, "salt", @local)
+    mut salt = crypto.Secret<128>.new()
+    try salt.write(salt_bytes)
+    let info = try bytes(t, "info", @local)
+    let okm = try bytes(t, "okm", @local)
+    let prk = hkdf.extract(sha.SHA384.new, &salt, &ikm)
+    let out = hkdf.expand.<n, 48, sha.SHA384>(&prk, info)
+    let same = out.as_bytes().eq(okm)
+    run.check(t, true, same_output = same)
+}
+
+fun main() void {
+    let @local = Arena()
+    let suite = test.Suite.new("wycheproof", @local)
+
+    -- Only the vectors with a nonce of 12 bytes are run: `AesGcm` takes no
+    -- other length.
+    suite.test("aes-gcm", fun() {
+        let @local = Arena()
+        mut run = Run.new()
+        let file = try run.load("aes_gcm_test", @local)
+        for group in items(file.get("testGroups")) {
+            if group.get("ivSize").as_int().or_default(0) != 96 {
+                continue
+            }
+            let key_bits = group.get("keySize").as_int().or_default(0)
+            for t in items(group.get("tests")) {
+                when key_bits {
+                    case 128: try aes_gcm.<16>(&mut run, t)
+                    case 192: try aes_gcm.<24>(&mut run, t)
+                    case 256: try aes_gcm.<32>(&mut run, t)
+                    else: return VectorErr.unknown_size
+                }
+            }
+        }
+        try test.eq(197, run.checked)
+        try test.eq(0, run.wrong)
+    })
+
+    -- Only the vectors with a nonce of 12 bytes are run: `ChaCha20Poly1305`
+    -- takes no other length. More than a third of the vectors are edge
+    -- cases that Wycheproof built to catch errors in the Poly1305
+    -- arithmetic.
+    suite.test("chacha20-poly1305", fun() {
+        let @local = Arena()
+        mut run = Run.new()
+        let file = try run.load("chacha20_poly1305_test", @local)
+        for group in items(file.get("testGroups")) {
+            if group.get("ivSize").as_int().or_default(0) != 96 {
+                continue
+            }
+            for t in items(group.get("tests")) {
+                let @local = Arena()
+                let key_bytes = try bytes(t, "key", @local)
+                let key = crypto.Key<32>.new(key_bytes)
+                let cipher = chacha20poly1305.ChaCha20Poly1305.new(&key)
+                let iv = try bytes(t, "iv", @local)
+                mut nonce = [12 of U8(0)]
+                _ = nonce[..].set(iv)
+                let aad = try bytes(t, "aad", @local)
+                let msg = try bytes(t, "msg", @local)
+                let ct = try bytes(t, "ct", @local)
+                let tag = try bytes(t, "tag", @local)
+                let sealed = @local.slice.<U8>(ct.len + tag.len, 0)
+                _ = sealed[0..ct.len].set(ct)
+                _ = sealed[ct.len..].set(tag)
+                let opened = @local.slice.<U8>(ct.len, 0)
+                let plaintext = try cipher.decrypt(nonce, aad, sealed, opened) else {
+                    run.check(t, false)
+                    continue
+                }
+                let resealed = @local.slice.<U8>(msg.len + 16, 0)
+                let ciphertext = cipher.encrypt(nonce, aad, msg, resealed)
+                let same = plaintext.eq(msg) and ciphertext.eq(sealed)
+                run.check(t, true, same_output = same)
+            }
+        }
+        try test.eq(316, run.checked)
+        try test.eq(0, run.wrong)
+    })
+
+    -- Only the vectors with a nonce of 24 bytes are run: `XChaCha20Poly1305`
+    -- takes no other length.
+    suite.test("xchacha20-poly1305", fun() {
+        let @local = Arena()
+        mut run = Run.new()
+        let file = try run.load("xchacha20_poly1305_test", @local)
+        for group in items(file.get("testGroups")) {
+            if group.get("ivSize").as_int().or_default(0) != 192 {
+                continue
+            }
+            for t in items(group.get("tests")) {
+                let @local = Arena()
+                let key_bytes = try bytes(t, "key", @local)
+                let key = crypto.Key<32>.new(key_bytes)
+                let cipher = chacha20poly1305.XChaCha20Poly1305.new(&key)
+                let iv = try bytes(t, "iv", @local)
+                mut nonce = [24 of U8(0)]
+                _ = nonce[..].set(iv)
+                let aad = try bytes(t, "aad", @local)
+                let msg = try bytes(t, "msg", @local)
+                let ct = try bytes(t, "ct", @local)
+                let tag = try bytes(t, "tag", @local)
+                let sealed = @local.slice.<U8>(ct.len + tag.len, 0)
+                _ = sealed[0..ct.len].set(ct)
+                _ = sealed[ct.len..].set(tag)
+                let opened = @local.slice.<U8>(ct.len, 0)
+                let plaintext = try cipher.decrypt(nonce, aad, sealed, opened) else {
+                    run.check(t, false)
+                    continue
+                }
+                let resealed = @local.slice.<U8>(msg.len + 16, 0)
+                let ciphertext = cipher.encrypt(nonce, aad, msg, resealed)
+                let same = plaintext.eq(msg) and ciphertext.eq(sealed)
+                run.check(t, true, same_output = same)
+            }
+        }
+        try test.eq(306, run.checked)
+        try test.eq(0, run.wrong)
+    })
+
+    -- Half of the tags are cut to half the digest. A cut tag is the start
+    -- of the MAC, so each tag is compared with the first `tag.len` bytes
+    -- of the MAC.
+    suite.test("hmac", fun() {
+        let @local = Arena()
+        mut run = Run.new()
+        for name in ["hmac_sha256_test", "hmac_sha384_test", "hmac_sha512_test"][..] {
+            let file = try run.load(name, @local)
+            for group in items(file.get("testGroups")) {
+                for t in items(group.get("tests")) {
+                    let @local = Arena()
+                    let key_bytes = try bytes(t, "key", @local)
+                    mut key = crypto.Secret<128>.new()
+                    try key.write(key_bytes)
+                    let msg = try bytes(t, "msg", @local)
+                    let tag = try bytes(t, "tag", @local)
+                    let took = when name {
+                        case "hmac_sha256_test":
+                            let mac = hmac.hmac(sha.SHA256.new, &key, msg)
+                            mac.as_bytes()[0..tag.len].eq(tag)
+                        case "hmac_sha384_test":
+                            let mac = hmac.hmac(sha.SHA384.new, &key, msg)
+                            mac.as_bytes()[0..tag.len].eq(tag)
+                        else:
+                            let mac = hmac.hmac(sha.SHA512.new, &key, msg)
+                            mac.as_bytes()[0..tag.len].eq(tag)
+                    }
+                    run.check(t, took)
+                }
+            }
+        }
+        try test.eq(522, run.checked)
+        try test.eq(0, run.wrong)
+    })
+
+    -- Three vectors of each file ask for one byte more than HKDF can give.
+    -- `expand()` panics on that by contract, so they are left out.
+    suite.test("hkdf", fun() {
+        let @local = Arena()
+        mut run = Run.new()
+        let sha256_file = try run.load("hkdf_sha256_test", @local)
+        for group in items(sha256_file.get("testGroups")) {
+            for t in items(group.get("tests")) {
+                when t.get("size").as_int().or_default(0) {
+                    case 20: try hkdf_sha256.<20>(&mut run, t)
+                    case 32: try hkdf_sha256.<32>(&mut run, t)
+                    case 42: try hkdf_sha256.<42>(&mut run, t)
+                    case 56: try hkdf_sha256.<56>(&mut run, t)
+                    case 64: try hkdf_sha256.<64>(&mut run, t)
+                    case 80: try hkdf_sha256.<80>(&mut run, t)
+                    case 82: try hkdf_sha256.<82>(&mut run, t)
+                    case 128: try hkdf_sha256.<128>(&mut run, t)
+                    case 8160: try hkdf_sha256.<8160>(&mut run, t)
+                    case 8161: continue
+                    else: return VectorErr.unknown_size
+                }
+            }
+        }
+        let sha384_file = try run.load("hkdf_sha384_test", @local)
+        for group in items(sha384_file.get("testGroups")) {
+            for t in items(group.get("tests")) {
+                when t.get("size").as_int().or_default(0) {
+                    case 20: try hkdf_sha384.<20>(&mut run, t)
+                    case 32: try hkdf_sha384.<32>(&mut run, t)
+                    case 42: try hkdf_sha384.<42>(&mut run, t)
+                    case 48: try hkdf_sha384.<48>(&mut run, t)
+                    case 64: try hkdf_sha384.<64>(&mut run, t)
+                    case 80: try hkdf_sha384.<80>(&mut run, t)
+                    case 88: try hkdf_sha384.<88>(&mut run, t)
+                    case 192: try hkdf_sha384.<192>(&mut run, t)
+                    case 12240: try hkdf_sha384.<12240>(&mut run, t)
+                    case 12241: continue
+                    else: return VectorErr.unknown_size
+                }
+            }
+        }
+        try test.eq(163, run.checked)
+        try test.eq(0, run.wrong)
+    })
+
+    -- The `acceptable` vectors are public keys that are on the twist, not
+    -- reduced or of low order. The module refuses the ones of low order,
+    -- whose shared secret is all zeros, and takes the others.
+    suite.test("x25519", fun() {
+        let @local = Arena()
+        mut run = Run.new()
+        let file = try run.load("x25519_test", @local)
+        let zeros = [32 of U8(0)]
+        for group in items(file.get("testGroups")) {
+            for t in items(group.get("tests")) {
+                let @local = Arena()
+                let private_bytes = try bytes(t, "private", @local)
+                let private_key = crypto.Key<32>.new(private_bytes)
+                let public_bytes = try bytes(t, "public", @local)
+                mut public_key = [32 of U8(0)]
+                _ = public_key[..].set(public_bytes)
+                let shared = try bytes(t, "shared", @local)
+                let low_order = shared.eq(zeros[..])
+                let secret = try x25519.shared_secret(&private_key, public_key) else {
+                    run.check(t, false, takes_acceptable = not low_order)
+                    continue
+                }
+                let same = secret.as_bytes().eq(shared)
+                run.check(t, true, same_output = same, takes_acceptable = not low_order)
+            }
+        }
+        try test.eq(518, run.checked)
+        try test.eq(0, run.wrong)
+    })
+
+    -- The `acceptable` vectors have a public key of small or mixed order.
+    -- Verification does not multiply by the cofactor and takes them.
+    suite.test("ed25519", fun() {
+        let @local = Arena()
+        mut run = Run.new()
+        let file = try run.load("ed25519_test", @local)
+        for group in items(file.get("testGroups")) {
+            let public_key = try bytes(group.get("publicKey"), "pk", @local)
+            for t in items(group.get("tests")) {
+                let @local = Arena()
+                let msg = try bytes(t, "msg", @local)
+                let sig = try bytes(t, "sig", @local)
+                let took = ed25519.verify(public_key, msg, sig)
+                run.check(t, took, takes_acceptable = true)
+            }
+        }
+        try test.eq(210, run.checked)
+        try test.eq(0, run.wrong)
+    })
+
+    -- A SHA-512 digest is longer than the order of the curve, so the second
+    -- file also runs the cutting of a digest.
+    suite.test("ecdsa p256", fun() {
+        let @local = Arena()
+        mut run = Run.new()
+        for name in ["ecdsa_secp256r1_sha256_test", "ecdsa_secp256r1_sha512_test"][..] {
+            let file = try run.load(name, @local)
+            for group in items(file.get("testGroups")) {
+                let public_key = try bytes(group.get("publicKey"), "uncompressed", @local)
+                let sha_name = group.get("sha").as_str().or_default("")
+                for t in items(group.get("tests")) {
+                    let @local = Arena()
+                    let msg = try bytes(t, "msg", @local)
+                    let sig = try bytes(t, "sig", @local)
+                    mut digest_buf = [64 of U8(0)]
+                    let digest = try hash(sha_name, msg, digest_buf[..])
+                    let took = p256.verify(public_key, digest, sig)
+                    run.check(t, took)
+                }
+            }
+        }
+        try test.eq(1038, run.checked)
+        try test.eq(0, run.wrong)
+    })
+
+    -- A SHA-256 digest is shorter than the order of the curve, so the
+    -- second file also runs a digest that does not fill the scalar.
+    suite.test("ecdsa p384", fun() {
+        let @local = Arena()
+        mut run = Run.new()
+        for name in ["ecdsa_secp384r1_sha384_test", "ecdsa_secp384r1_sha256_test"][..] {
+            let file = try run.load(name, @local)
+            for group in items(file.get("testGroups")) {
+                let public_key = try bytes(group.get("publicKey"), "uncompressed", @local)
+                let sha_name = group.get("sha").as_str().or_default("")
+                for t in items(group.get("tests")) {
+                    let @local = Arena()
+                    let msg = try bytes(t, "msg", @local)
+                    let sig = try bytes(t, "sig", @local)
+                    mut digest_buf = [64 of U8(0)]
+                    let digest = try hash(sha_name, msg, digest_buf[..])
+                    let took = p384.verify(public_key, digest, sig)
+                    run.check(t, took)
+                }
+            }
+        }
+        try test.eq(976, run.checked)
+        try test.eq(0, run.wrong)
+    })
+
+    -- The one `acceptable` vector is a compressed point, which the module
+    -- does not take.
+    suite.test("ecdh p256", fun() {
+        let @local = Arena()
+        mut run = Run.new()
+        let file = try run.load("ecdh_secp256r1_ecpoint_test", @local)
+        for group in items(file.get("testGroups")) {
+            for t in items(group.get("tests")) {
+                let @local = Arena()
+                let private_bytes = try bytes(t, "private", @local)
+                let private_number = number.<32>(private_bytes)
+                let private_key = crypto.Key<32>.new(private_number[..])
+                let public_key = try bytes(t, "public", @local)
+                let shared = try bytes(t, "shared", @local)
+                let secret = try p256.shared_secret(&private_key, public_key) else {
+                    run.check(t, false)
+                    continue
+                }
+                let same = secret.as_bytes().eq(shared)
+                run.check(t, true, same_output = same)
+            }
+        }
+        try test.eq(355, run.checked)
+        try test.eq(0, run.wrong)
+    })
+
+    -- The one `acceptable` vector is a compressed point, which the module
+    -- does not take.
+    suite.test("ecdh p384", fun() {
+        let @local = Arena()
+        mut run = Run.new()
+        let file = try run.load("ecdh_secp384r1_ecpoint_test", @local)
+        for group in items(file.get("testGroups")) {
+            for t in items(group.get("tests")) {
+                let @local = Arena()
+                let private_bytes = try bytes(t, "private", @local)
+                let private_number = number.<48>(private_bytes)
+                let private_key = crypto.Key<48>.new(private_number[..])
+                let public_key = try bytes(t, "public", @local)
+                let shared = try bytes(t, "shared", @local)
+                let secret = try p384.shared_secret(&private_key, public_key) else {
+                    run.check(t, false)
+                    continue
+                }
+                let same = secret.as_bytes().eq(shared)
+                run.check(t, true, same_output = same)
+            }
+        }
+        try test.eq(790, run.checked)
+        try test.eq(0, run.wrong)
+    })
+
+    -- The one `acceptable` vector of each file leaves the NULL out of the
+    -- DigestInfo. The module takes the one encoding of RFC 8017 and no
+    -- other, so it refuses that vector.
+    suite.test("rsa pkcs1 v1.5", fun() {
+        let @local = Arena()
+        mut run = Run.new()
+        for name in [
+            "rsa_signature_2048_sha256_test",
+            "rsa_signature_2048_sha384_test",
+            "rsa_signature_2048_sha512_test",
+            "rsa_signature_3072_sha256_test",
+            "rsa_signature_4096_sha512_test",
+        ][..] {
+            let file = try run.load(name, @local)
+            for group in items(file.get("testGroups")) {
+                let modulus = try bytes(group.get("publicKey"), "modulus", @local)
+                let exponent_digits = group.get("publicKey").get("publicExponent").as_str().or_default("")
+                let exponent = try U32.from_ascii_str(exponent_digits.as_bytes(), 16)
+                let key = try rsa.PublicKey.new(modulus, exponent)
+                let sha_name = group.get("sha").as_str().or_default("")
+                let key_hash = try rsa_hash(sha_name)
+                for t in items(group.get("tests")) {
+                    let @local = Arena()
+                    let msg = try bytes(t, "msg", @local)
+                    let sig = try bytes(t, "sig", @local)
+                    mut digest_buf = [64 of U8(0)]
+                    let digest = try hash(sha_name, msg, digest_buf[..])
+                    let took = key.verify_pkcs1v15(key_hash, digest, sig)
+                    run.check(t, took)
+                }
+            }
+        }
+        try test.eq(1294, run.checked)
+        try test.eq(0, run.wrong)
+    })
+
+    -- Every file signs with a salt as long as the digest, which is the
+    -- only length that the module takes.
+    suite.test("rsa pss", fun() {
+        let @local = Arena()
+        mut run = Run.new()
+        for name in [
+            "rsa_pss_2048_sha256_mgf1_32_test",
+            "rsa_pss_2048_sha384_mgf1_48_test",
+            "rsa_pss_3072_sha256_mgf1_32_test",
+            "rsa_pss_4096_sha512_mgf1_64_test",
+        ][..] {
+            let file = try run.load(name, @local)
+            for group in items(file.get("testGroups")) {
+                let modulus = try bytes(group.get("publicKey"), "modulus", @local)
+                let exponent_digits = group.get("publicKey").get("publicExponent").as_str().or_default("")
+                let exponent = try U32.from_ascii_str(exponent_digits.as_bytes(), 16)
+                let key = try rsa.PublicKey.new(modulus, exponent)
+                let sha_name = group.get("sha").as_str().or_default("")
+                let key_hash = try rsa_hash(sha_name)
+                for t in items(group.get("tests")) {
+                    let @local = Arena()
+                    let msg = try bytes(t, "msg", @local)
+                    let sig = try bytes(t, "sig", @local)
+                    mut digest_buf = [64 of U8(0)]
+                    let digest = try hash(sha_name, msg, digest_buf[..])
+                    let took = key.verify_pss(key_hash, digest, sig)
+                    run.check(t, took)
+                }
+            }
+        }
+        try test.eq(536, run.checked)
+        try test.eq(0, run.wrong)
+    })
+
+    suite.test("ml-kem-768 key generation", fun() {
+        let @local = Arena()
+        mut run = Run.new()
+        let file = try run.load("mlkem_768_keygen_seed_test", @local)
+        for group in items(file.get("testGroups")) {
+            for t in items(group.get("tests")) {
+                let @local = Arena()
+                let seed_bytes = try bytes(t, "seed", @local)
+                let seed = crypto.Key<64>.new(seed_bytes)
+                let ek = try bytes(t, "ek", @local)
+                let dk = mlkem.DecapsulationKey768.new(&seed)
+                let got = dk.encapsulation_key().bytes()
+                let same = got[..].eq(ek)
+                run.check(t, true, same_output = same)
+            }
+        }
+        try test.eq(100, run.checked)
+        try test.eq(0, run.wrong)
+    })
+
+    -- Twenty `invalid` vectors have a seed that is not 64 bytes long. The
+    -- module takes a seed as a `Key<64>`, which cannot hold them, so they
+    -- are left out. The other `invalid` ones are ciphertexts of a wrong
+    -- length. A tampered ciphertext of the right length is `valid`: it
+    -- decapsulates to the key of the implicit rejection.
+    suite.test("ml-kem-768 decapsulation", fun() {
+        let @local = Arena()
+        mut run = Run.new()
+        let file = try run.load("mlkem_768_test", @local)
+        for group in items(file.get("testGroups")) {
+            for t in items(group.get("tests")) {
+                let @local = Arena()
+                let seed_bytes = try bytes(t, "seed", @local)
+                if seed_bytes.len != 64 {
+                    continue
+                }
+                let seed = crypto.Key<64>.new(seed_bytes)
+                let dk = mlkem.DecapsulationKey768.new(&seed)
+                let ciphertext = try bytes(t, "c", @local)
+                let shared = try bytes(t, "K", @local)
+                let secret = try dk.decapsulate(ciphertext) else {
+                    run.check(t, false)
+                    continue
+                }
+                let same = secret.as_bytes().eq(shared)
+                run.check(t, true, same_output = same)
+            }
+        }
+        try test.eq(181, run.checked)
+        try test.eq(0, run.wrong)
+    })
+
+    -- The test checks only whether `EncapsulationKey768.new()` takes the
+    -- key. The ciphertext and the shared secret of a `valid` vector follow
+    -- from its message `m`, and `encapsulate()` draws its own message at
+    -- random.
+    suite.test("ml-kem-768 encapsulation keys", fun() {
+        let @local = Arena()
+        mut run = Run.new()
+        let file = try run.load("mlkem_768_encaps_test", @local)
+        for group in items(file.get("testGroups")) {
+            for t in items(group.get("tests")) {
+                let @local = Arena()
+                let ek_bytes = try bytes(t, "ek", @local)
+                _ = try mlkem.EncapsulationKey768.new(ek_bytes) else {
+                    run.check(t, false)
+                    continue
+                }
+                run.check(t, true)
+            }
+        }
+        try test.eq(265, run.checked)
+        try test.eq(0, run.wrong)
+    })
+
+    _ = suite.run()
+}

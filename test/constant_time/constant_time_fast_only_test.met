@@ -1,0 +1,136 @@
+--- # Constant time, opt `fast` only
+
+    This test checks whether the compiled X25519, Ed25519, ML-KEM and
+    Poly1305 of std jump on a secret or use one as a memory address.
+
+    Valgrind can tell that at opt `fast` only. The arithmetic of these
+    modules adds, subtracts and multiplies parts of secret numbers with
+    `+`, `-` and `*`. At opt `safe` each of those is followed by a jump
+    to a panic, for the case that the result does not fit. The numbers
+    are kept small enough to fit, so the jump is taken only when there is
+    a bug, and then the program panics. But it is still a jump on a
+    secret, and valgrind reports every one. On arm64 that is 298,449
+    reports for the X25519 test, 873,456 for Ed25519, 228,864 for ML-KEM
+    and 1,227 for Poly1305. A jump that leaks would be one more among
+    those.
+
+    ChaCha20-Poly1305 is here too, because it makes its tag with Poly1305.
+
+    So nothing checks the `safe` build of these modules. ---
+use std.test
+use std.crypto
+use std.x25519
+use std.ed25519
+use std.mlkem
+use std.poly1305
+use std.chacha20poly1305
+use local.valgrind.assert_constant_time
+
+fun main() void {
+    let @local = Arena()
+    let suite = test.Suite.new("constant time, fast only", @local)
+
+    -- The ladder swaps its two points when a bit of the key differs from
+    -- the bit before it. That is at every step for the last key and at
+    -- hardly any for the other two.
+    --
+    -- One jump is public: whether the shared secret is all zeros.
+    suite.test("x25519.shared_secret by private key", fun() {
+        let keys = [[32 of U8(0)], [32 of U8(0xFF)], [32 of U8(0x55)]]
+        mut peer = [32 of U8(0)]
+        peer[0] = 9
+        try assert_constant_time(keys, 1, fun[peer](bytes [32]U8) U8 {
+            let key = crypto.Key<32>.new(bytes[..])
+            let shared = try x25519.shared_secret(&key, peer) else { panic("low order point") }
+            shared.as_bytes()[0]
+        })
+    })
+
+    -- The seed is hashed into the private number, so its own bits do not
+    -- matter. Four seeds give four numbers that have nothing in common.
+    suite.test("ed25519.PrivateKey.new and sign by seed", fun() {
+        let seeds = [[32 of U8(1)], [32 of U8(2)], [32 of U8(3)], [32 of U8(4)]]
+        try assert_constant_time(seeds, 0, fun(bytes [32]U8) U8 {
+            let seed = crypto.Key<32>.new(bytes[..])
+            let key = ed25519.PrivateKey.new(&seed)
+            let signature = key.sign(b"the same message for every seed")
+            signature[40]
+        })
+    })
+
+    -- A tampered ciphertext gives a key too, one that the sender does not
+    -- have. Such a ciphertext must not be told apart from a good one.
+    suite.test("mlkem.DecapsulationKey768.decapsulate by ciphertext", fun() {
+        let seed = crypto.Key<64>.new([64 of U8(3)][..])
+        let dk = mlkem.DecapsulationKey768.new(&seed)
+        let ek = dk.encapsulation_key()
+        mut good = [1088 of U8(0)]
+        _ = ek.encapsulate(good[..])
+        mut also_good = [1088 of U8(0)]
+        _ = ek.encapsulate(also_good[..])
+        mut bad_start = good
+        bad_start[0] = bad_start[0] ^ 0x10
+        mut bad_end = good
+        bad_end[1087] = bad_end[1087] ^ 0x10
+        let ciphertexts = [good, also_good, bad_start, bad_end]
+        try assert_constant_time(ciphertexts, 0, fun[&dk](ciphertext [1088]U8) U8 {
+            let shared = try dk.decapsulate(ciphertext[..]) else { panic("not a ciphertext") }
+            shared.as_bytes()[0]
+        })
+    })
+
+    -- The last step of a tag computes the number minus the prime. A mask
+    -- then picks that difference or the number itself. LLVM makes a branch
+    -- of the pick on arm64 and on x86-64, unless the mask is hidden from
+    -- the optimizer.
+    suite.test("poly1305.poly1305 by key", fun() {
+        let keys = [[32 of U8(1)], [32 of U8(0xFF)], [32 of U8(0x55)]]
+        let message = [100 of U8(0xFF)]
+        try assert_constant_time(keys, 0, fun[message](bytes [32]U8) U8 {
+            let key = crypto.Key<32>.new(bytes[..])
+            let tag = poly1305.poly1305(&key, message[..])
+            tag.as_bytes()[0]
+        })
+    })
+
+    suite.test("chacha20poly1305.ChaCha20Poly1305.new and encrypt by key", fun() {
+        let keys = [[32 of U8(0)], [32 of U8(0xFF)], [32 of U8(0x55)]]
+        let nonce = [12 of U8(1)]
+        let plaintext = [100 of U8(2)]
+        try assert_constant_time(keys, 0, fun[nonce, plaintext](bytes [32]U8) U8 {
+            let key = crypto.Key<32>.new(bytes[..])
+            let cipher = chacha20poly1305.ChaCha20Poly1305.new(&key)
+            mut out = [116 of U8(0)]
+            let sealed = cipher.encrypt(nonce, b"", plaintext[..], out[..])
+            sealed[110]
+        })
+    })
+
+    suite.test("chacha20poly1305.ChaCha20Poly1305.encrypt by plaintext", fun() {
+        let plaintexts = [[100 of U8(0)], [100 of U8(0xFF)], [100 of U8(0x55)]]
+        let nonce = [12 of U8(1)]
+        let key = crypto.Key<32>.new([32 of U8(3)][..])
+        let cipher = chacha20poly1305.ChaCha20Poly1305.new(&key)
+        try assert_constant_time(plaintexts, 0, fun[&cipher, nonce](plaintext [100]U8) U8 {
+            mut out = [116 of U8(0)]
+            let sealed = cipher.encrypt(nonce, b"", plaintext[..], out[..])
+            sealed[110]
+        })
+    })
+
+    -- The longer nonce is mixed into the key before the cipher starts.
+    suite.test("chacha20poly1305.XChaCha20Poly1305.new and encrypt by key", fun() {
+        let keys = [[32 of U8(0)], [32 of U8(0xFF)], [32 of U8(0x55)]]
+        let nonce = [24 of U8(1)]
+        let plaintext = [100 of U8(2)]
+        try assert_constant_time(keys, 0, fun[nonce, plaintext](bytes [32]U8) U8 {
+            let key = crypto.Key<32>.new(bytes[..])
+            let cipher = chacha20poly1305.XChaCha20Poly1305.new(&key)
+            mut out = [116 of U8(0)]
+            let sealed = cipher.encrypt(nonce, b"", plaintext[..], out[..])
+            sealed[110]
+        })
+    })
+
+    _ = suite.run()
+}

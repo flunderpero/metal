@@ -1,0 +1,420 @@
+--- This module does arithmetic modulo the prime 2^255 - 19.
+
+    Every operation runs in constant time, except that `sqrt_ratio()`
+    shows whether there is a root. ---
+
+--- This is an element of the field, held in five limbs of 51 bits.
+
+    The value is l0 + l1 * 2^51 + l2 * 2^102 + l3 * 2^153 + l4 * 2^204. A limb
+    may be a little larger than 2^51 between operations, up to 2^52. Only
+    `to_bytes()` reduces to the unique representation. ---
+pub struct Element {
+    l0 U64
+    l1 U64
+    l2 U64
+    l3 U64
+    l4 U64
+}
+
+let mask51 = U64(0x7_FFFF_FFFF_FFFF)
+
+--- This is a square root of -1, the number 2^((p - 1) / 4). ---
+let sqrt_m1 = Element(0x6_1B27_4A0E_A0B0, 0xD5A5_FC8F_189D, 0x7_EF5E_9CBD_0C60, 0x7_8595_A680_4C9E, 0x2_B832_4804_FC1D)
+
+pub fun Element.zero() Element {
+    Element(0, 0, 0, 0, 0)
+}
+
+pub fun Element.one() Element {
+    Element(1, 0, 0, 0, 0)
+}
+
+--- Return the element whose little-endian encoding is `b`.
+
+    The top bit is dropped. A value of 2^255 - 19 or more is accepted and
+    stands for its remainder modulo the prime. ---
+pub fun Element.from_bytes(b [32]U8) Element {
+    Element(
+        le64(b[..], 0) & mask51,
+        (le64(b[..], 6) >> 3) & mask51,
+        (le64(b[..], 12) >> 6) & mask51,
+        (le64(b[..], 19) >> 1) & mask51,
+        (le64(b[..], 24) >> 12) & mask51)
+}
+
+--- Return the unique little-endian encoding, a number below 2^255 - 19. ---
+pub fun Element.to_bytes(a Element) [32]U8 {
+    let t = a.reduce()
+    let u0 = t.l1 << 51 | t.l0
+    let u1 = t.l2 << 38 | t.l1 >> 13
+    let u2 = t.l3 << 25 | t.l2 >> 26
+    let u3 = t.l4 << 12 | t.l3 >> 39
+    mut out = [32 of U8(0)]
+    for w, i in [u0, u1, u2, u3] {
+        for j in 0..8 {
+            out[8 * i + j] = (w >> (8 * j).to_u64_wrapping()).to_u8_wrapping()
+        }
+    }
+    out
+}
+
+pub fun Element.add(a Element, b Element) Element {
+    let sum = Element(a.l0 + b.l0, a.l1 + b.l1, a.l2 + b.l2, a.l3 + b.l3, a.l4 + b.l4)
+    sum.carry()
+}
+
+pub fun Element.sub(a Element, b Element) Element {
+    -- Twice the prime is added first, limb by limb, so no limb goes
+    -- below zero for any `b` with limbs up to 2^52 - 38.
+    let diff = Element(
+        (a.l0 + 0xF_FFFF_FFFF_FFDA) - b.l0,
+        (a.l1 + 0xF_FFFF_FFFF_FFFE) - b.l1,
+        (a.l2 + 0xF_FFFF_FFFF_FFFE) - b.l2,
+        (a.l3 + 0xF_FFFF_FFFF_FFFE) - b.l3,
+        (a.l4 + 0xF_FFFF_FFFF_FFFE) - b.l4)
+    diff.carry()
+}
+
+pub fun Element.neg(a Element) Element {
+    let zero = Element.zero()
+    zero.sub(a)
+}
+
+pub fun Element.mul(a Element, b Element) Element {
+    -- 2^255 is 19 modulo the prime, so a product of limbs i and j with
+    -- i + j >= 5 folds back into column i + j - 5 multiplied by 19. With
+    -- limbs below 2^52 the largest column, r0, stays below 2^111.
+    let a0 = a.l0.to_u128()
+    let a1 = a.l1.to_u128()
+    let a2 = a.l2.to_u128()
+    let a3 = a.l3.to_u128()
+    let a4 = a.l4.to_u128()
+    let b0 = b.l0.to_u128()
+    let b1 = b.l1.to_u128()
+    let b2 = b.l2.to_u128()
+    let b3 = b.l3.to_u128()
+    let b4 = b.l4.to_u128()
+    let b1_19 = b1 * 19
+    let b2_19 = b2 * 19
+    let b3_19 = b3 * 19
+    let b4_19 = b4 * 19
+    let r0 = a0 * b0 + a1 * b4_19 + a2 * b3_19 + a3 * b2_19 + a4 * b1_19
+    let r1 = a0 * b1 + a1 * b0 + a2 * b4_19 + a3 * b3_19 + a4 * b2_19
+    let r2 = a0 * b2 + a1 * b1 + a2 * b0 + a3 * b4_19 + a4 * b3_19
+    let r3 = a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0 + a4 * b4_19
+    let r4 = a0 * b4 + a1 * b3 + a2 * b2 + a3 * b1 + a4 * b0
+    carry_wide(r0, r1, r2, r3, r4)
+}
+
+pub fun Element.square(a Element) Element {
+    -- This is `mul()` with a = b. The two equal products a_i * a_j and
+    -- a_j * a_i are computed once and doubled.
+    let l0 = a.l0.to_u128()
+    let l1 = a.l1.to_u128()
+    let l2 = a.l2.to_u128()
+    let l3 = a.l3.to_u128()
+    let l4 = a.l4.to_u128()
+    let l0_2 = l0 * 2
+    let l1_2 = l1 * 2
+    let l1_38 = l1 * 38
+    let l2_38 = l2 * 38
+    let l3_19 = l3 * 19
+    let l3_38 = l3 * 38
+    let l4_19 = l4 * 19
+    let r0 = l0 * l0 + l1_38 * l4 + l2_38 * l3
+    let r1 = l0_2 * l1 + l2_38 * l4 + l3_19 * l3
+    let r2 = l0_2 * l2 + l1 * l1 + l3_38 * l4
+    let r3 = l0_2 * l3 + l1_2 * l2 + l4_19 * l4
+    let r4 = l0_2 * l4 + l1_2 * l3 + l2 * l2
+    carry_wide(r0, r1, r2, r3, r4)
+}
+
+--- Multiply by the small number `y`, faster than `mul()`. ---
+pub fun Element.mul32(a Element, y U32) Element {
+    -- A limb of up to 2^52 times y is below 2^84, so its carry is below
+    -- 2^33. A limb takes the carry of the limb below it, and limb 0 takes
+    -- 19 times the top carry. Every limb stays below 2^52.
+    let m = mask51.to_u128()
+    let y128 = y.to_u128()
+    let p0 = a.l0.to_u128() * y128
+    let p1 = a.l1.to_u128() * y128
+    let p2 = a.l2.to_u128() * y128
+    let p3 = a.l3.to_u128() * y128
+    let p4 = a.l4.to_u128() * y128
+    Element(
+        (p0 & m).to_u64_wrapping() + 19 * (p4 >> 51).to_u64_wrapping(),
+        (p1 & m).to_u64_wrapping() + (p0 >> 51).to_u64_wrapping(),
+        (p2 & m).to_u64_wrapping() + (p1 >> 51).to_u64_wrapping(),
+        (p3 & m).to_u64_wrapping() + (p2 >> 51).to_u64_wrapping(),
+        (p4 & m).to_u64_wrapping() + (p3 >> 51).to_u64_wrapping())
+}
+
+--- Return the inverse of `z`, which is `z` to the power of the prime minus 2.
+
+    Zero has no inverse and gives zero. ---
+pub fun Element.invert(z Element) Element {
+    -- This is the addition chain of Go's edwards25519 field. It reaches
+    -- 2^255 - 21 with 254 squarings and 11 multiplications. Each comment
+    -- gives the exponent that the lines below it reach.
+    let z2 = z.square()
+    mut t = z2.square()
+    t = t.square()
+    let z9 = t.mul(z)
+    let z11 = z9.mul(z2)
+    t = z11.square()
+    let z2_5_0 = t.mul(z9)
+    -- 2^10 - 2^0
+    t = z2_5_0.square()
+    for _ in 0..4 {
+        t = t.square()
+    }
+    let z2_10_0 = t.mul(z2_5_0)
+    -- 2^20 - 2^0
+    t = z2_10_0.square()
+    for _ in 0..9 {
+        t = t.square()
+    }
+    let z2_20_0 = t.mul(z2_10_0)
+    -- 2^40 - 2^0
+    t = z2_20_0.square()
+    for _ in 0..19 {
+        t = t.square()
+    }
+    t = t.mul(z2_20_0)
+    -- 2^50 - 2^0
+    t = t.square()
+    for _ in 0..9 {
+        t = t.square()
+    }
+    let z2_50_0 = t.mul(z2_10_0)
+    -- 2^100 - 2^0
+    t = z2_50_0.square()
+    for _ in 0..49 {
+        t = t.square()
+    }
+    let z2_100_0 = t.mul(z2_50_0)
+    -- 2^200 - 2^0
+    t = z2_100_0.square()
+    for _ in 0..99 {
+        t = t.square()
+    }
+    t = t.mul(z2_100_0)
+    -- 2^250 - 2^0
+    t = t.square()
+    for _ in 0..49 {
+        t = t.square()
+    }
+    t = t.mul(z2_50_0)
+    -- 2^255 - 2^5, then 2^255 - 21
+    for _ in 0..5 {
+        t = t.square()
+    }
+    t.mul(z11)
+}
+
+--- Return the non-negative square root of `u / v`, or nothing if `u / v`
+    has no square root.
+
+    An element is negative when the lowest bit of its encoding is set.
+    Only whether there is a root shows in the running time. ---
+pub fun Element.sqrt_ratio(u Element, v Element) ?Element {
+    -- r is the candidate (u * v^3) * (u * v^7)^((p - 5) / 8) of RFC 8032
+    -- section 5.1.3. If v * r^2 is u, r is a root. If it is -u, then
+    -- r * sqrt(-1) is a root. Otherwise u / v has no root.
+    let v2 = v.square()
+    let v3 = v2.mul(v)
+    let uv3 = u.mul(v3)
+    let v4 = v2.square()
+    let uv7 = uv3.mul(v4)
+    let power = uv7.pow22523()
+    let r = uv3.mul(power)
+    let r2 = r.square()
+    let check = v.mul(r2)
+    let u_neg = u.neg()
+    let correct = eq_mask(check, u)
+    let flipped = eq_mask(check, u_neg)
+    let r_i = r.mul(sqrt_m1)
+    let root = Element.select(flipped, r_i, r)
+    let root_neg = root.neg()
+    let root_bytes = root.to_bytes()
+    let negative = U64(0) -% (root_bytes[0] & 1).to_u64()
+    let abs = Element.select(negative, root_neg, root)
+    if correct | flipped == 0 {
+        return None()
+    }
+    abs
+}
+
+--- Return whether `a` and `b` are the same element, even when their limbs
+    differ. ---
+pub fun Element.eq(a Element, b Element) Bool {
+    eq_mask(a, b) != 0
+}
+
+--- Return `a` if `mask` is all ones and `b` if `mask` is zero. ---
+pub fun Element.select(mask U64, a Element, b Element) Element {
+    Element(
+        (a.l0 & mask) | (b.l0 & ~mask),
+        (a.l1 & mask) | (b.l1 & ~mask),
+        (a.l2 & mask) | (b.l2 & ~mask),
+        (a.l3 & mask) | (b.l3 & ~mask),
+        (a.l4 & mask) | (b.l4 & ~mask))
+}
+
+--- Swap `a` and `b` if `bit` is 1, and keep them if `bit` is 0. ---
+pub fun Element.swap(a &mut Element, b &mut Element, bit U64) void {
+    let m = U64(0) -% bit
+    let t0 = m & (a.l0 ^ b.l0)
+    let t1 = m & (a.l1 ^ b.l1)
+    let t2 = m & (a.l2 ^ b.l2)
+    let t3 = m & (a.l3 ^ b.l3)
+    let t4 = m & (a.l4 ^ b.l4)
+    a.l0 = a.l0 ^ t0
+    b.l0 = b.l0 ^ t0
+    a.l1 = a.l1 ^ t1
+    b.l1 = b.l1 ^ t1
+    a.l2 = a.l2 ^ t2
+    b.l2 = b.l2 ^ t2
+    a.l3 = a.l3 ^ t3
+    b.l3 = b.l3 ^ t3
+    a.l4 = a.l4 ^ t4
+    b.l4 = b.l4 ^ t4
+}
+
+--- Fully reduce modulo 2^255 - 19, so every limb is below 2^51. ---
+fun Element.reduce(a Element) Element {
+    let v = a.carry()
+    -- After the carry the value is below twice the prime. The value plus 19
+    -- reaches 2^255 exactly when the value is at least the prime, which is
+    -- then subtracted by adding 19 and dropping 2^255.
+    mut c = (v.l0 + 19) >> 51
+    c = (v.l1 + c) >> 51
+    c = (v.l2 + c) >> 51
+    c = (v.l3 + c) >> 51
+    c = (v.l4 + c) >> 51
+    mut l0 = v.l0 + 19 * c
+    mut l1 = v.l1 + (l0 >> 51)
+    l0 = l0 & mask51
+    mut l2 = v.l2 + (l1 >> 51)
+    l1 = l1 & mask51
+    mut l3 = v.l3 + (l2 >> 51)
+    l2 = l2 & mask51
+    mut l4 = v.l4 + (l3 >> 51)
+    l3 = l3 & mask51
+    l4 = l4 & mask51
+    Element(l0, l1, l2, l3, l4)
+}
+
+--- Bring every limb back to at most 2^51 plus a little. ---
+fun Element.carry(a Element) Element {
+    -- The carry out of the top limb is worth 2^255, which is 19 modulo
+    -- the prime.
+    Element(
+        (a.l0 & mask51) + 19 * (a.l4 >> 51),
+        (a.l1 & mask51) + (a.l0 >> 51),
+        (a.l2 & mask51) + (a.l1 >> 51),
+        (a.l3 & mask51) + (a.l2 >> 51),
+        (a.l4 & mask51) + (a.l3 >> 51))
+}
+
+--- Bring five product columns back to limbs of about 51 bits.
+
+    The carry of a column has at most 60 bits, and 19 times the carry of r4
+    has at most 61, so the first pass fits in 64-bit limbs. A second pass
+    brings the limbs down to just above 51 bits. ---
+fun carry_wide(r0 U128, r1 U128, r2 U128, r3 U128, r4 U128) Element {
+    let m = mask51.to_u128()
+    let c0 = (r0 >> 51).to_u64_wrapping()
+    let c1 = (r1 >> 51).to_u64_wrapping()
+    let c2 = (r2 >> 51).to_u64_wrapping()
+    let c3 = (r3 >> 51).to_u64_wrapping()
+    let c4 = (r4 >> 51).to_u64_wrapping()
+    let rr0 = (r0 & m).to_u64_wrapping() + 19 * c4
+    let rr1 = (r1 & m).to_u64_wrapping() + c0
+    let rr2 = (r2 & m).to_u64_wrapping() + c1
+    let rr3 = (r3 & m).to_u64_wrapping() + c2
+    let rr4 = (r4 & m).to_u64_wrapping() + c3
+    let wide = Element(rr0, rr1, rr2, rr3, rr4)
+    wide.carry()
+}
+
+--- Return `a` to the power (p - 5) / 8, which is 2^252 - 3. ---
+fun Element.pow22523(a Element) Element {
+    -- This is the addition chain of Go's edwards25519 field. Each comment
+    -- gives the exponent that the lines below it reach.
+    let a2 = a.square()
+    mut t = a2.square()
+    t = t.square()
+    let a9 = t.mul(a)
+    let a11 = a2.mul(a9)
+    t = a11.square()
+    -- 2^5 - 1
+    let a2_5_0 = a9.mul(t)
+    -- 2^10 - 1
+    t = a2_5_0.square()
+    for _ in 0..4 {
+        t = t.square()
+    }
+    let a2_10_0 = t.mul(a2_5_0)
+    -- 2^20 - 1
+    t = a2_10_0.square()
+    for _ in 0..9 {
+        t = t.square()
+    }
+    let a2_20_0 = t.mul(a2_10_0)
+    -- 2^40 - 1
+    t = a2_20_0.square()
+    for _ in 0..19 {
+        t = t.square()
+    }
+    t = t.mul(a2_20_0)
+    -- 2^50 - 1
+    t = t.square()
+    for _ in 0..9 {
+        t = t.square()
+    }
+    let a2_50_0 = t.mul(a2_10_0)
+    -- 2^100 - 1
+    t = a2_50_0.square()
+    for _ in 0..49 {
+        t = t.square()
+    }
+    let a2_100_0 = t.mul(a2_50_0)
+    -- 2^200 - 1
+    t = a2_100_0.square()
+    for _ in 0..99 {
+        t = t.square()
+    }
+    t = t.mul(a2_100_0)
+    -- 2^250 - 1
+    t = t.square()
+    for _ in 0..49 {
+        t = t.square()
+    }
+    t = t.mul(a2_50_0)
+    -- 2^252 - 4, then 2^252 - 3
+    t = t.square()
+    t = t.square()
+    t.mul(a)
+}
+
+--- Return all ones if `a` and `b` are the same element, and zero if not. ---
+fun eq_mask(a Element, b Element) U64 {
+    let a_bytes = a.to_bytes()
+    let b_bytes = b.to_bytes()
+    mut diff = U64(0)
+    for i in 0..32 {
+        diff = diff | (a_bytes[i] ^ b_bytes[i]).to_u64()
+    }
+    -- diff is at most 255, so only 0 wraps to a set top bit.
+    U64(0) -% ((diff -% 1) >> 63)
+}
+
+--- Return the eight bytes that start at `i` as a little-endian number. ---
+fun le64(b []U8, i Int) U64 {
+    mut v = U64(0)
+    for j in 0..8 {
+        v = v | b[i + j].to_u64() << (8 * j).to_u64_wrapping()
+    }
+    v
+}

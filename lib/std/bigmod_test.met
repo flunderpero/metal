@@ -1,0 +1,196 @@
+use std.test
+use std.bigmod
+use std.hex
+
+fun main() void {
+    let @local = Arena()
+    let suite = test.Suite.new("bigmod", @local)
+
+    suite.test("happy path", fun() {
+        let sut = bigmod.Modulus<1>.new([U64(97)])
+        let five = sut.to_mont([U64(5)])
+        let seven = sut.to_mont([U64(7)])
+        let product = sut.mul(five, seven)
+        let product_out = sut.from_mont(product)
+        try test.eq(U64(35), product_out[0])
+        let sum = sut.add([U64(90)], [U64(10)])
+        try test.eq(U64(3), sum[0])
+        let diff = sut.sub([U64(5)], [U64(7)])
+        try test.eq(U64(95), diff[0])
+        let inverse = sut.inv_prime(five)
+        let inverse_out = sut.from_mont(inverse)
+        try test.eq(U64(39), inverse_out[0])
+    })
+
+    -- 2^64 + 13 needs two limbs. Sums and differences carry and borrow
+    -- across the limb boundary, and 2^64 * 2^64 is (-13)^2 = 169.
+    suite.test("carries between limbs", fun() {
+        let sut = bigmod.Modulus<2>.new([U64(13), 1])
+        let sum = sut.add([U64.max_value, 0], [U64(1), 0])
+        try test.eq(U64(0), sum[0])
+        try test.eq(U64(1), sum[1])
+        let diff = sut.sub([U64(0), 1], [U64(1), 0])
+        try test.eq(U64.max_value, diff[0])
+        try test.eq(U64(0), diff[1])
+        let two_64 = sut.to_mont([U64(0), 1])
+        let square = sut.mul(two_64, two_64)
+        let result = sut.from_mont(square)
+        try test.eq(U64(169), result[0])
+        try test.eq(U64(0), result[1])
+    })
+
+    -- The modulus 97 is far below 2^(64 * limbs), so its top three limbs are
+    -- zero. `Modulus.new()` must get R^2 right for such a modulus too.
+    suite.test("a modulus far below the number size", fun() {
+        let sut = bigmod.Modulus<4>.new([U64(97), 0, 0, 0])
+        let five = sut.to_mont([U64(5), 0, 0, 0])
+        let seven = sut.to_mont([U64(7), 0, 0, 0])
+        let product = sut.mul(five, seven)
+        let result = sut.from_mont(product)
+        try test.eq(U64(35), result[0])
+        try test.eq(U64(0), result[3])
+    })
+
+    -- The modulus is the prime of P-256, and the operations run at the top
+    -- of the range. p - 1 is -1, so its square is 1 and its inverse is -1.
+    suite.test("the largest numbers", fun() {
+        let @local = Arena()
+        let p = [U64(0xFFFF_FFFF_FFFF_FFFF), 0x0000_0000_FFFF_FFFF, 0x0000_0000_0000_0000, 0xFFFF_FFFF_0000_0001]
+        let p_minus_1 = [U64(0xFFFF_FFFF_FFFF_FFFE), 0x0000_0000_FFFF_FFFF, 0x0000_0000_0000_0000, 0xFFFF_FFFF_0000_0001]
+        let sut = bigmod.Modulus<4>.new(p)
+        let minus_one = sut.to_mont(p_minus_1)
+        let square = sut.mul(minus_one, minus_one)
+        let one = sut.from_mont(square)
+        mut out = [32 of U8(0)]
+        bigmod.to_be(one, out[..])
+        try test.eq("0000000000000000000000000000000000000000000000000000000000000001", hex.encode_str(out[..], @local))
+        let inverse = sut.inv_prime(minus_one)
+        let inverse_out = sut.from_mont(inverse)
+        bigmod.to_be(inverse_out, out[..])
+        try test.eq("ffffffff00000001000000000000000000000000fffffffffffffffffffffffe", hex.encode_str(out[..], @local))
+        let sum = sut.add(p_minus_1, p_minus_1)
+        bigmod.to_be(sum, out[..])
+        try test.eq("ffffffff00000001000000000000000000000000fffffffffffffffffffffffd", hex.encode_str(out[..], @local))
+        let diff = sut.sub([U64(0), 0, 0, 0], [U64(1), 0, 0, 0])
+        bigmod.to_be(diff, out[..])
+        try test.eq("ffffffff00000001000000000000000000000000fffffffffffffffffffffffe", hex.encode_str(out[..], @local))
+        try test.ok(sut.is_reduced(p_minus_1))
+        try test.not_ok(sut.is_reduced(p))
+    })
+
+    -- The exponents hold every value of a 4-bit window, so every power in
+    -- the table is picked at least once. Leading zero bytes do not change
+    -- the result. `exp_public()` gives the same power as `exp()`.
+    suite.test("exp", fun() {
+        let sut = bigmod.Modulus<1>.new([U64(1000003)])
+        let three = sut.to_mont([U64(3)])
+        let up = sut.exp(three, [U8(0x01), 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF][..])
+        let up_out = sut.from_mont(up)
+        try test.eq(U64(493901), up_out[0])
+        let down = sut.exp(three, [U8(0xFE), 0xDC, 0xBA, 0x98, 0x76, 0x54, 0x32, 0x10][..])
+        let down_out = sut.from_mont(down)
+        try test.eq(U64(179627), down_out[0])
+        let padded = sut.exp(three, [U8(0), 0, 200][..])
+        let padded_out = sut.from_mont(padded)
+        try test.eq(U64(333986), padded_out[0])
+        let zero = sut.exp(three, [U8(0)][..])
+        let zero_out = sut.from_mont(zero)
+        try test.eq(U64(1), zero_out[0])
+        let public = sut.exp_public(three, [U8(0x01), 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF][..])
+        let public_out = sut.from_mont(public)
+        try test.eq(U64(493901), public_out[0])
+    })
+
+    -- By Fermat, 2^(p - 1) is 1 modulo a prime p. With the prime of P-256
+    -- the exponent fills all four limbs.
+    suite.test("exp with a full-size exponent", fun() {
+        let @local = Arena()
+        let p = [U64(0xFFFF_FFFF_FFFF_FFFF), 0x0000_0000_FFFF_FFFF, 0x0000_0000_0000_0000, 0xFFFF_FFFF_0000_0001]
+        let sut = bigmod.Modulus<4>.new(p)
+        let p_minus_1 = try hex.decode_arr.<32>(
+            "ffffffff00000001000000000000000000000000fffffffffffffffffffffffe".as_bytes()) else { panic("not hex") }
+        let two = sut.to_mont([U64(2), 0, 0, 0])
+        let r = sut.exp(two, p_minus_1[..])
+        let r_out = sut.from_mont(r)
+        mut out = [32 of U8(0)]
+        bigmod.to_be(r_out, out[..])
+        try test.eq("0000000000000000000000000000000000000000000000000000000000000001", hex.encode_str(out[..], @local))
+    })
+
+    -- The bits go in from the top across limbs: 2^64 is the lowest bit of
+    -- the second limb, and a number may have more limbs than the modulus.
+    suite.test("reduce", fun() {
+        let sut = bigmod.Modulus<1>.new([U64(97)])
+        let small = sut.reduce([U64(1000)])
+        try test.eq(U64(30), small[0])
+        let two_64 = sut.reduce([U64(0), 1])
+        try test.eq(U64(61), two_64[0])
+        let two_128_plus_5 = sut.reduce([U64(5), 0, 1])
+        try test.eq(U64(40), two_128_plus_5[0])
+        let two_limbs = bigmod.Modulus<2>.new([U64(13), 1])
+        let wide = two_limbs.reduce([U64(12345), 0, 0, 256])
+        try test.eq(U64(0xFFFF_FFFF_FFF7_9B46), wide[0])
+        try test.eq(U64(0), wide[1])
+    })
+
+    -- `rem()` takes what a `Modulus` refuses: an even modulus, a power of
+    -- 2, and 1.
+    suite.test("rem", fun() {
+        let even = bigmod.rem([U64(1000)], [U64(12)])
+        try test.eq(U64(4), even[0])
+        let two_64 = bigmod.rem([U64(0), 1], [U64(10)])
+        try test.eq(U64(6), two_64[0])
+        let power_of_two = bigmod.rem([U64(7), 9, 5], [U64(0), 1])
+        try test.eq(U64(7), power_of_two[0])
+        try test.eq(U64(0), power_of_two[1])
+        let by_one = bigmod.rem([U64(1000)], [U64(1)])
+        try test.eq(U64(0), by_one[0])
+        let below = bigmod.rem([U64(5)], [U64(12)])
+        try test.eq(U64(5), below[0])
+    })
+
+    -- `reduce_once()` takes the modulus off exactly when the number is not
+    -- below it, the modulus itself included. A comparison that looked at
+    -- one limb only would get the numbers here wrong, because they differ
+    -- in the other limb. Zero has no inverse and gives zero.
+    suite.test("reduce_once, select and comparisons", fun() {
+        let sut = bigmod.Modulus<2>.new([U64(13), 1])
+        let above = sut.reduce_once([U64(20), 1])
+        try test.eq(U64(7), above[0])
+        try test.eq(U64(0), above[1])
+        let equal = sut.reduce_once([U64(13), 1])
+        try test.ok(bigmod.is_zero(equal))
+        let below = sut.reduce_once([U64(12), 1])
+        try test.eq(U64(12), below[0])
+        try test.eq(U64(1), below[1])
+        try test.ok(sut.is_reduced([U64(12), 1]))
+        try test.ok(sut.is_reduced([U64.max_value, 0]))
+        try test.not_ok(sut.is_reduced([U64(13), 1]))
+        try test.not_ok(sut.is_reduced([U64(0), 2]))
+        let first = bigmod.select(U64.max_value, [U64(1), 2], [U64(3), 4])
+        try test.ok(bigmod.eq(first, [U64(1), 2]))
+        let second = bigmod.select(0, [U64(1), 2], [U64(3), 4])
+        try test.ok(bigmod.eq(second, [U64(3), 4]))
+        try test.not_ok(bigmod.eq([U64(1), 2], [U64(1), 3]))
+        try test.not_ok(bigmod.eq([U64(1), 2], [U64(0), 2]))
+        try test.not_ok(bigmod.is_zero([U64(0), 1]))
+        try test.not_ok(bigmod.is_zero([U64(1), 0]))
+        let prime = bigmod.Modulus<1>.new([U64(97)])
+        let no_inverse = prime.inv_prime([U64(0)])
+        try test.eq(U64(0), no_inverse[0])
+    })
+
+    -- Nine bytes reach into the second limb, and the bytes come back in
+    -- the same order.
+    suite.test("bytes", fun() {
+        let @local = Arena()
+        let x = bigmod.from_be.<2>([U8(1), 2, 3, 4, 5, 6, 7, 8, 9][..])
+        try test.eq(U64(0x0203_0405_0607_0809), x[0])
+        try test.eq(U64(1), x[1])
+        mut out = [10 of U8(0)]
+        bigmod.to_be(x, out[..])
+        try test.eq("00010203040506070809", hex.encode_str(out[..], @local))
+    })
+
+    _ = suite.run()
+}

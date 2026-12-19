@@ -28,7 +28,8 @@ fun main() void {
     let sunscreen = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip \
         for the future, sunscreen would be it."
 
-    -- RFC 8439 section 2.1.1. The rest of the state is padding.
+    -- The values are from RFC 8439 section 2.1.1. The rest of the state is
+    -- padding.
     chacha_suite.test("quarter round mixes four words", fun() {
         mut s = [16 of U32(0)]
         s[0] = 0x1111_1111
@@ -42,7 +43,8 @@ fun main() void {
         try test.eq(U32(0x5881_c4bb), s[3])
     })
 
-    -- RFC 8439 section 2.2.1, a diagonal round on a full state.
+    -- The values are from RFC 8439 section 2.2.1, which runs one quarter
+    -- round on a diagonal of a full state.
     chacha_suite.test("quarter round leaves the other twelve words alone", fun() {
         mut s = [
             U32(0x8795_31e0), 0xc5ec_f37d, 0x5164_61b1, 0xc9a6_2f8a,
@@ -58,7 +60,8 @@ fun main() void {
         try test.eq(want[..], s[..])
     })
 
-    -- RFC 8439 section 2.3.2. Encrypting zeros yields the keystream itself.
+    -- The values are from RFC 8439 section 2.3.2. Encrypting zeros yields
+    -- the keystream itself.
     chacha_suite.test("block function", fun[stream_hex, key_x00_to_x1f]() {
         mut key = crypto.Key<32>.new(key_x00_to_x1f[..])
         let nonce = [U8(0x00), 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 0x4a, 0x00, 0x00, 0x00, 0x00]
@@ -69,8 +72,8 @@ fun main() void {
             stream_hex(&mut stream, 1, [64 of U8(0)][..]))
     })
 
-    -- RFC 8439 appendix A.1. Each vector flips one thing against the all-zero
-    -- baseline: the counter, one key byte, one nonce byte.
+    -- These are the vectors of RFC 8439 appendix A.1. The first is all zeros.
+    -- The others set the block counter, one key byte or one nonce byte.
     chacha_suite.test("keystream vectors", fun[stream_hex]() {
         let zeros = [64 of U8(0)][..]
         mut zero_key = crypto.Key<32>.new([32 of U8(0)][..])
@@ -110,7 +113,7 @@ fun main() void {
             stream_hex(&mut with_nonce_last_2, 0, zeros))
     })
 
-    -- RFC 8439 section 2.4.2.
+    -- The values are from RFC 8439 section 2.4.2.
     chacha_suite.test("happy path (chacha20)", fun[stream_hex, key_x00_to_x1f, sunscreen]() {
         mut key = crypto.Key<32>.new(key_x00_to_x1f[..])
         let nonce = [U8(0x00), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x4a, 0x00, 0x00, 0x00, 0x00]
@@ -123,8 +126,9 @@ fun main() void {
             stream_hex(&mut stream, 1, sunscreen))
     })
 
-    -- RFC 8439 appendix A.2, vectors 2 and 3. Vector 1 is the all-zero
-    -- keystream above. The block counter of 42 is the interesting part.
+    -- These are vectors 2 and 3 of RFC 8439 appendix A.2. Vector 1 is the
+    -- all-zero keystream above. The block counter of 42 is the interesting
+    -- part.
     chacha_suite.test("encryption vectors", fun[stream_hex]() {
         mut key_last_1_bytes = [32 of U8(0)]
         key_last_1_bytes[31] = 1
@@ -170,7 +174,7 @@ fun main() void {
             stream_hex(&mut jabberwocky_stream, 42, jabberwocky))
     })
 
-    -- draft-irtf-cfrg-xchacha-03 section 2.2.1.
+    -- The values are from draft-irtf-cfrg-xchacha-03 section 2.2.1.
     chacha_suite.test("hchacha20 derives the subkey", fun[key_x00_to_x1f]() {
         let @local = Arena()
         mut key = crypto.Key<32>.new(key_x00_to_x1f[..])
@@ -197,7 +201,7 @@ fun main() void {
         more like a long-legged fox. This highly elusive and skilled jumper is classified \
         with wolves, coyotes, jackals, and foxes in the taxonomic family Canidae."
 
-    -- draft-irtf-cfrg-xchacha-03 appendix A.3.2.1.
+    -- The values are from draft-irtf-cfrg-xchacha-03 appendix A.3.2.1.
     chacha_suite.test("happy path (xchacha20)",
         fun[stream_hex, key_x80_to_x9f, nonce_x40_to_x58, dhole]() {
         mut key = crypto.Key<32>.new(key_x80_to_x9f[..])
@@ -216,8 +220,8 @@ fun main() void {
             stream_hex(&mut stream, 0, dhole))
     })
 
-    -- draft-irtf-cfrg-xchacha-03 appendix A.3.2.2, the same message one
-    -- block later.
+    -- The values are from draft-irtf-cfrg-xchacha-03 appendix A.3.2.2. The
+    -- same message starts one block later.
     chacha_suite.test("xchacha20 starting at block 1",
         fun[stream_hex, key_x80_to_x9f, nonce_x40_to_x58, dhole]() {
         mut key = crypto.Key<32>.new(key_x80_to_x9f[..])
@@ -250,10 +254,28 @@ fun main() void {
         try test.ok(data.eq(sunscreen))
     })
 
+    -- A nonce gives 2^32 blocks, so the block of the last counter value
+    -- belongs to the stream. A stream that ends one block early would cut
+    -- the longest message of RFC 8439 short. The key and the nonce are the
+    -- ones of section 2.3.2, and the block is from Go's `x/crypto/chacha20`.
+    chacha_suite.test("the last block of a nonce", fun[key_x00_to_x1f]() {
+        let @local = Arena()
+        mut key = crypto.Key<32>.new(key_x00_to_x1f[..])
+        let nonce = [U8(0x00), 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 0x4a, 0x00, 0x00, 0x00, 0x00]
+        mut stream = chacha.ChaCha20.new(&key, nonce)
+        stream.state[12] = U32.max_value
+        mut block = [64 of U8(0)]
+        stream.xor(block[..])
+        try test.eq(
+            "ff2941b8d740f6cbb50936bf997ebd5218cb108dc53f41c64841d0218167430c\
+            a03b770ca74ccb642a28194d1dedd2ed13151e25ec5d7faeb6d060bfb7e6b146",
+            hex.encode_str(block[..], @local))
+    })
+
     -- The RFC vectors all go in with a single call. Here the sunscreen text
-    -- is fed in three pieces: the cut at 5 stops the stream inside the first
-    -- block, the piece from 5 to 70 runs across the block boundary at 64, and
-    -- the ciphertext must come out the same as in one call.
+    -- is fed in three pieces. The cut at 5 stops the stream inside the first
+    -- block, and the piece from 5 to 70 runs across the block boundary at 64.
+    -- The ciphertext must come out the same as in one call.
     chacha_suite.test("streaming equals one-shot", fun[key_x00_to_x1f, sunscreen]() {
         let @local = Arena()
         mut key = crypto.Key<32>.new(key_x00_to_x1f[..])

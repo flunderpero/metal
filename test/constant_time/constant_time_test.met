@@ -1,0 +1,308 @@
+--- # Constant time
+
+    This test checks whether the compiled crypto modules of std jump on a
+    secret or use one as a memory address.
+
+    Code that takes the same time for every secret does neither. The
+    source can be free of both while the binary is not: on x86-64 LLVM can
+    turn the masked table lookup of P-256 into a branch on 4 bits of the
+    private key. So each test runs the compiled operation under valgrind
+    with its secret marked, and valgrind reports every jump and every
+    memory address that is worked out from the secret.
+
+    Valgrind exists for Linux only. `just test-constant-time` runs this
+    there and is skipped elsewhere. On a Mac
+    `just linux-aarch64 run test-constant-time` and
+    `just linux-x86_64 run test-constant-time` run it in a container.
+
+    ## Public Jumps
+
+    Some jumps on a secret are meant to be there, because what they ask is
+    public: whether a private key is a valid one, or whether a result is
+    one that must be refused. Each test states how often one call jumps
+    like that, and fails on any other number of reports.
+
+    ## Shortcomings
+
+    - Only the number of reports is compared, not which jumps they are.
+      A change passes if it removes a public jump and adds a leaking one
+      that runs as often.
+    - The number depends on the compiler. An LLVM update can merge two
+      public jumps into one or split one, and a test then fails though
+      nothing leaks. The recipe then prints the log of valgrind, which
+      lists every reported instruction with its function and how often
+      it was reported. The number in the test is changed once each of
+      them is accounted for.
+    - Only Linux is checked. The binaries for macOS come from the same
+      compiler, but nothing looks at them.
+    - X25519, Ed25519, ML-KEM, Poly1305 and ChaCha20-Poly1305 are checked
+      at opt `fast` only. They are in `constant_time_fast_only_test.met`,
+      which says why.
+    - Argon2 has no test. Its memory addresses depend on the password.
+      The algorithm is made that way, and no implementation can avoid it.
+    - An instruction that takes longer for some numbers than for others,
+      as a division does, is not reported.
+    - Only what the tests run is checked. A jump on a path that none of
+      their secrets takes is not seen.
+    - ECDSA signing has no test. Each signature needs a fresh secret
+      number, and signing makes it inside the call, where a test cannot
+      mark it. The multiplication on the curve is the same one that
+      `public_key` runs. ---
+use std.test
+use std.crypto
+use std.rand
+use std.p256
+use std.p384
+use std.bigmod
+use std.aesgcm
+use std.blake2
+use local.valgrind.assert_constant_time
+use local.valgrind.mark_public
+
+fun main() void {
+    let @local = Arena()
+    let suite = test.Suite.new("constant time", @local)
+
+    -- Each of the three comparisons gets the value itself and values that
+    -- differ from it in the first byte, in the last byte and in every
+    -- byte. A comparison that stops at the first difference jumps on the
+    -- bytes that it compares. The bytes are random, so the compiler
+    -- cannot work out the results ahead of time.
+    --
+    -- Whether the two are equal is what the caller asked for, so that
+    -- answer is marked public before the test jumps on it.
+    suite.test("crypto.Digest.eq by the other digest", fun() {
+        mut system = rand.system()
+        mut same = [32 of U8(0)]
+        system.sfill(same[..])
+        mut first = same
+        first[0] = first[0] ^ 1
+        mut last = same
+        last[31] = last[31] ^ 1
+        mut every = same
+        for i in 0..32 {
+            every[i] = every[i] ^ 0xFF
+        }
+        let digest = crypto.Digest<32>.new(same)
+        let others = [same, first, last, every]
+        try assert_constant_time(others, 0, fun[digest](bytes [32]U8) U8 {
+            let other = crypto.Digest<32>.new(bytes)
+            mut equal = digest.eq(&other)
+            mark_public(&mut equal)
+            if equal { 1 } else { 0 }
+        })
+    })
+
+    suite.test("crypto.Key.eq by the other key", fun() {
+        mut system = rand.system()
+        mut same = [32 of U8(0)]
+        system.sfill(same[..])
+        mut first = same
+        first[0] = first[0] ^ 1
+        mut last = same
+        last[31] = last[31] ^ 1
+        mut every = same
+        for i in 0..32 {
+            every[i] = every[i] ^ 0xFF
+        }
+        let key = crypto.Key<32>.new(same[..])
+        let others = [same, first, last, every]
+        try assert_constant_time(others, 0, fun[&key](bytes [32]U8) U8 {
+            let other = crypto.Key<32>.new(bytes[..])
+            mut equal = key.eq(&other)
+            mark_public(&mut equal)
+            if equal { 1 } else { 0 }
+        })
+    })
+
+    -- This secret holds 48 of its 64 bytes, as a password would.
+    suite.test("crypto.Secret.eq by the other secret", fun() {
+        mut system = rand.system()
+        mut same = [48 of U8(0)]
+        system.sfill(same[..])
+        mut first = same
+        first[0] = first[0] ^ 1
+        mut last = same
+        last[47] = last[47] ^ 1
+        mut every = same
+        for i in 0..48 {
+            every[i] = every[i] ^ 0xFF
+        }
+        mut secret = crypto.Secret<64>.new()
+        try secret.write(same[..])
+        let others = [same, first, last, every]
+        try assert_constant_time(others, 0, fun[&secret](bytes [48]U8) U8 {
+            mut other = crypto.Secret<64>.new()
+            try other.write(bytes[..]) else { panic("does not fit") }
+            mut equal = secret.eq(&other)
+            mark_public(&mut equal)
+            if equal { 1 } else { 0 }
+        })
+    })
+
+    -- This runs the table lookup that LLVM can turn into a branch on
+    -- x86-64. The lookup takes 4 bits of the key at a time. Those bits are
+    -- zero nearly every time for `one` and never for the other two keys.
+    -- Zero is no private key, and neither is a number of all ones, which
+    -- is above the order of the curve.
+    --
+    -- This and the next three operations make three public jumps: whether
+    -- the key is zero, whether it is below the order of the curve, and
+    -- whether the result is the point at infinity.
+    suite.test("p256.public_key by private key", fun() {
+        mut one = [32 of U8(0)]
+        one[31] = 1
+        let keys = [one, [32 of U8(0x7F)], [32 of U8(0x55)]]
+        try assert_constant_time(keys, 3, fun(bytes [32]U8) U8 {
+            let key = crypto.Key<32>.new(bytes[..])
+            let public = try p256.public_key(&key) else { panic("not a private key") }
+            public[40]
+        })
+    })
+
+    suite.test("p256.shared_secret by private key", fun() {
+        mut one = [32 of U8(0)]
+        one[31] = 1
+        let keys = [one, [32 of U8(0x7F)], [32 of U8(0x55)]]
+        let peer_key = crypto.Key<32>.new([32 of U8(7)][..])
+        let peer = try p256.public_key(&peer_key)
+        try assert_constant_time(keys, 3, fun[peer](bytes [32]U8) U8 {
+            let key = crypto.Key<32>.new(bytes[..])
+            let shared = try p256.shared_secret(&key, peer[..]) else { panic("not a private key") }
+            shared.as_bytes()[0]
+        })
+    })
+
+    suite.test("p384.public_key by private key", fun() {
+        mut one = [48 of U8(0)]
+        one[47] = 1
+        let keys = [one, [48 of U8(0x7F)], [48 of U8(0x55)]]
+        try assert_constant_time(keys, 3, fun(bytes [48]U8) U8 {
+            let key = crypto.Key<48>.new(bytes[..])
+            let public = try p384.public_key(&key) else { panic("not a private key") }
+            public[40]
+        })
+    })
+
+    suite.test("p384.shared_secret by private key", fun() {
+        mut one = [48 of U8(0)]
+        one[47] = 1
+        let keys = [one, [48 of U8(0x7F)], [48 of U8(0x55)]]
+        let peer_key = crypto.Key<48>.new([48 of U8(7)][..])
+        let peer = try p384.public_key(&peer_key)
+        try assert_constant_time(keys, 3, fun[peer](bytes [48]U8) U8 {
+            let key = crypto.Key<48>.new(bytes[..])
+            let shared = try p384.shared_secret(&key, peer[..]) else { panic("not a private key") }
+            shared.as_bytes()[0]
+        })
+    })
+
+    -- RSA signs with a modulus of 32 limbs and a private exponent. `exp()`
+    -- takes the exponent 4 bits at a time. Those bits are zero all but the
+    -- first time for `top_bit` and never for the other two. An exponent of
+    -- zero would not do, since its power never leaves one.
+    suite.test("bigmod.Modulus<32>.exp by exponent", fun() {
+        mut top_bit = [32 of U8(0)]
+        top_bit[0] = 0x80
+        let exponents = [top_bit, [32 of U8(0xFF)], [32 of U8(0x55)]]
+        mut random = rand.PCG.new(1, 2)
+        mut m = [32 of U64(0)]
+        for i in 0..32 {
+            m[i] = random.u64()
+        }
+        -- A modulus is odd.
+        m[0] = m[0] | 1
+        let modulus = bigmod.Modulus<32>.new(m)
+        mut three = [32 of U64(0)]
+        three[0] = 3
+        let base = modulus.to_mont(three)
+        try assert_constant_time(exponents, 0, fun[modulus, base](exponent [32]U8) U8 {
+            let power = modulus.exp(base, exponent[..])
+            power[0].to_u8_wrapping()
+        })
+    })
+
+    -- RSA checks a private key with `rem()`: e * d must be 1 modulo p - 1,
+    -- and both the product and p - 1 are secret. A secret here is a number
+    -- of 64 limbs followed by a modulus of 32 limbs. The first modulus is
+    -- even, as p - 1 is. The second is odd, and the third fills only its
+    -- lowest limb.
+    --
+    -- One jump is public: whether the modulus is zero.
+    suite.test("bigmod.rem by number and modulus", fun() {
+        mut random = rand.PCG.new(1, 2)
+        mut even = [768 of U8(0)]
+        mut odd = [768 of U8(0)]
+        mut small = [768 of U8(0)]
+        for i in 0..768 {
+            even[i] = random.u64().to_u8_wrapping()
+            odd[i] = random.u64().to_u8_wrapping()
+            small[i] = random.u64().to_u8_wrapping()
+        }
+        even[767] = even[767] & 0xFE
+        odd[767] = odd[767] | 1
+        for i in 512..760 {
+            small[i] = 0
+        }
+        let secrets = [even, odd, small]
+        try assert_constant_time(secrets, 1, fun(bytes [768]U8) U8 {
+            let x = bigmod.from_be.<64>(bytes[0..512])
+            let m = bigmod.from_be.<32>(bytes[512..768])
+            let remainder = bigmod.rem(x, m)
+            remainder[0].to_u8_wrapping()
+        })
+    })
+
+    suite.test("aesgcm.AesGcm.new and encrypt by key", fun() {
+        let keys = [[32 of U8(0)], [32 of U8(0xFF)], [32 of U8(0x55)]]
+        let nonce = [12 of U8(1)]
+        let plaintext = [100 of U8(2)]
+        try assert_constant_time(keys, 0, fun[nonce, plaintext](bytes [32]U8) U8 {
+            let key = crypto.Key<32>.new(bytes[..])
+            let cipher = aesgcm.AesGcm<32>.new(&key)
+            mut out = [116 of U8(0)]
+            let sealed = cipher.encrypt(nonce, b"", plaintext[..], out[..])
+            sealed[110]
+        })
+    })
+
+    suite.test("aesgcm.AesGcm.encrypt by plaintext", fun() {
+        let plaintexts = [[100 of U8(0)], [100 of U8(0xFF)], [100 of U8(0x55)]]
+        let nonce = [12 of U8(1)]
+        let key = crypto.Key<32>.new([32 of U8(3)][..])
+        let cipher = aesgcm.AesGcm<32>.new(&key)
+        try assert_constant_time(plaintexts, 0, fun[&cipher, nonce](plaintext [100]U8) U8 {
+            mut out = [116 of U8(0)]
+            let sealed = cipher.encrypt(nonce, b"", plaintext[..], out[..])
+            sealed[110]
+        })
+    })
+
+    -- A keyed BLAKE2b is a message authentication code. The message is
+    -- longer than one block, so a block that is not the last one is hashed
+    -- too.
+    suite.test("blake2.Blake2b.new_keyed and digest by key", fun() {
+        let keys = [[32 of U8(0)], [32 of U8(0xFF)], [32 of U8(0x55)]]
+        let message = [200 of U8(2)]
+        try assert_constant_time(keys, 0, fun[message](bytes [32]U8) U8 {
+            mut key = crypto.Secret<64>.new()
+            try key.write(bytes[..]) else { panic("does not fit") }
+            mut hasher = blake2.Blake2b<32>.new_keyed(&key)
+            hasher.update(message[..])
+            let digest = hasher.digest()
+            digest.as_bytes()[0]
+        })
+    })
+
+    -- The message is the secret here. Argon2 hashes a password with
+    -- BLAKE2b before anything else.
+    suite.test("blake2.blake2b by message", fun() {
+        let messages = [[200 of U8(0)], [200 of U8(0xFF)], [200 of U8(0x55)]]
+        try assert_constant_time(messages, 0, fun(message [200]U8) U8 {
+            let digest = blake2.blake2b.<32>(message[..])
+            digest.as_bytes()[0]
+        })
+    })
+
+    _ = suite.run()
+}

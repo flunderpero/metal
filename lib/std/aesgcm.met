@@ -1,0 +1,279 @@
+use std.aead
+use std.aead.AeadErr
+use std.aes
+use std.ffi
+use std.crypto.Digest
+use std.crypto.Key
+
+--- This is AES-GCM (NIST SP 800-38D) with a 96-bit nonce and a 16-byte tag.
+
+    `key_size` is 16 for AES-128-GCM or 32 for AES-256-GCM. 24 works too.
+    GHASH multiplies in GF(2^128) without tables, so like `aes.AES` it
+    runs in constant time.
+
+    96 bits are too few to pick nonces at random. The chance of a repeat
+    grows with every message and is already too high after a few billion
+    of them. Use a counter as the nonce. A repeated nonce reveals the XOR
+    of the two plaintexts and also the GHASH key, which allows forging
+    tags.
+
+    A short-lived cipher should be created and used inside a
+    `mem.wipe_after()` call. ---
+pub nocopy struct AesGcm<key_size Int> {
+    cipher aes.AES<key_size>
+    --- The GHASH key E(K, 0^128) is kept as two big-endian words, high
+        word first. ---
+    h [2]U64
+}
+
+--- Return a cipher that holds the round keys of `key`.
+
+    Panic when `key_size` is not 16, 24 or 32. ---
+pub fun AesGcm.new(key &Key<key_size>) AesGcm<key_size> {
+    mut g = AesGcm<key_size>(aes.AES<key_size>.new(key), [U64(0), 0])
+    let h = g.cipher.encrypt_block([16 of U8(0)])
+    g.h[0] = be64(h[..], 0)
+    g.h[1] = be64(h[..], 8)
+    g
+}
+
+--- Encrypt `plaintext` into `out` and append the tag.
+
+    `nonce` must not have been used with this key before.
+
+    `aad` is the associated data. It is not encrypted, only covered by
+    the tag. Pass an empty slice if there is none.
+
+    `out` must have room for `plaintext.len + 16` bytes. It may
+    be the same slice as `plaintext`, which encrypts in place. Any
+    other overlap of `out` with `plaintext` or `aad` panics.
+
+    Return a slice of `out` containing the ciphertext and tag. ---
+pub fun AesGcm.encrypt(g &AesGcm, nonce [12]U8, aad []U8, plaintext []U8, out []mut U8) []U8 {
+    if out.len < plaintext.len + 16 {
+        panic("aead: out is too small for the ciphertext and the tag")
+    }
+    let tag = g.encrypt_detached(nonce, aad, plaintext, out[0..plaintext.len])
+    _ = out[plaintext.len..plaintext.len + 16].set(tag.as_bytes())
+    out[0..plaintext.len + 16]
+}
+
+--- Decrypt `ciphertext` followed by the tag into `out`.
+
+    `nonce` and `aad` must be the ones that were passed to `encrypt()`.
+
+    `out` must have room for `ciphertext.len - 16` bytes. It may
+    be the same slice as `ciphertext`, which decrypts in place. Any
+    other overlap of `out` with `ciphertext` or `aad` panics.
+
+    Return a slice of `out` containing the plaintext.
+
+    Fail with `AeadErr.bad_tag` when the tag does not match, and then `out`
+    is left as-is. ---
+pub fun AesGcm.decrypt(g &AesGcm, nonce [12]U8, aad []U8, ciphertext []U8, out []mut U8) ![]U8 {
+    -- A ciphertext shorter than a tag cannot end in one.
+    if ciphertext.len < 16 {
+        return AeadErr.bad_tag
+    }
+    let len = ciphertext.len - 16
+    mut tag_bytes = [16 of U8(0)]
+    _ = tag_bytes[..].set(ciphertext[len..])
+    let tag = Digest.new(tag_bytes)
+    try g.decrypt_detached(nonce, aad, ciphertext[0..len], &tag, out[0..len])
+    out[0..len]
+}
+
+--- Encrypt `plaintext` into `out` and return the 16-byte tag.
+
+    `nonce` must not have been used with this key before.
+
+    `aad` is the associated data, as in `encrypt()`. The caller keeps it
+    and the tag, and passes both to `decrypt_detached()`.
+
+    `out` must have room for `plaintext.len` bytes. It may be the same
+    slice as `plaintext`, which encrypts in place. Any other overlap of
+    `out` with `plaintext` or `aad` panics.
+
+    Panic for a plaintext longer than GCM allows, which is 2^36 - 32
+    bytes. ---
+pub fun AesGcm.encrypt_detached(
+    g &AesGcm, nonce [12]U8, aad []U8, plaintext []U8, out []mut U8) Digest<16> {
+    aead.assert_aliasing_rules(aad, plaintext, out)
+    let ciphertext = out[0..plaintext.len]
+    if not is_in_place(plaintext, out) {
+        _ = ciphertext.set(plaintext)
+    }
+    -- Counter 1 is kept for the tag, so the message starts at counter 2.
+    -- `xor_ctr()` panics when a plaintext is so long that the counters
+    -- run out.
+    _ = g.cipher.xor_ctr(nonce, 2, ciphertext)
+    g.tag(nonce, aad, ciphertext)
+}
+
+--- Check `tag`, then decrypt `ciphertext` into `out`.
+
+    `nonce`, `aad` and `tag` must be the ones from `encrypt_detached()`.
+
+    `out` must have room for `ciphertext.len` bytes. It may be the same
+    slice as `ciphertext`, which decrypts in place. Any other overlap of
+    `out` with `ciphertext` or `aad` panics.
+
+    Fail with `AeadErr.bad_tag` when the tag does not match, and then
+    `out` is left as it was. ---
+pub fun AesGcm.decrypt_detached(
+    g &AesGcm, nonce [12]U8, aad []U8, ciphertext []U8, tag &Digest<16>, out []mut U8) !void {
+    aead.assert_aliasing_rules(aad, ciphertext, out)
+    -- Nothing is decrypted before the tag matches. Only a match proves
+    -- that the ciphertext is what was sent.
+    let expected = g.tag(nonce, aad, ciphertext)
+    if not expected.eq(tag) {
+        return AeadErr.bad_tag
+    }
+    let plaintext = out[0..ciphertext.len]
+    if not is_in_place(ciphertext, out) {
+        _ = plaintext.set(ciphertext)
+    }
+    _ = g.cipher.xor_ctr(nonce, 2, plaintext)
+}
+
+--- Return the tag over `aad` and `ciphertext` (NIST SP 800-38D section 7.1). ---
+fun AesGcm.tag(g &AesGcm, nonce [12]U8, aad []U8, ciphertext []U8) Digest<16> {
+    mut y = [U64(0), 0]
+    ghash(&mut y, g.h, aad)
+    ghash(&mut y, g.h, ciphertext)
+    mut lengths = [16 of U8(0)]
+    put_be64(lengths[..], 0, aad.len.to_u64_wrapping() *% 8)
+    put_be64(lengths[..], 8, ciphertext.len.to_u64_wrapping() *% 8)
+    ghash(&mut y, g.h, lengths[..])
+    mut tag = [16 of U8(0)]
+    put_be64(tag[..], 0, y[0])
+    put_be64(tag[..], 8, y[1])
+    _ = g.cipher.xor_ctr(nonce, 1, tag[..])
+    Digest.new(tag)
+}
+
+--- Fold `data` into the GHASH state `y`: y = (y ^ block) * h per 16-byte block.
+
+    A final partial block is padded with zeros. Both `y` and `h` are two
+    big-endian words, high word first.
+
+    This is BearSSL's `ghash_ctmul64`. A 128-bit carry-less product is put
+    together from 64-bit ones with Karatsuba. `bmul64` gives only the low
+    half of a 64-bit product, so three products are for the low halves
+    and three on bit-reversed operands are for the high halves. The result
+    is reduced modulo x^128 + x^7 + x^2 + x + 1 in GCM's reflected bit
+    order. ---
+fun ghash(y &mut [2]U64, h [2]U64, data []U8) void {
+    let h1 = h[0]
+    let h0 = h[1]
+    let h0r = rev64(h0)
+    let h1r = rev64(h1)
+    let h2 = h0 ^ h1
+    let h2r = h0r ^ h1r
+    mut y1 = y[0]
+    mut y0 = y[1]
+    mut data = data
+    for data.len > 0 {
+        mut block = [16 of U8(0)]
+        let n = block[..].set(data)
+        data = data[n..]
+        y1 = y1 ^ be64(block[..], 0)
+        y0 = y0 ^ be64(block[..], 8)
+
+        let y0r = rev64(y0)
+        let y1r = rev64(y1)
+        let y2 = y0 ^ y1
+        let y2r = y0r ^ y1r
+
+        let z0 = bmul64(y0, h0)
+        let z1 = bmul64(y1, h1)
+        mut z2 = bmul64(y2, h2)
+        mut z0h = bmul64(y0r, h0r)
+        mut z1h = bmul64(y1r, h1r)
+        mut z2h = bmul64(y2r, h2r)
+        z2 = z2 ^ z0 ^ z1
+        z2h = z2h ^ z0h ^ z1h
+        z0h = rev64(z0h) >> 1
+        z1h = rev64(z1h) >> 1
+        z2h = rev64(z2h) >> 1
+
+        mut v0 = z0
+        mut v1 = z0h ^ z2
+        mut v2 = z1 ^ z2h
+        mut v3 = z1h
+
+        -- The product of two reflected polynomials comes out one bit short,
+        -- hence the shift by one before the reduction.
+        v3 = (v3 << 1) | (v2 >> 63)
+        v2 = (v2 << 1) | (v1 >> 63)
+        v1 = (v1 << 1) | (v0 >> 63)
+        v0 = v0 << 1
+
+        v2 = v2 ^ v0 ^ (v0 >> 1) ^ (v0 >> 2) ^ (v0 >> 7)
+        v1 = v1 ^ (v0 << 63) ^ (v0 << 62) ^ (v0 << 57)
+        v3 = v3 ^ v1 ^ (v1 >> 1) ^ (v1 >> 2) ^ (v1 >> 7)
+        v2 = v2 ^ (v1 << 63) ^ (v1 << 62) ^ (v1 << 57)
+
+        y0 = v2
+        y1 = v3
+    }
+    y[0] = y1
+    y[1] = y0
+}
+
+--- Return the low 64 bits of the carry-less product of `x` and `y`.
+
+    Each operand is split into four masks that keep every fourth bit. An
+    integer product of two such masks has its carries land in the three
+    unused bits above each used one. At most 15 ones meet at a bit, and a
+    sum of 15 does not reach past those three bits. Only the topmost used
+    bit can get a 16th one, and that carry leaves the word. Masking the
+    sums keeps the carry-free bits. ---
+fun bmul64(x U64, y U64) U64 {
+    let x0 = x & 0x1111_1111_1111_1111
+    let x1 = x & 0x2222_2222_2222_2222
+    let x2 = x & 0x4444_4444_4444_4444
+    let x3 = x & 0x8888_8888_8888_8888
+    let y0 = y & 0x1111_1111_1111_1111
+    let y1 = y & 0x2222_2222_2222_2222
+    let y2 = y & 0x4444_4444_4444_4444
+    let y3 = y & 0x8888_8888_8888_8888
+    let z0 = (x0 *% y0) ^ (x1 *% y3) ^ (x2 *% y2) ^ (x3 *% y1)
+    let z1 = (x0 *% y1) ^ (x1 *% y0) ^ (x2 *% y3) ^ (x3 *% y2)
+    let z2 = (x0 *% y2) ^ (x1 *% y1) ^ (x2 *% y0) ^ (x3 *% y3)
+    let z3 = (x0 *% y3) ^ (x1 *% y2) ^ (x2 *% y1) ^ (x3 *% y0)
+    (z0 & 0x1111_1111_1111_1111) | (z1 & 0x2222_2222_2222_2222) |
+        (z2 & 0x4444_4444_4444_4444) | (z3 & 0x8888_8888_8888_8888)
+}
+
+--- Reverse the order of the 64 bits. ---
+fun rev64(x U64) U64 {
+    mut x = x
+    x = ((x & 0x5555_5555_5555_5555) << 1) | ((x >> 1) & 0x5555_5555_5555_5555)
+    x = ((x & 0x3333_3333_3333_3333) << 2) | ((x >> 2) & 0x3333_3333_3333_3333)
+    x = ((x & 0x0F0F_0F0F_0F0F_0F0F) << 4) | ((x >> 4) & 0x0F0F_0F0F_0F0F_0F0F)
+    x = ((x & 0x00FF_00FF_00FF_00FF) << 8) | ((x >> 8) & 0x00FF_00FF_00FF_00FF)
+    x = ((x & 0x0000_FFFF_0000_FFFF) << 16) | ((x >> 16) & 0x0000_FFFF_0000_FFFF)
+    x.rotr(32)
+}
+
+--- Return whether `out` starts at the same address as `input`.
+
+    If so, the input is already in `out` and there is nothing to copy. ---
+fun is_in_place(input []U8, out []mut U8) Bool {
+    ffi.slice_ptr(input).as_u64() == ffi.slice_ptr_mut(out).as_u64()
+}
+
+fun be64(b []U8, i Int) U64 {
+    mut v = U64(0)
+    for j in 0..8 {
+        v = v << 8 | b[i + j].to_u64()
+    }
+    v
+}
+
+fun put_be64(b []mut U8, i Int, v U64) void {
+    for j in 0..8 {
+        b[i + j] = (v >> (56 - 8 * j).to_u64_wrapping()).to_u8_wrapping()
+    }
+}

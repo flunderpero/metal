@@ -1,11 +1,11 @@
 use std.crypto.Key
 
---- A ChaCha20 stream cipher (RFC 8439).
+--- This is a ChaCha20 stream cipher (RFC 8439).
 
     The stream is the same in both directions: `xor` encrypts plaintext and
-    decrypts ciphertext. It does not authenticate anything, so a tampered
-    ciphertext decrypts to garbage without any error. Prefer the AEAD
-    construction unless the stream itself is what you need.
+    decrypts ciphertext. The cipher does not authenticate anything, so a
+    tampered ciphertext decrypts to garbage without any error. Prefer the
+    AEAD construction unless the stream itself is what you need.
 
     A key and nonce pair must never be used for two messages. Both messages
     would be XORed with the same stream, and XORing the two ciphertexts then
@@ -14,21 +14,28 @@ use std.crypto.Key
     The state holds the key. A short-lived stream should be created and
     used inside a `mem.wipe_after()` call. ---
 pub nocopy struct ChaCha20 {
-    -- The RFC's 4x4 matrix: four constants, eight key words, the block
-    -- counter at 12 and three nonce words after it. Every block is the
-    -- rounds run over a copy of this, then the counter goes up by one.
+    --- This is the 4x4 matrix of the RFC: four constants, eight key words,
+        the block counter at 12 and three nonce words after it.
+
+        Every block is the rounds run over a copy of this matrix. Then the
+        counter goes up by one. ---
     state [16]U32
-    -- The keystream of the block generated last.
+    --- This is the keystream of the block that was generated last. ---
     block [64]U8
-    -- How many bytes of `block` have been used. 64 means a fresh block is
-    -- needed before the next byte.
+    --- This counts the used bytes of `block`.
+
+        64 means that a fresh block is needed before the next byte. ---
     block_pos Int
+    --- This is true once the block of the last counter value has been generated. ---
+    ended Bool
 }
 
 --- Apply the cipher stream to the given data.
 
-    Any number of calls of any size, the stream continues where the last
-    call stopped. ---
+    Calls can come in any number and any size. The stream continues where
+    the last call stopped.
+
+    Panic when the stream of one nonce runs out, which is after 256 GiB. ---
 pub fun ChaCha20.xor(c &mut ChaCha20, data []mut U8) void {
     mut data = data
     for data.len > 0 {
@@ -53,10 +60,10 @@ pub fun ChaCha20.new(key &Key<32>, nonce [12]U8) ChaCha20 {
     mut tail = [16 of U8(0)]
     _ = tail[4..].set(nonce[..])
     let state = init_state(key, tail)
-    ChaCha20(state, [64 of U8(0)], 64)
+    ChaCha20(state, [64 of U8(0)], 64, false)
 }
 
---- Create a XChaCha20 cipher with a 192-bit nonce.
+--- Create an XChaCha20 cipher with a 192-bit nonce.
 
     A nonce of this size makes random nonces safe: after 2^64 messages under
     one key the chance that two of them shared a nonce is about 2^-65. ---
@@ -67,11 +74,18 @@ pub fun ChaCha20.new_x(key &Key<32>, nonce [24]U8) ChaCha20 {
     _ = tail[8..].set(nonce[16..])
     let subkey = hchacha20(key, nonce[0..16])
     let state = init_state(&subkey, tail)
-    ChaCha20(state, [64 of U8(0)], 64)
+    ChaCha20(state, [64 of U8(0)], 64, false)
 }
 
---- Generate the keystream for the current counter and advance it. ---
+--- Generate the keystream block of the current counter, then advance the counter.
+
+    Panic when every counter value has had its block. ---
 fun ChaCha20.next_block(c &mut ChaCha20) void {
+    -- The counter must not wrap, or block 0 would be reissued and the stream
+    -- would repeat.
+    if c.ended {
+        panic("chacha20: the stream of one nonce ends after 256 GiB")
+    }
     mut x = c.state
     rounds(&mut x)
     -- Adding the input state back in is what makes the block one-way. The
@@ -84,9 +98,13 @@ fun ChaCha20.next_block(c &mut ChaCha20) void {
         c.block[4 * i + 2] = (w >> 16).to_u8_wrapping()
         c.block[4 * i + 3] = (w >> 24).to_u8_wrapping()
     }
-    -- The counter must not wrap: block 0 would be reissued and the stream
-    -- would repeat. This panics after 256 GiB under one nonce.
-    c.state[12] = c.state[12] + 1
+    -- The last counter value has no successor. Its block is still handed
+    -- out, and `ended` records that there is none after it.
+    if c.state[12] == U32.max_value {
+        c.ended = true
+    } else {
+        c.state[12] +%= 1
+    }
     c.block_pos = 0
 }
 
@@ -122,7 +140,8 @@ fun hchacha20(key &Key<32>, nonce []U8) Key<32> {
 fun init_state(key &Key<32>, tail [16]U8) [16]U32 {
     let key = key.as_bytes()
     mut s = unsafe [16 uninit U32]
-    -- The ASCII of "expand 32-byte k", read as four little-endian words.
+    -- These four words are the ASCII of "expand 32-byte k", read as
+    -- little-endian words.
     s[0] = 0x6170_7865
     s[1] = 0x3320_646e
     s[2] = 0x7962_2d32
@@ -142,7 +161,7 @@ fun init_state(key &Key<32>, tail [16]U8) [16]U32 {
     s
 }
 
---- The 20 rounds: ten times a column round followed by a diagonal round. ---
+--- Run the 20 rounds, which are ten times a column round followed by a diagonal round. ---
 fun rounds(s &mut [16]U32) void {
     for _ in 0..10 {
         quarter_round(s, 0, 4, 8, 12)
@@ -158,10 +177,10 @@ fun rounds(s &mut [16]U32) void {
 
 --- Mix four words of the state into each other.
 
-    Nothing in here may branch on, or index by, the data. The indices are
-    always literals at the call sites, so the running time is independent of
-    key and message. The additions must wrap, that overflow is part of the
-    mixing. ---
+    Nothing in here may branch on the data or use it as an index. The
+    indices are always literals at the call sites, so the running time is
+    independent of key and message. The additions must wrap, because that
+    overflow is part of the mixing. ---
 fun quarter_round(s &mut [16]U32, a Int, b Int, c Int, d Int) void {
     s[a] = s[a] +% s[b]
     s[d] = (s[d] ^ s[a]).rotl(16)

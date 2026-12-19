@@ -1,0 +1,103 @@
+use std.test
+use std.mlkem
+use std.hex
+use std.sha
+use std.fmt
+use std.crypto
+
+fun main() void {
+    let @local = Arena()
+    let suite = test.Suite.new("mlkem", @local)
+    -- The values below are from Go's crypto/internal/fips140/mlkem. Keys
+    -- and ciphertexts are compared through their SHA-256.
+    let seed_bytes = try hex.decode_arr.<64>(
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\
+        202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f".as_bytes()) else { panic("not hex") }
+    let m_bytes = try hex.decode_arr.<32>(
+        "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f".as_bytes()) else { panic("not hex") }
+
+    suite.test("happy path", fun[seed_bytes, m_bytes]() {
+        let @local = Arena()
+        let seed = crypto.Key<64>.new(seed_bytes[..])
+        let dk = mlkem.DecapsulationKey768.new(&seed)
+        let ek = dk.encapsulation_key()
+        let ek_bytes = ek.bytes()
+        let ek_digest = sha.sha256(ek_bytes[..])
+        try test.eq(
+            "0b7934c83125c788995e2ba6bd761e33046b3e40571be53e023309a29f398cc9",
+            fmt.to_str(ek_digest, @local))
+        let m = crypto.Key<32>.new(m_bytes[..])
+        mut ciphertext = [1088 of U8(0)]
+        let shared = ek.encapsulate_with(&m, ciphertext[..])
+        let ct_digest = sha.sha256(ciphertext[..])
+        try test.eq(
+            "1f16e217ad23771f7f72522c602dcf10cd1e2eea2648e72d29c1255a3949c33e",
+            fmt.to_str(ct_digest, @local))
+        try test.eq(
+            "ef91db44b6cd5b2c50f483481a3d6e2a08cc149764fcb8dc568851332da45ed9",
+            hex.encode_str(shared.as_bytes(), @local))
+        let decapsulated = try dk.decapsulate(ciphertext[..])
+        try test.eq(
+            "ef91db44b6cd5b2c50f483481a3d6e2a08cc149764fcb8dc568851332da45ed9",
+            hex.encode_str(decapsulated.as_bytes(), @local))
+    })
+
+    -- A ciphertext that was tampered with decapsulates to the implicit
+    -- rejection key, SHAKE256(z || ciphertext), and not to an error. A
+    -- decapsulation that gave the real key, or an error, would tell an
+    -- attacker which tampering went unnoticed.
+    suite.test("implicit rejection", fun[seed_bytes, m_bytes]() {
+        let @local = Arena()
+        let seed = crypto.Key<64>.new(seed_bytes[..])
+        let dk = mlkem.DecapsulationKey768.new(&seed)
+        let ek = dk.encapsulation_key()
+        let m = crypto.Key<32>.new(m_bytes[..])
+        mut ciphertext = [1088 of U8(0)]
+        _ = ek.encapsulate_with(&m, ciphertext[..])
+        ciphertext[0] = ciphertext[0] ^ 1
+        let rejected = try dk.decapsulate(ciphertext[..])
+        try test.eq(
+            "016b585c8abc901fa45387c496d0ed74332aa06501ace2bb65ab9f8458a35bfc",
+            hex.encode_str(rejected.as_bytes(), @local))
+    })
+
+    -- The encapsulation key is encoded and parsed again, as it is when it
+    -- travels to the other side. `encapsulate()` draws a random message
+    -- here, and the owner of the key still gets the same secret.
+    suite.test("round trip", fun[seed_bytes]() {
+        let seed = crypto.Key<64>.new(seed_bytes[..])
+        let dk = mlkem.DecapsulationKey768.new(&seed)
+        let ek = dk.encapsulation_key()
+        let ek_bytes = ek.bytes()
+        let parsed = try mlkem.EncapsulationKey768.new(ek_bytes[..])
+        let parsed_bytes = parsed.bytes()
+        try test.ok(parsed_bytes[..].eq(ek_bytes[..]))
+        mut ciphertext = [1088 of U8(0)]
+        let shared = parsed.encapsulate(ciphertext[..])
+        let decapsulated = try dk.decapsulate(ciphertext[..])
+        try test.ok(shared.eq(&decapsulated))
+    })
+
+    -- FIPS 203 asks to check that every coefficient of an encapsulation
+    -- key is below q. q - 1 is the largest one allowed. The first
+    -- coefficient is the low 12 bits of the first two bytes. It is set to
+    -- q = 0xD01 and then to q - 1.
+    suite.test("invalid inputs are refused", fun[seed_bytes]() {
+        let seed = crypto.Key<64>.new(seed_bytes[..])
+        let dk = mlkem.DecapsulationKey768.new(&seed)
+        let ek = dk.encapsulation_key()
+        mut ek_bytes = ek.bytes()
+        try test.err(mlkem.EncapsulationKey768.new(ek_bytes[0..1183]), mlkem.MlkemErr.invalid_encapsulation_key)
+        ek_bytes[0] = 0x01
+        ek_bytes[1] = (ek_bytes[1] & 0xF0) | 0x0D
+        try test.err(mlkem.EncapsulationKey768.new(ek_bytes[..]), mlkem.MlkemErr.invalid_encapsulation_key)
+        ek_bytes[0] = 0x00
+        let largest = try mlkem.EncapsulationKey768.new(ek_bytes[..])
+        let largest_bytes = largest.bytes()
+        try test.ok(largest_bytes[..].eq(ek_bytes[..]))
+        let short = [1087 of U8(0)]
+        try test.err(dk.decapsulate(short[..]), mlkem.MlkemErr.invalid_ciphertext)
+    })
+
+    _ = suite.run()
+}

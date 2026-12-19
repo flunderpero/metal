@@ -1,0 +1,268 @@
+use std.test
+use std.p256
+use std.nistec
+use std.hex
+use std.crypto
+
+fun main() void {
+    let @local = Arena()
+    let suite = test.Suite.new("p256", @local)
+    -- This is the key pair of RFC 6979 appendix A.2.5.
+    let rfc6979_private = try hex.decode_arr.<32>(
+        "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721".as_bytes()) else { panic("not hex") }
+    let rfc6979_public = try hex.decode_arr.<65>(
+        "0460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6\
+        7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299".as_bytes()) else { panic("not hex") }
+    -- SHA-256 of "sample" and the signature over it are from RFC 6979
+    -- appendix A.2.5.
+    let sample_digest = try hex.decode_arr.<32>(
+        "af2bdbe1aa9b6ec1e2ade1d694f41fc71a831d0268e9891562113d8a62add1bf".as_bytes()) else { panic("not hex") }
+    let sample_signature = try hex.decode_arr.<72>(
+        "3046022100efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716\
+        022100f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8".as_bytes()) else { panic("not hex") }
+
+    suite.test("happy path", fun[rfc6979_private, rfc6979_public, sample_digest, sample_signature]() {
+        let @local = Arena()
+        let key = crypto.Key<32>.new(rfc6979_private[..])
+        let public = try p256.public_key(&key)
+        try test.eq(
+            "0460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6\
+            7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299",
+            hex.encode_str(public[..], @local))
+        try test.ok(p256.verify(rfc6979_public[..], sample_digest[..], sample_signature[..]))
+    })
+
+    -- Without entropy the nonce is the one of RFC 6979, so the signatures
+    -- match the deterministic ones of Go's crypto/ecdsa. The s of "test"
+    -- has its top bit clear, so its integer needs no zero byte in front
+    -- and the encoding is a byte shorter. About one r or s in 256 starts
+    -- with a zero byte, which DER leaves out. A signature that kept it
+    -- would be refused by every strict verifier, this one included.
+    suite.test("deterministic signatures", fun[rfc6979_private, sample_digest]() {
+        let @local = Arena()
+        let key = crypto.Key<32>.new(rfc6979_private[..])
+        mut out = [72 of U8(0)]
+        let sample = try p256.sign_with(&key, sample_digest[..], "".as_bytes(), out[..])
+        try test.eq(
+            "3046022100efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716\
+            022100f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8",
+            hex.encode_str(sample, @local))
+        let test_digest = try hex.decode_arr.<32>(
+            "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08".as_bytes())
+        let test_signature = try p256.sign_with(&key, test_digest[..], "".as_bytes(), out[..])
+        try test.eq(
+            "3045022100f1abb023518351cd71d881567b1ea663ed3efcf6c5132b354f28d3b0b7d38367\
+            0220019f4113742a2b14bd25926b49c649155f267e60d3814b4c0cc84250e46f0083",
+            hex.encode_str(test_signature, @local))
+        let short_r_digest = try hex.decode_arr.<32>(
+            "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5005c".as_bytes())
+        let short_r = try p256.sign_with(&key, short_r_digest[..], "".as_bytes(), out[..])
+        try test.eq(
+            "3044021f27820a74e172759ef243df94a8e470d8f066d8b3b1747a76c8bfac2f83cb49\
+            022100d75b9239199ff534284ec11084d6e36ae1ad3f8d497a5b60a2f4cbc57f44f833",
+            hex.encode_str(short_r, @local))
+        let short_s_digest = try hex.decode_arr.<32>(
+            "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5000a".as_bytes())
+        let short_s = try p256.sign_with(&key, short_s_digest[..], "".as_bytes(), out[..])
+        try test.eq(
+            "304302204bcfa92bad11b82e226f736b352556216e6471e15417eb2477d6b63f9285a603\
+            021f5ad9d60acd4be3104dcda8e1b2b7327ff69d349d584d6ac86e85606d58248c",
+            hex.encode_str(short_s, @local))
+    })
+
+    -- Fresh randomness goes into every nonce, so two signatures over the
+    -- same digest differ, and both verify. So does one over a digest
+    -- longer than the order.
+    suite.test("randomized signatures", fun[rfc6979_private, rfc6979_public, sample_digest]() {
+        let key = crypto.Key<32>.new(rfc6979_private[..])
+        mut out1 = [72 of U8(0)]
+        mut out2 = [72 of U8(0)]
+        let signature1 = try p256.sign(&key, sample_digest[..], out1[..])
+        let signature2 = try p256.sign(&key, sample_digest[..], out2[..])
+        try test.not_ok(signature1.eq(signature2))
+        try test.ok(p256.verify(rfc6979_public[..], sample_digest[..], signature1))
+        try test.ok(p256.verify(rfc6979_public[..], sample_digest[..], signature2))
+        let long_digest = [64 of U8(0xAB)]
+        let long_signature = try p256.sign(&key, long_digest[..], out1[..])
+        try test.ok(p256.verify(rfc6979_public[..], long_digest[..], long_signature))
+        let zero = crypto.Key<32>.new([32 of U8(0)][..])
+        try test.err(p256.sign(&zero, sample_digest[..], out1[..]), nistec.EcErr.invalid_private_key)
+    })
+
+    -- The exchange of RFC 5903 section 8.1: both sides derive their public
+    -- keys and arrive at the same secret.
+    suite.test("ecdh", fun() {
+        let @local = Arena()
+        let i_bytes = try hex.decode_arr.<32>(
+            "c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433".as_bytes())
+        let r_bytes = try hex.decode_arr.<32>(
+            "c6ef9c5d78ae012a011164acb397ce2088685d8f06bf9be0b283ab46476bee53".as_bytes())
+        let i = crypto.Key<32>.new(i_bytes[..])
+        let r = crypto.Key<32>.new(r_bytes[..])
+        let gi = try p256.public_key(&i)
+        let gr = try p256.public_key(&r)
+        try test.eq(
+            "04dad0b65394221cf9b051e1feca5787d098dfe637fc90b9ef945d0c3772581180\
+            5271a0461cdb8252d61f1c456fa3e59ab1f45b33accf5f58389e0577b8990bb3",
+            hex.encode_str(gi[..], @local))
+        try test.eq(
+            "04d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf63\
+            56fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872ab",
+            hex.encode_str(gr[..], @local))
+        let gir = try p256.shared_secret(&i, gr[..])
+        let gri = try p256.shared_secret(&r, gi[..])
+        try test.eq(
+            "d6840f6b42f6edafd13116e0e12565202fef8e9ece7dce03812464d04b9442de",
+            hex.encode_str(gir.as_bytes(), @local))
+        try test.eq(
+            "d6840f6b42f6edafd13116e0e12565202fef8e9ece7dce03812464d04b9442de",
+            hex.encode_str(gri.as_bytes(), @local))
+    })
+
+    -- A private key must be from 1 to n - 1, so 0 and n are refused. The
+    -- key n - 1 acts as -1, so its public key is the generator mirrored:
+    -- the same x and p - y.
+    suite.test("private key range", fun() {
+        let @local = Arena()
+        let zero = crypto.Key<32>.new([32 of U8(0)][..])
+        try test.err(p256.public_key(&zero), nistec.EcErr.invalid_private_key)
+        let n_bytes = try hex.decode_arr.<32>(
+            "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551".as_bytes())
+        let n = crypto.Key<32>.new(n_bytes[..])
+        try test.err(p256.public_key(&n), nistec.EcErr.invalid_private_key)
+        let n_minus_1_bytes = try hex.decode_arr.<32>(
+            "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550".as_bytes())
+        let n_minus_1 = crypto.Key<32>.new(n_minus_1_bytes[..])
+        let public = try p256.public_key(&n_minus_1)
+        try test.eq(
+            "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296\
+            b01cbd1c01e58065711814b583f061e9d431cca994cea1313449bf97c840ae0a",
+            hex.encode_str(public[..], @local))
+    })
+
+    -- A peer point off the curve would let the peer learn the private key
+    -- bit by bit (invalid curve attack), so every malformed point is
+    -- refused before it is used.
+    suite.test("invalid peer points are refused", fun[rfc6979_private, rfc6979_public]() {
+        let key = crypto.Key<32>.new(rfc6979_private[..])
+        mut off_curve = rfc6979_public
+        off_curve[64] = off_curve[64] ^ 1
+        try test.err(p256.shared_secret(&key, off_curve[..]), nistec.EcErr.invalid_point)
+        mut compressed = rfc6979_public
+        compressed[0] = 2
+        try test.err(p256.shared_secret(&key, compressed[0..33]), nistec.EcErr.invalid_point)
+        let infinity = [U8(0)]
+        try test.err(p256.shared_secret(&key, infinity[..]), nistec.EcErr.invalid_point)
+        try test.err(p256.shared_secret(&key, rfc6979_public[0..64]), nistec.EcErr.invalid_point)
+        -- x = p is the same as x = 0 modulo p, but not a valid encoding.
+        let x_is_p = try hex.decode_arr.<65>(
+            "04ffffffff00000001000000000000000000000000ffffffffffffffffffffffff\
+            66485c780e2f83d72433bd5d84a06bb6541c2af31dae871728bf856a174f93f4".as_bytes())
+        try test.err(p256.shared_secret(&key, x_is_p[..]), nistec.EcErr.invalid_point)
+    })
+
+    -- A digest longer than the order is cut to its leftmost 32 bytes. The
+    -- signature over SHA-512 of "sample" is from RFC 6979 appendix A.2.5.
+    suite.test("a digest longer than the order", fun[rfc6979_public]() {
+        let digest = try hex.decode_arr.<64>(
+            "39a5e04aaff7455d9850c605364f514c11324ce64016960d23d5dc57d3ffd8f4\
+            9a739468ab8049bf18eef820cdb1ad6c9015f838556bc7fad4138b23fdf986c7".as_bytes())
+        let signature = try hex.decode_arr.<71>(
+            "30450221008496a60b5e9b47c825488827e0495b0e3fa109ec4568fd3f8d1097678eb97f00\
+            02202362ab1adbe2b8adf9cb9edab740ea6049c028114f2460f96554f61fae3302fe".as_bytes())
+        try test.ok(p256.verify(rfc6979_public[..], digest[..], signature[..]))
+    })
+
+    -- These signatures over SHA-256 of "123400" are from Project
+    -- Wycheproof. They reach cases that a random signature almost never
+    -- does. The x-coordinate of the nonce point is at or above the group
+    -- order about once in 2^130 signatures, and r is then that x minus the
+    -- order. When the two multiples that verification adds are the same
+    -- point, the sum is a doubling. An addition formula that cannot double
+    -- gives a wrong sum there. When the two are opposite, the sum is the
+    -- point at infinity, which has no x-coordinate to compare with r.
+    suite.test("rare cases of verification", fun() {
+        let digest = try hex.decode_arr.<32>(
+            "bb5a52f42f9c9261ed4361f59422a1e30036e7c32b270c8807a419feca605023".as_bytes())
+        let large_x_public = try hex.decode_arr.<65>(
+            "040ad99500288d466940031d72a9f5445a4d43784640855bf0a69874d2de5fe103\
+            c5011e6ef2c42dcd50d5d3d29f99ae6eba2c80c9244f4c5422f0979ff0c3ba5e".as_bytes())
+        let large_x = try hex.decode_arr.<55>(
+            "303502104319055358e8617b0c46353d039cdaab\
+            022100ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc63254e".as_bytes())
+        try test.ok(p256.verify(large_x_public[..], digest[..], large_x[..]))
+        -- This r is the same x without the reduction, so it is not below
+        -- the order.
+        let large_x_unreduced = try hex.decode_arr.<72>(
+            "3046022100ffffffff00000001000000000000000000000000fffffffffffffffffffffffc\
+            022100ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc63254e".as_bytes())
+        try test.not_ok(p256.verify(large_x_public[..], digest[..], large_x_unreduced[..]))
+        let doubling_public = try hex.decode_arr.<65>(
+            "045b812fd521aafa69835a849cce6fbdeb6983b442d2444fe70e134c027fc46963\
+            838a40f2a36092e9004e92d8d940cf5638550ce672ce8b8d4e15eba5499249e9".as_bytes())
+        let doubling = try hex.decode_arr.<71>(
+            "304502206f2347cab7dd76858fe0555ac3bc99048c4aacafdfb6bcbe05ea6c42c4934569\
+            022100bb726660235793aa9957a61e76e00c2c435109cf9a15dd624d53f4301047856b".as_bytes())
+        try test.ok(p256.verify(doubling_public[..], digest[..], doubling[..]))
+        -- The mirrored key makes the two multiples opposite points.
+        let mirrored_public = try hex.decode_arr.<65>(
+            "045b812fd521aafa69835a849cce6fbdeb6983b442d2444fe70e134c027fc46963\
+            7c75bf0c5c9f6d17ffb16d2726bf30a9c7aaf31a8d317472b1ea145ab66db616".as_bytes())
+        try test.not_ok(p256.verify(mirrored_public[..], digest[..], doubling[..]))
+        -- With r = 5 and s = 1 each integer is a single byte.
+        let small_public = try hex.decode_arr.<65>(
+            "04a71af64de5126a4a4e02b7922d66ce9415ce88a4c9d25514d91082c8725ac957\
+            5d47723c8fbe580bb369fec9c2665d8e30a435b9932645482e7c9f11e872296b".as_bytes())
+        let small = [U8(0x30), 0x06, 0x02, 0x01, 0x05, 0x02, 0x01, 0x01]
+        try test.ok(p256.verify(small_public[..], digest[..], small[..]))
+    })
+
+    -- A single flipped bit in the digest, r or s makes the signature
+    -- invalid, and so does another key.
+    suite.test("tampering is caught", fun[rfc6979_public, sample_digest, sample_signature]() {
+        mut digest = sample_digest
+        digest[31] = digest[31] ^ 1
+        try test.not_ok(p256.verify(rfc6979_public[..], digest[..], sample_signature[..]))
+        mut bad_r = sample_signature
+        bad_r[10] = bad_r[10] ^ 1
+        try test.not_ok(p256.verify(rfc6979_public[..], sample_digest[..], bad_r[..]))
+        mut bad_s = sample_signature
+        bad_s[71] = bad_s[71] ^ 1
+        try test.not_ok(p256.verify(rfc6979_public[..], sample_digest[..], bad_s[..]))
+        let other_key = crypto.Key<32>.new([32 of U8(7)][..])
+        let other_public = try p256.public_key(&other_key)
+        try test.not_ok(p256.verify(other_public[..], sample_digest[..], sample_signature[..]))
+    })
+
+    -- DER has one encoding per value, so a parser that takes anything else
+    -- accepts signatures that other implementations reject. Each of these
+    -- is the RFC signature or a minimal one, broken in one place.
+    suite.test("malformed signatures are refused", fun[rfc6979_public, sample_digest, sample_signature]() {
+        mut trailing = [73 of U8(0)]
+        _ = trailing[..].set(sample_signature[..])
+        try test.not_ok(p256.verify(rfc6979_public[..], sample_digest[..], trailing[..]))
+        mut long_length = [73 of U8(0)]
+        long_length[0] = 0x30
+        long_length[1] = 0x81
+        long_length[2] = 0x46
+        _ = long_length[3..].set(sample_signature[2..])
+        try test.not_ok(p256.verify(rfc6979_public[..], sample_digest[..], long_length[..]))
+        mut wrong_tag = sample_signature
+        wrong_tag[0] = 0x31
+        try test.not_ok(p256.verify(rfc6979_public[..], sample_digest[..], wrong_tag[..]))
+        let r_zero = [U8(0x30), 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x01]
+        try test.not_ok(p256.verify(rfc6979_public[..], sample_digest[..], r_zero[..]))
+        let r_negative = [U8(0x30), 0x06, 0x02, 0x01, 0x81, 0x02, 0x01, 0x01]
+        try test.not_ok(p256.verify(rfc6979_public[..], sample_digest[..], r_negative[..]))
+        let r_not_minimal = [U8(0x30), 0x07, 0x02, 0x02, 0x00, 0x01, 0x02, 0x01, 0x01]
+        try test.not_ok(p256.verify(rfc6979_public[..], sample_digest[..], r_not_minimal[..]))
+        -- s = n is not below the order. It must be refused, not reduced
+        -- to 0.
+        let s_is_n = try hex.decode_arr.<72>(
+            "3046022100efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716\
+            022100ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551".as_bytes())
+        try test.not_ok(p256.verify(rfc6979_public[..], sample_digest[..], s_is_n[..]))
+    })
+
+    _ = suite.run()
+}

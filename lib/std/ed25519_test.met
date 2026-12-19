@@ -1,0 +1,172 @@
+use std.test
+use std.ed25519
+use std.hex
+use std.crypto
+
+fun main() void {
+    let @local = Arena()
+    let suite = test.Suite.new("ed25519", @local)
+    -- This is TEST 1 of RFC 8032 section 7.1.
+    let test1_seed = try hex.decode_arr.<32>(
+        "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60".as_bytes()) else { panic("not hex") }
+    let test1_public = try hex.decode_arr.<32>(
+        "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a".as_bytes()) else { panic("not hex") }
+    let test1_signature = try hex.decode_arr.<64>(
+        "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155\
+        5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b".as_bytes()) else { panic("not hex") }
+
+    suite.test("happy path", fun[test1_seed, test1_public]() {
+        let @local = Arena()
+        let seed = crypto.Key<32>.new(test1_seed[..])
+        let key = ed25519.PrivateKey.new(&seed)
+        let public = key.public_key()
+        try test.eq(
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+            hex.encode_str(public[..], @local))
+        let signature = key.sign("".as_bytes())
+        try test.eq(
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155\
+            5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+            hex.encode_str(signature[..], @local))
+        try test.ok(ed25519.verify(test1_public[..], "".as_bytes(), signature[..]))
+    })
+
+    -- These are TEST 2, TEST 3 and TEST SHA(abc) of RFC 8032 section 7.1.
+    suite.test("known vectors", fun() {
+        let @local = Arena()
+        let seed2_bytes = try hex.decode_arr.<32>(
+            "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb".as_bytes())
+        let seed2 = crypto.Key<32>.new(seed2_bytes[..])
+        let key2 = ed25519.PrivateKey.new(&seed2)
+        let public2 = key2.public_key()
+        try test.eq(
+            "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            hex.encode_str(public2[..], @local))
+        let message2 = [U8(0x72)]
+        let signature2 = key2.sign(message2[..])
+        try test.eq(
+            "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da\
+            085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+            hex.encode_str(signature2[..], @local))
+        try test.ok(ed25519.verify(public2[..], message2[..], signature2[..]))
+
+        let seed3_bytes = try hex.decode_arr.<32>(
+            "c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7".as_bytes())
+        let seed3 = crypto.Key<32>.new(seed3_bytes[..])
+        let key3 = ed25519.PrivateKey.new(&seed3)
+        let public3 = key3.public_key()
+        try test.eq(
+            "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+            hex.encode_str(public3[..], @local))
+        let message3 = [U8(0xaf), 0x82]
+        let signature3 = key3.sign(message3[..])
+        try test.eq(
+            "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac\
+            18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a",
+            hex.encode_str(signature3[..], @local))
+        try test.ok(ed25519.verify(public3[..], message3[..], signature3[..]))
+
+        let seed_abc_bytes = try hex.decode_arr.<32>(
+            "833fe62409237b9d62ec77587520911e9a759cec1d19755b7da901b96dca3d42".as_bytes())
+        let seed_abc = crypto.Key<32>.new(seed_abc_bytes[..])
+        let key_abc = ed25519.PrivateKey.new(&seed_abc)
+        let public_abc = key_abc.public_key()
+        try test.eq(
+            "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf",
+            hex.encode_str(public_abc[..], @local))
+        let message_abc = try hex.decode_arr.<64>(
+            "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a\
+            2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f".as_bytes())
+        let signature_abc = key_abc.sign(message_abc[..])
+        try test.eq(
+            "dc2a4459e7369633a52b1bf277839a00201009a3efbf3ecb69bea2186c26b589\
+            09351fc9ac90b3ecfdfbc7c66431e0303dca179c138ac17ad9bef1177331a704",
+            hex.encode_str(signature_abc[..], @local))
+        try test.ok(ed25519.verify(public_abc[..], message_abc[..], signature_abc[..]))
+    })
+
+    -- The message is hashed twice, for the nonce and for the challenge.
+    -- Its 1023 bytes make each hash run over several SHA-512 blocks. The
+    -- expected signature is from Go's crypto/ed25519.
+    suite.test("a long message", fun() {
+        let @local = Arena()
+        let seed_bytes = try hex.decode_arr.<32>(
+            "f5e5767cf153319517630f226876b86c8160cc583bc013744c6bf255f5cc0ee5".as_bytes())
+        let seed = crypto.Key<32>.new(seed_bytes[..])
+        let key = ed25519.PrivateKey.new(&seed)
+        mut message = [1023 of U8(0)]
+        for i in 0..1023 {
+            message[i] = (7 * i).to_u8_wrapping()
+        }
+        let signature = key.sign(message[..])
+        try test.eq(
+            "75925a004d3a26308df95fdf0f8183644323abecf2f9cb5fdea867dc99b8c759\
+            c7b95510157cc977e94870ad279deab8a56bb1ba41a1a3acf65d68ba650c8707",
+            hex.encode_str(signature[..], @local))
+        let public = key.public_key()
+        try test.ok(ed25519.verify(public[..], message[..], signature[..]))
+    })
+
+    -- Another message makes the signature invalid, and so does a single
+    -- flipped bit in R, in S or in the public key.
+    suite.test("tampering is caught", fun[test1_public, test1_signature]() {
+        let message = [U8(1)]
+        try test.not_ok(ed25519.verify(test1_public[..], message[..], test1_signature[..]))
+        mut bad_r = test1_signature
+        bad_r[3] = bad_r[3] ^ 1
+        try test.not_ok(ed25519.verify(test1_public[..], "".as_bytes(), bad_r[..]))
+        mut bad_s = test1_signature
+        bad_s[40] = bad_s[40] ^ 1
+        try test.not_ok(ed25519.verify(test1_public[..], "".as_bytes(), bad_s[..]))
+        mut bad_key = test1_public
+        bad_key[5] = bad_key[5] ^ 1
+        try test.not_ok(ed25519.verify(bad_key[..], "".as_bytes(), test1_signature[..]))
+    })
+
+    -- S + L is the same scalar as S, so taking it would make a second
+    -- valid signature from a first one. Inputs of the wrong length are
+    -- not valid either.
+    suite.test("malformed signatures are refused", fun[test1_public, test1_signature]() {
+        try test.not_ok(ed25519.verify(test1_public[0..31], "".as_bytes(), test1_signature[..]))
+        try test.not_ok(ed25519.verify(test1_public[..], "".as_bytes(), test1_signature[0..63]))
+        mut s_plus_l = test1_signature
+        let s_plus_l_bytes = try hex.decode_arr.<32>(
+            "4c8c7872aa064e049dbb3013fbf29380d25bf5f0595bbe24655141438e7a101b".as_bytes())
+        _ = s_plus_l[32..].set(s_plus_l_bytes[..])
+        try test.not_ok(ed25519.verify(test1_public[..], "".as_bytes(), s_plus_l[..]))
+        -- This signature of "123400" is from Project Wycheproof. Its R is
+        -- the neutral element (0, 1) with the sign bit of its zero x set,
+        -- and its S is chosen so that [S]B - [k]A is the neutral element.
+        -- A verifier that ignores that sign bit accepts the signature.
+        let r_not_canonical = try hex.decode_arr.<64>(
+            "0100000000000000000000000000000000000000000000000000000000000080\
+            c803ee1f2342aa96ff698a393d1ab5e66f3eda101d6d120b394c3fd32c117d0a".as_bytes())
+        try test.not_ok(ed25519.verify(test1_public[..], "123400".as_bytes(), r_not_canonical[..]))
+    })
+
+    -- R = B with S = 1 is a valid signature of any message by the neutral
+    -- element (0, 1), since [1]B = B + [k](0, 1) for every k. Go's
+    -- crypto/ed25519 accepts it under all three encodings of (0, 1), but
+    -- only the first is canonical: a y of p + 1 is not reduced, and a zero
+    -- x must not have the sign bit set. No point has y = 2.
+    suite.test("public keys must be canonical", fun() {
+        let signature = try hex.decode_arr.<64>(
+            "5866666666666666666666666666666666666666666666666666666666666666\
+            0100000000000000000000000000000000000000000000000000000000000000".as_bytes())
+        let message = "any message".as_bytes()
+        mut neutral = [32 of U8(0)]
+        neutral[0] = 1
+        try test.ok(ed25519.verify(neutral[..], message, signature[..]))
+        let y_above_p = try hex.decode_arr.<32>(
+            "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f".as_bytes())
+        try test.not_ok(ed25519.verify(y_above_p[..], message, signature[..]))
+        mut negative_zero = neutral
+        negative_zero[31] = 0x80
+        try test.not_ok(ed25519.verify(negative_zero[..], message, signature[..]))
+        mut off_curve = [32 of U8(0)]
+        off_curve[0] = 2
+        try test.not_ok(ed25519.verify(off_curve[..], message, signature[..]))
+    })
+
+    _ = suite.run()
+}

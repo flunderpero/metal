@@ -2,17 +2,18 @@ use std.test
 use std.hmac
 use std.sha
 use std.fmt
+use std.hex
 use std.crypto
 
 fun main() void {
     let @local = Arena()
 
-    let suite = test.Suite.new("hmac256", @local)
+    let suite = test.Suite.new("hmac-sha256", @local)
     -- The longest key in the vectors below is 131 bytes.
     let hmac256hex = fun[@local](key []U8, data []U8) Str {
         mut secret = crypto.Secret<131>.new()
         try secret.write(key) else { panic("the key does not fit") }
-        let mac = hmac.hmac256.<sha.SHA256, 131>(&secret, data)
+        let mac = hmac.hmac(sha.SHA256.new, &secret, data)
         fmt.to_str(mac, @local)
     }
 
@@ -20,12 +21,14 @@ fun main() void {
         let @local = Arena()
         mut jefe = crypto.Secret<4>.new()
         try jefe.write("Jefe".as_bytes())
-        mut sut = hmac.HMAC256<sha.SHA256>.new(&jefe)
+        mut sut = hmac.HMAC.new(sha.SHA256.new, &jefe)
         sut.update("what do ya want for nothing?".as_bytes())
         try test.eq("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843", fmt.to_str(sut.digest(), @local))
+        let key = sut.digest_as_key()
+        try test.eq("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843", hex.encode_str(key.as_bytes(), @local))
     })
 
-    -- The test vectors of RFC 4231 section 4.
+    -- These are test cases 1, 2, 3 and 6 of RFC 4231 section 4.
     suite.test("known cases from spec", fun[hmac256hex]() {
         try test.eq(
             "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7",
@@ -65,4 +68,63 @@ fun main() void {
     })
 
     _ = suite.run()
+
+    let suite384 = test.Suite.new("hmac-sha384", @local)
+    let hmac384hex = fun[@local](key []U8, data []U8) Str {
+        mut secret = crypto.Secret<131>.new()
+        try secret.write(key) else { panic("the key does not fit") }
+        let mac = hmac.hmac(sha.SHA384.new, &secret, data)
+        fmt.to_str(mac, @local)
+    }
+
+    -- These are test cases 1, 2, 3 and 6 of RFC 4231 section 4.
+    suite384.test("known cases from spec", fun[hmac384hex]() {
+        try test.eq(
+            "afd03944d84895626b0825f4ab46907f15f9dadbe4101ec682aa034c7cebc59cfaea9ea9076ede7f4af152e8b2fa9cb6",
+            hmac384hex([20 of U8(0x0B)][..], "Hi There".as_bytes()))
+        try test.eq(
+            "af45d2e376484031617f78d2b58a6b1b9c7ef464f5a01b47e42ec3736322445e8e2240ca5e69e2c78b3239ecfab21649",
+            hmac384hex("Jefe".as_bytes(), "what do ya want for nothing?".as_bytes()))
+        try test.eq(
+            "88062608d3e6ad8a0aa2ace014c8a86f0aa635d947ac9febe83ef4e55966144b2a5ab39dc13814b94e3ab6e101a34f27",
+            hmac384hex([20 of U8(0xAA)][..], [50 of U8(0xDD)][..]))
+        try test.eq(
+            "4ece084485813e9088d2c63a041bc5b44f9ef1012a2b588f3cd11f05033ac4c60c2ef6ab4030fe8296248df163f44952",
+            hmac384hex(
+                [131 of U8(0xAA)][..],
+                "Test Using Larger Than Block-Size Key - Hash Key First".as_bytes()))
+    })
+
+    -- SHA-384 has 128-byte blocks, twice those of SHA-256, so a key is
+    -- hashed down only from 129 bytes on. A pad sized for 64-byte blocks
+    -- gets 65 to 128 wrong.
+    suite384.test("key length boundary", fun[hmac384hex]() {
+        try test.eq(
+            "7cbd978e10e1687dd0800eecbe336f3749e8b9d96cf1a97f877e33666abae17df79ae93147c37f9730343a1a9564d727",
+            hmac384hex([127 of U8(0xAA)][..], "Hi There".as_bytes()))
+        try test.eq(
+            "5617c36d768eff4cdb4b48c3a320023adfa5deed39a88d75a739918c36338d6afe214107be6e51595c2f29d647bde45f",
+            hmac384hex([128 of U8(0xAA)][..], "Hi There".as_bytes()))
+        try test.eq(
+            "a956933366648c218fd998d3117c6a71e32613e90743c3b854a8cc33e21684458fb9d43840e8e20ccd238b1c41c7d99c",
+            hmac384hex([129 of U8(0xAA)][..], "Hi There".as_bytes()))
+    })
+
+    _ = suite384.run()
+
+    let suite512 = test.Suite.new("hmac-sha512", @local)
+
+    -- This is RFC 4231 test case 6. SHA-512 has the same block length as
+    -- SHA-384, so one vector is enough to show that SHA-512 fits HMAC.
+    suite512.test("known case from spec", fun() {
+        let @local = Arena()
+        mut key = crypto.Secret<131>.new()
+        try key.write([131 of U8(0xAA)][..])
+        let mac = hmac.hmac(sha.SHA512.new, &key, "Test Using Larger Than Block-Size Key - Hash Key First".as_bytes())
+        try test.eq(
+            "80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f3526b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598",
+            fmt.to_str(mac, @local))
+    })
+
+    _ = suite512.run()
 }

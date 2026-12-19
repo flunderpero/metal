@@ -62,6 +62,12 @@ jobs:
           clean: ${{ runner.environment == 'github-hosted' }}
       - uses: ./.github/actions/setup
 
+      # The constant time test of `just test` runs under valgrind, which
+      # exists for Linux only.
+      - name: Install valgrind
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y valgrind libc6-dbg
+
       - name: just test ${{ matrix.opt }}
         run: just test ${{ matrix.opt }}
 

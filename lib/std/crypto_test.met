@@ -18,6 +18,14 @@ fun main() void {
         try test.ok(a.eq(&same))
         try test.not_ok(a.eq(&other))
     })
+
+    -- This catches a view that is shorter than the key. Every function that
+    -- takes a secret would then see only part of the key.
+    key_suite.test("as_secret", fun() {
+        let sut = crypto.Key<4>.new([U8(1), 2, 3, 4][..])
+        let secret = sut.as_secret()
+        try test.eq([U8(1), 2, 3, 4][..], secret.as_bytes())
+    })
     _ = key_suite.run()
 
     let secret_suite = test.Suite.new("Secret", @local)
