@@ -10472,18 +10472,18 @@ test.met:1:24: enum associated value must be a constant expression
                            ^^^^^^^^^^^^^^
 ```
 
-**An associated value cannot create an arena**
+**Creating an arena as an associated value is an error**
 
-Every other construction is built from its arguments, so it stands in the
-variant table as long as they do. An arena is created where it is written,
-and the table exists before anything runs.
+`x(Arena())` is an error, and it is reported once. An arena is created with
+`let @name = Arena()` and nowhere else, and an enum has no place for a `let`.
+The value is not reported a second time for not being a constant.
 
 ```metall module
 enum C(a Arena) U8 = x(Arena())
 ```
 
 ```error
-test.met:1:24: enum associated value must be a constant expression
+test.met:1:24: an arena cannot be created without a name: write `let @name = Arena()`
     enum C(a Arena) U8 = x(Arena())
                            ^^^^^^^
 ```
@@ -15086,6 +15086,161 @@ test.met:2:14: allocator binding '@a' must be initialized with an allocator, got
     }
 ```
 
+**Giving `Arena()` an argument is an error, and the argument is still checked**
+
+`Arena` takes no arguments, which is the first report. `nope` does not exist
+and is reported as well: what is written inside an argument is checked whatever
+it is an argument of.
+
+```metall module
+fun main() void {
+    let @a = Arena(nope)
+}
+```
+
+```error
+test.met:2:14: expected 0 arguments, got 1
+    fun main() void {
+        let @a = Arena(nope)
+                 ^^^^^^^^^^^
+    }
+
+test.met:2:20: unknown identifier: nope
+    fun main() void {
+        let @a = Arena(nope)
+                       ^^^^
+    }
+```
+
+**Passing `Arena()` as an argument is an error**
+
+```metall module
+fun fill(@a Arena) void {}
+
+fun main() void {
+    fill(Arena())
+}
+```
+
+```error
+test.met:4:10: an arena cannot be created without a name: write `let @name = Arena()`
+    fun main() void {
+        fill(Arena())
+             ^^^^^^^
+    }
+```
+
+**Building a struct from `Arena()` is an error**
+
+```metall module
+struct Holder {
+    @a Arena
+    n Int
+}
+
+fun main() void {
+    let h = Holder(Arena(), 1)
+}
+```
+
+```error
+test.met:7:20: an arena cannot be created without a name: write `let @name = Arena()`
+    fun main() void {
+        let h = Holder(Arena(), 1)
+                       ^^^^^^^
+    }
+```
+
+**`Arena()` on the right side of `and` is an error**
+
+`fill(Arena())` is an error here like anywhere else. This is the form the rule
+is there for: the right side of `and` runs only when `c` holds. An arena
+created there would be destroyed at the end of `skip` also when it was never
+created.
+
+```metall module
+fun fill(@a Arena) Bool {
+    true
+}
+
+fun skip(c Bool) void {
+    _ = c and fill(Arena())
+}
+
+fun main() void {}
+```
+
+```error
+test.met:6:20: an arena cannot be created without a name: write `let @name = Arena()`
+    fun skip(c Bool) void {
+        _ = c and fill(Arena())
+                       ^^^^^^^
+    }
+```
+
+**`Arena()` inside a larger initializer of `let @a` is an error**
+
+The `Arena()` in the `if` branch is an error. Only an `Arena()` that is the
+whole initializer of a `let` gets a name, and the initializer of `@a` is the
+`if`.
+
+```metall module
+fun pick(c Bool) void {
+    let @b = Arena()
+    let @a = if c { Arena() } else { @b }
+}
+
+fun main() void {}
+```
+
+```error
+test.met:3:21: an arena cannot be created without a name: write `let @name = Arena()`
+        let @b = Arena()
+        let @a = if c { Arena() } else { @b }
+                        ^^^^^^^
+    }
+```
+
+**`let x = Arena()` is an error about the name alone**
+
+`x` has to be written `@x`, and that is the only report. The `Arena()` is the
+whole initializer of a `let`, so it is not reported as an arena without a name
+on top.
+
+```metall module
+fun main() void {
+    let x = Arena()
+}
+```
+
+```error
+test.met:2:5: allocators must be bound to an @-identifier (e.g. `let @x = ...`)
+    fun main() void {
+        let x = Arena()
+        ^^^^^^^^^^^^^^^
+    }
+```
+
+**`let x ?Arena = Arena()` is an error about the name alone**
+
+`x` has to be written `@x`, and that is the only report. The telling part is
+the annotation: an `Arena` fits a `?Arena` like every value fits its optional,
+so `Arena()` is not reported as a type mismatch in front of the real error.
+
+```metall module
+fun main() void {
+    let x ?Arena = Arena()
+}
+```
+
+```error
+test.met:2:5: allocators must be bound to an @-identifier (e.g. `let @x = ...`)
+    fun main() void {
+        let x ?Arena = Arena()
+        ^^^^^^^^^^^^^^^^^^^^^^
+    }
+```
+
 **Allocator must be bound to an @-identifier**
 
 ```metall
@@ -15184,6 +15339,23 @@ fun main() void {}
 test.met:1:1: an allocator cannot be a module-level constant: create it inside a function
     let a = Arena()
     ^^^^^^^^^^^^^^^
+```
+
+**A module-level `let a ?Arena = Arena()` is an error about the allocator alone**
+
+The allocator at module level is the only report. `Arena()` fits the declared
+`?Arena`, so there is no type mismatch in front of it.
+
+```metall module
+let a ?Arena = Arena()
+
+fun main() void {}
+```
+
+```error
+test.met:1:1: an allocator cannot be a module-level constant: create it inside a function
+    let a ?Arena = Arena()
+    ^^^^^^^^^^^^^^^^^^^^^^
 ```
 
 **Allocator param must be an @-identifier**
@@ -15312,13 +15484,14 @@ test.met:1:11: cannot return an allocator from a function
 **A body is still checked when the return type is an error**
 
 `make` is left with no return type, so its last line is compared against
-nothing and `Arena()` is not reported. The misspelled name above it has
+nothing and `@a` is not reported. The misspelled name above it has
 nothing to do with the return type and is reported like any other.
 
 ```metall module
 fun make() Arena {
     let n = mising_size
-    Arena()
+    let @a = Arena()
+    @a
 }
 ```
 
@@ -15332,7 +15505,7 @@ test.met:2:13: unknown identifier: mising_size
     fun make() Arena {
         let n = mising_size
                 ^^^^^^^^^^^
-        Arena()
+        let @a = Arena()
 ```
 
 ## Format strings

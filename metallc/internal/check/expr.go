@@ -226,7 +226,13 @@ func (c *Checker) checkExpr(e hir.Expr, hint *types.Type) (*types.Type, bool) { 
 	case *hir.Defer:
 		return c.checkDefer(e)
 	case *hir.AllocatorLet:
-		got, ok := c.check(e.Value, nil)
+		var got *types.Type
+		var ok bool
+		if c.isArenaCreation(e.Value) {
+			got, ok = c.checkArenaCreation(e.Value, nil)
+		} else {
+			got, ok = c.check(e.Value, nil)
+		}
 		if ok && !holdsAllocator(got) {
 			c.errorf(e.Value, "allocator binding '%s' must be initialized with an allocator, got %s", e.Name, got)
 			got, ok = c.reg.Error, false
@@ -244,6 +250,65 @@ func (c *Checker) checkExpr(e hir.Expr, hint *types.Type) (*types.Type, bool) { 
 	}
 }
 
+// Report whether an expression is `Arena()`, the creation of an arena.
+//
+// A `let` asks this about its initializer before it checks it. Nothing is
+// reported and nothing is recorded: the type name is only looked up, so a name
+// that does not exist is reported once, by the check that follows.
+func (c *Checker) isArenaCreation(e hir.Expr) bool {
+	construct, isConstruct := e.(*hir.Construct)
+	if !isConstruct {
+		return false
+	}
+	named, isNamed := construct.Type.(*hir.NamedType)
+	if !isNamed || len(named.TypeArgs) > 0 {
+		return false
+	}
+	b, bound := c.scope.lookup(named.Name)
+	if !bound {
+		return false
+	}
+	_, isArena := b.Type.Kind.(types.AllocatorType)
+	return isArena
+}
+
+// Type an `Arena()` that is the whole initializer of a `let`.
+//
+// This is the one place where an arena may be created, so every arena has a
+// name and lives as long as the block of its `let`:
+//
+//	let @a = Arena()     -- typed here
+//	fill(Arena())        -- an error, reported by checkConstruct
+//
+// The general check reports every `Arena()` it meets, so this one does not go
+// through it. What the general check does for a construction is done here by
+// hand: the type and the construction are recorded, every argument is checked,
+// and the arena is wrapped into the union that the `let` declares, if any.
+//
+// Whether the name may hold an arena is for each kind of `let` to say.
+func (c *Checker) checkArenaCreation(value hir.Expr, hint *types.Type) (*types.Type, bool) {
+	construct, isConstruct := value.(*hir.Construct)
+	if !isConstruct {
+		panic(base.Errorf("an arena creation is a construction, got %T", value))
+	}
+	t, ok := c.resolveType(construct.Type)
+	if len(construct.Args) != 0 {
+		c.errorf(construct, "expected 0 arguments, got %d", len(construct.Args))
+	}
+	for _, a := range construct.Args {
+		_, _ = c.check(a.Value, nil)
+	}
+	c.info.Constructs[construct] = &CheckedConstruct{Form: ConstructArena, Args: nil, Eval: nil}
+	c.info.Types[value] = t
+	if !ok {
+		return t, false
+	}
+	if hint != nil {
+		return c.resolveUnionAutoWrap(value, t, hint), true
+	}
+	return t, true
+}
+
 // checkLet types `let x = v` against the declared type, if any, and holds the
 // binding to the rules a name must satisfy: an allocator is @-bound, and a
 // nocopy value has exactly one owner.
@@ -253,7 +318,13 @@ func (c *Checker) checkExpr(e hir.Expr, hint *types.Type) (*types.Type, bool) { 
 // type on instead of reporting an unknown name.
 func (c *Checker) checkLet(e *hir.Let) (*types.Type, bool) {
 	want, wantOK := c.resolveOptType(e.Type)
-	got, ok := c.check(e.Value, want)
+	var got *types.Type
+	var ok bool
+	if c.isArenaCreation(e.Value) {
+		got, ok = c.checkArenaCreation(e.Value, want)
+	} else {
+		got, ok = c.check(e.Value, want)
+	}
 	// A written annotation is the binding's type even where the value is in
 	// error, so every later read of the name sees what the author declared and
 	// is held to it. Without one the value's type binds. An annotation stands
@@ -1388,13 +1459,11 @@ func (c *Checker) checkConstruct( //nolint:funlen,gocyclo // one case per constr
 	}
 	switch k := t.Kind.(type) {
 	case types.AllocatorType:
-		// `Arena()` builds a fresh arena. MIR lowering arms its destroy at
-		// the enclosing scope's exits.
-		if len(e.Args) != 0 {
-			c.errorf(e, "expected 0 arguments, got %d", len(e.Args))
-		}
-		c.info.Constructs[e] = &CheckedConstruct{Form: ConstructArena, Args: nil, Eval: nil}
-		return t, true
+		// An arena is created by a `let`, which types an `Arena()` that is
+		// its whole initializer itself (checkArenaCreation). One that arrives
+		// here stands somewhere else.
+		c.errorf(e, "an arena cannot be created without a name: write `let @name = Arena()`")
+		return t, false
 	case types.IntType, types.FloatType:
 		// Rune carries an invariant a raw integer does not, that it is a
 		// valid code point, so the prelude builds one through a named

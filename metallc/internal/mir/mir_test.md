@@ -292,7 +292,7 @@ Fun(name="test.main",return=void,main=true)
       args[2]=BoolConst(value=true): Bool
 
 Fun(name="__const_init",return=void)
-  body=Block()
+  body=Block(scope=true)
     exprs[0]=Store()
       place=GlobalPlace(): Int
         global=Global(name="test.one",type=Int)
@@ -321,7 +321,7 @@ Fun(name="test.get",return=&Option<Int>)
         global=Global(name="test.nothing",type=Option<Int>)
 
 Fun(name="__const_init",return=void)
-  body=Block()
+  body=Block(scope=true)
     exprs[0]=Store()
       place=GlobalPlace(): Option<Int>
         global=Global(name="test.nothing",type=Option<Int>)
@@ -1959,7 +1959,7 @@ Fun(name="test.main",return=void,main=true)
               global=Global(name="test.base",type=P)
 
 Fun(name="__const_init",return=void)
-  body=Block()
+  body=Block(scope=true)
     exprs[0]=Store()
       place=GlobalPlace(): P
         global=Global(name="test.base",type=P)
@@ -1999,7 +1999,7 @@ Fun(name="test.main",return=void,main=true)
             index=IntConst(value=1): Int
 
 Fun(name="__const_init",return=void)
-  body=Block()
+  body=Block(scope=true)
     exprs[0]=Store()
       place=GlobalPlace(): [3]Int
         global=Global(name="test.table",type=[3]Int)
@@ -2036,7 +2036,7 @@ Fun(name="test.main",return=void,main=true)
             global=Global(name="test.one",type=Int)
 
 Fun(name="__const_init",return=void)
-  body=Block()
+  body=Block(scope=true)
     exprs[0]=Store()
       place=GlobalPlace(): Int
         global=Global(name="test.one",type=Int)
@@ -3325,6 +3325,52 @@ Fun(name="test.pick",return=Int)
     exprs[4]=Load(): Int
       place=LocalPlace(): Int
         local=Local(index=4,name="__f2",type=Int)
+```
+
+**An arena written between two defers is destroyed after both**
+
+The cleanup of `f` is `exprs[1]` to `exprs[3]`: the `defer` that prints 2, the
+`defer` that prints 1, and then the `ArenaDestroy`. The first `defer` was
+written before `let @a`, and it still runs before the destroy.
+
+```metall module
+fun f() void {
+    defer { DebugIntern.print_int(1) }
+    let @a = Arena()
+    defer { DebugIntern.print_int(2) }
+}
+```
+
+```mir
+Fun(name="test.f",return=void)
+  locals[0]=Local(name="@a",type=Allocator)
+  locals[1]=Local(index=1,name="__f0",type=Allocator)
+  body=Block(scope=true)
+    exprs[0]=Store()
+      place=LocalPlace(): Allocator
+        local=Local(name="@a",type=Allocator)
+      value=Block(): Allocator
+        exprs[0]=Store()
+          place=LocalPlace(): Allocator
+            local=Local(index=1,name="__f0",type=Allocator)
+          value=ArenaCreate(): Allocator
+        exprs[1]=Load(): Allocator
+          place=LocalPlace(): Allocator
+            local=Local(index=1,name="__f0",type=Allocator)
+    exprs[1]=Block(scope=true)
+      exprs[0]=Call(fun=DebugIntern.print_int)
+        args[0]=IntConst(value=2): Int
+        args[1]=IntConst(value=1): Int
+        args[2]=BoolConst(value=true): Bool
+    exprs[2]=Block(scope=true)
+      exprs[0]=Call(fun=DebugIntern.print_int)
+        args[0]=IntConst(value=1): Int
+        args[1]=IntConst(value=1): Int
+        args[2]=BoolConst(value=true): Bool
+    exprs[3]=ArenaDestroy()
+      arena=Load(): Allocator
+        place=LocalPlace(): Allocator
+          local=Local(index=1,name="__f0",type=Allocator)
 ```
 
 **`@a.new` is an allocation node whose value is the reference it yields**

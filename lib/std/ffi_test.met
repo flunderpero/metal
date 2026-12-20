@@ -16,7 +16,7 @@ fun main() void {
             _ = fs.write_file(fs.Path.from_str("/tmp/ffi_test.met.file"), "hello".as_bytes())
         }
         let f = ffi.fun_ptr(hello)
-        f.call()
+        unsafe f.call()
         let read = try fs.read_file(fs.Path.from_str("/tmp/ffi_test.met.file"), @local)
         try test.eq("hello".as_bytes(), read) 
     })
@@ -27,7 +27,7 @@ fun main() void {
             value.* = "hello"
         }
         let f = ffi.fun_ptr(hello)
-        f.call()
+        unsafe f.call()
         try test.eq("hello", value)
     })
     _ = fun_ptr_suite.run()

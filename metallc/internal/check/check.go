@@ -1967,7 +1967,13 @@ func (c *Checker) checkAllocatorNaming(at hir.Node, name string, atName bool, t 
 // reporting an unknown name, and still counts what the type states around it.
 func (c *Checker) declareGlobalLet(d *hir.GlobalLet) {
 	want, _ := c.resolveOptType(d.Type)
-	got, ok := c.check(d.Value, want)
+	var got *types.Type
+	var ok bool
+	if c.isArenaCreation(d.Value) {
+		got, ok = c.checkArenaCreation(d.Value, want)
+	} else {
+		got, ok = c.check(d.Value, want)
+	}
 	// A written type is the constant's type even where the value is in error,
 	// exactly as a local let's is, so every read of the name is held to what
 	// the author declared.

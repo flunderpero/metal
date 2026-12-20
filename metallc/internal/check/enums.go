@@ -336,12 +336,9 @@ func (c *Checker) checkConstAssocValue(e hir.Expr) foldOutcome {
 		}
 		return foldNotConstant
 	case *hir.Construct:
-		// An arena is created where it is written, so it is no table cell.
-		// Building a number, a struct or a union is, as long as every value
-		// it is built from is one.
-		if c.info.Constructs[e].Form == ConstructArena {
-			return foldNotConstant
-		}
+		// Building a number, a struct or a union is a table cell as long as
+		// every value it is built from is one. An arena needs no case here:
+		// it is reported where it is written, like every arena without a name.
 		for _, a := range e.Args {
 			if out := c.checkConstAssocValue(a.Value); out != foldOK {
 				return out

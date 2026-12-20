@@ -5848,6 +5848,74 @@ fun main() void {
 99
 ```
 
+**defer written before an arena runs before that arena is destroyed**
+
+Each `defer` must print what `p` points at in `@a`: 5 at the end of a block, 6
+at a `return` and 7 at a `break`. Each `defer` first fills a second arena with
+999. If `@a` were destroyed before the `defer` ran, that would overwrite the
+memory `p` points at, and the `defer` would print 999.
+
+```metall
+fun at_block_end() void {
+    let zero = 0
+    mut p = &zero
+    defer {
+        let @other = Arena()
+        let junk = @other.slice(100000, 999)
+        DebugIntern.print_int(p.*)
+    }
+    let @a = Arena()
+    let big = @a.slice(100000, 5)
+    p = &big[500]
+}
+
+fun at_return(early Bool) Int {
+    let zero = 0
+    mut p = &zero
+    defer {
+        let @other = Arena()
+        let junk = @other.slice(100000, 999)
+        DebugIntern.print_int(p.*)
+    }
+    let @a = Arena()
+    let big = @a.slice(100000, 6)
+    p = &big[500]
+    if early {
+        return 1
+    }
+    2
+}
+
+fun at_break() void {
+    for {
+        let zero = 0
+        mut p = &zero
+        defer {
+            let @other = Arena()
+            let junk = @other.slice(100000, 999)
+            DebugIntern.print_int(p.*)
+        }
+        let @a = Arena()
+        let big = @a.slice(100000, 7)
+        p = &big[500]
+        break
+    }
+}
+
+fun main() void {
+    at_block_end()
+    DebugIntern.print_int(at_return(true))
+    at_break()
+}
+```
+
+```output
+5
+6
+1
+7
+```
+
 **defer with branching body at multiple returns**
 
 ```metall
@@ -7382,12 +7450,12 @@ fun hello() void {
 
 fun main() void {
     let fp = ffi.fun_ptr(hello)
-    fp.call()
+    unsafe fp.call()
     let fp2 = ffi.fun_ptr(fun() void { DebugIntern.print_str("lambda") })
-    fp2.call()
+    unsafe fp2.call()
     let msg = "captured"
     let fp3 = ffi.fun_ptr(fun[msg]() void { DebugIntern.print_str(msg) })
-    fp3.call()
+    unsafe fp3.call()
 }
 ```
 
@@ -7414,15 +7482,59 @@ fun make_fun_ptr(@a Arena) ffi.FunPtr {
 fun main() void {
     let @a = Arena()
     let fp1 = ffi.fun_ptr(hello)
-    fp1.call()
+    unsafe fp1.call()
     let fp2 = make_fun_ptr(@a)
-    fp2.call()
+    unsafe fp2.call()
 }
 ```
 
 ```output
 hello
 from arena
+```
+
+**calling a FunPtr assembled from two closures is an error without `unsafe`**
+
+`forged.call()` is an error, because `FunPtr.call` is `unsafe`. `forged` pairs
+the code of `store` with the captures of `quiet`. The call would run the body
+of `store` on those captures, which is `cell.* = r`, and `cell` in `main`
+would point at `short` after `leak` has returned.
+
+Neither closure stores `r` into `cell` where it is written, so both are fine
+on their own. The case shields the `unsafe` on `FunPtr.call` in `std.ffi`.
+
+```metall
+use std.ffi
+
+fun leak(cell &mut &Int) void {
+    let short = 7
+    let r = &short
+    let quiet = fun[cell, r]() void {}
+    let zero = 0
+    mut own = &zero
+    let own_cell = &mut own
+    let own_r = &zero
+    let store = fun[own_cell, own_r]() void { own_cell.* = own_r }
+    let code = ffi.fun_ptr(store)
+    let data = ffi.fun_ptr(quiet)
+    let forged = ffi.FunPtr(code.fun_ptr, data.data_ptr)
+    forged.call()
+}
+
+fun main() void {
+    let long = 1
+    mut cell = &long
+    leak(&mut cell)
+    DebugIntern.print_int(cell.*)
+}
+```
+
+```error
+test.met:15:5: calling unsafe function requires the unsafe keyword
+        let forged = ffi.FunPtr(code.fun_ptr, data.data_ptr)
+        forged.call()
+        ^^^^^^^^^^^^^
+    }
 ```
 
 **ffi sizeof, alignof and pointers**

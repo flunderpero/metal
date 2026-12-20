@@ -565,64 +565,80 @@ fun main() void {
 
 ### When The Lifetime Analysis Says No
 
-Treating the captures as one struct is what keeps the lifetime analysis
-simple, and now and then it rejects a program that would have been fine. It
-never leaves you stuck, though. A closure is a struct and a function, so you
-can write the function yourself. A function's parameters are looked at one by
-one, and a reference into a parameter points into the caller's storage, which
-the caller keeps alive.
-
-A by-value capture is a copy inside the closure, so a reference to it points
-into the closure's own struct, and that is never allowed out:
+A closure can use a reference it is called with, but it cannot hold on to it.
+That is why a function can call any closure with a reference to one of its own
+variables:
 
 ```metall
 use std.io
 
-struct Point {
-    x Int
-    y Int
+fun with_temp(f fun(&Int) void) void {
+    let tmp = 42
+    f(&tmp)
 }
 
 fun main() void {
-    let p = Point(1, 2)
-    let get_x = fun[p]() &Int {
-        &p.x
-    }
-    io.println(get_x().*)
-}
-```
-
-```error
-test.met:11:9: a closure must not hand back a reference into its own captures
-        let get_x = fun[p]() &Int {
-            &p.x
-            ^^^^
-        }
-```
-
-As a function, the reference points into the `p` of `main`, which is alive for
-as long as `main` runs:
-
-```metall
-use std.io
-
-struct Point {
-    x Int
-    y Int
-}
-
-fun x_of(p &Point) &Int {
-    &p.x
-}
-
-fun main() void {
-    let p = Point(1, 2)
-    io.println(x_of(&p).*)
+    with_temp(fun(r &Int) void { io.println(r.*) })
 }
 ```
 
 ```output
-1
+42
+```
+
+`tmp` is gone when `with_temp` returns. That is safe only if `f` did not keep
+the reference. So the compiler rejects a closure that stores an argument into
+one of its captures:
+
+```metall
+use std.io
+
+fun main() void {
+    let a = 1
+    let b = 2
+    mut last = &a
+    let keep = fun[&mut last](r &Int) void {
+        last.* = r
+    }
+    keep(&b)
+    io.println(last.*)
+}
+```
+
+```error
+test.met:8:9: a closure cannot keep parameter "r" in capture "last"
+        let keep = fun[&mut last](r &Int) void {
+            last.* = r
+            ^^^^^^^^^^
+        }
+```
+
+This call would have done no harm, because `b` lives as long as `last`. But the
+compiler does not look at how a closure is called. If `keep` were passed to
+`with_temp`, `last` would end up pointing at `tmp`.
+
+It never leaves you stuck, though. Write a function and pass it `last` as
+well. Now the compiler sees `last` and `b` side by side at the call, and it
+checks that `b` lives long enough:
+
+```metall
+use std.io
+
+fun keep(last &mut &Int, r &Int) void {
+    last.* = r
+}
+
+fun main() void {
+    let a = 1
+    let b = 2
+    mut last = &a
+    keep(&mut last, &b)
+    io.println(last.*)
+}
+```
+
+```output
+2
 ```
 
 ## Basic Types

@@ -1,5 +1,7 @@
 # Lifetime Tests
 
+## A reference cannot outlive the block of the variable it points at
+
 **stack ref escapes**
 
 ```metall
@@ -61,6 +63,172 @@ test.met:7:17: reference escaping its allocation scope (via mutation of outer va
             }
 ```
 
+**valid same scope ref**
+
+```metall
+{
+    mut x = 123
+    mut y = &x
+    mut z = 456
+    y = &z
+}
+```
+
+```error
+```
+
+**a ref to an outer variable may leave an inner block**
+
+```metall
+{
+    mut x = 123
+    let r = {
+        mut y = &x
+        y
+    }
+}
+```
+
+```error
+```
+
+**valid shadowed ref**
+
+```metall
+{
+    mut x = 123
+    mut y = &x
+    {
+        mut z = 456
+        mut y = &mut z
+        y.* = 789
+    }
+}
+```
+
+```error
+```
+
+**ref to local after reassign escapes**
+
+```metall
+{
+    let x = {
+        mut y = 1
+        y = 2
+        &y
+    }
+    x
+}
+```
+
+```error
+test.met:5:9: reference escaping its allocation scope (via block result)
+            y = 2
+            &y
+            ^^
+        }
+```
+
+**if branch ref escapes**
+
+```metall
+{
+    let x = 1
+    let y = {
+        let z = 42
+        if true { &z } else { &x }
+    }
+}
+```
+
+```error
+test.met:5:19: reference escaping its allocation scope (via block result)
+            let z = 42
+            if true { &z } else { &x }
+                      ^^
+        }
+```
+
+**when branch escapes to outer**
+
+```metall
+{
+    mut x = 123
+    mut y = &x
+    when {
+        case true:
+            mut z = 456
+            y = &z
+        else:
+    }
+}
+```
+
+```error
+test.met:7:17: reference escaping its allocation scope (via mutation of outer variable)
+                mut z = 456
+                y = &z
+                    ^^
+            else:
+```
+
+**when branch storing a ref to a same-scope variable is valid**
+
+```metall
+{
+    mut x = 123
+    mut y = &x
+    mut z = 456
+    when {
+        case true:
+            y = &z
+        else:
+    }
+}
+```
+
+```error
+```
+
+**a ref read through another ref escapes**
+
+```metall
+{
+    mut x = 0
+    mut y = &x
+    {
+        mut z = 456
+        mut w = &z
+        mut v = &w
+        y = v.*
+    }
+}
+```
+
+```error
+test.met:6:17: reference escaping its allocation scope (via mutation of outer variable)
+            mut z = 456
+            mut w = &z
+                    ^^
+            mut v = &w
+    trace:
+      test.met:6:17: borrowed here
+                mut w = &z
+                        ^^
+      test.met:6:9: stored into `w` here
+                mut w = &z
+                ^^^^^^^^^^
+      test.met:7:9: stored into `v` here
+                mut v = &w
+                ^^^^^^^^^^
+      test.met:8:9: escapes here
+                y = v.*
+                ^^^^^^^
+```
+
+## A write through a reference lands in what the reference points at
+
 **deref assign escapes**
 
 ```metall
@@ -69,21 +237,21 @@ test.met:7:17: reference escaping its allocation scope (via mutation of outer va
     mut y = &x
     mut z = &mut y
     {
-      mut w = 456
-      z.* = &w
+        mut w = 456
+        z.* = &w
     }
 }
 ```
 
 ```error
-test.met:7:13: reference escaping its allocation scope (via deref assignment)
-          mut w = 456
-          z.* = &w
-                ^^
+test.met:7:15: reference escaping its allocation scope (via deref assignment)
+            mut w = 456
+            z.* = &w
+                  ^^
         }
 ```
 
-**deref assign multi-level escape**
+**deref assign escapes across two nested blocks**
 
 ```metall
 {
@@ -129,97 +297,65 @@ test.met:6:18: reference escaping its allocation scope (via deref assignment)
         }
 ```
 
-**valid same scope ref**
+**multi-level deref mutation escapes**
 
 ```metall
 {
-    mut x = 123
-    mut y = &x
-    mut z = 456
-    y = &z
-}
-```
-
-```error
-```
-
-**valid outer ref to inner**
-
-```metall
-{
-    mut x = 123
-    let r = {
-        mut y = &x
-        y
-    }
-}
-```
-
-```error
-```
-
-**when branch escapes to outer**
-
-```metall
-{
-    mut x = 123
-    mut y = &x
-    when {
-        case true:
-            mut z = 456
-            y = &z
-        else:
-    }
-}
-```
-
-```error
-test.met:7:17: reference escaping its allocation scope (via mutation of outer variable)
-                mut z = 456
-                y = &z
-                    ^^
-            else:
-```
-
-**when branch merge no escape**
-
-```metall
-{
-    mut x = 123
-    mut y = &x
-    mut z = 456
-    when {
-        case true:
-            y = &z
-        else:
-    }
-}
-```
-
-```error
-```
-
-**deref assign through ref chain escapes**
-
-```metall
-{
-    mut x = 123
-    mut y = &x
+    struct Foo { one &Int }
+    mut x = 12742
+    mut y = Foo(&mut x)
     mut z = &mut y
+    mut w = &mut z
     {
-        mut w = 456
-        z.* = &w
+        mut a = 99
+        mut b = Foo(&mut a)
+        w.*.* = b
     }
 }
 ```
 
 ```error
-test.met:7:15: reference escaping its allocation scope (via deref assignment)
-            mut w = 456
-            z.* = &w
-                  ^^
+test.met:9:21: reference escaping its allocation scope (via deref assignment)
+            mut a = 99
+            mut b = Foo(&mut a)
+                        ^^^^^^
+            w.*.* = b
+    trace:
+      test.met:9:21: borrowed here
+                mut b = Foo(&mut a)
+                            ^^^^^^
+      test.met:9:9: stored into `b` here
+                mut b = Foo(&mut a)
+                ^^^^^^^^^^^^^^^^^^^
+      test.met:10:9: escapes here
+                w.*.* = b
+                ^^^^^^^^^
+```
+
+**deref assign through a ref held in a field escapes**
+
+```metall
+{
+    struct Foo { one &mut &Int }
+    mut x = 12742
+    mut y = &x
+    mut z = Foo(&mut y)
+    {
+        mut w = 99
+        z.one.* = &w
+    }
+}
+```
+
+```error
+test.met:8:19: reference escaping its allocation scope (via deref assignment)
+            mut w = 99
+            z.one.* = &w
+                      ^^
         }
 ```
+
+## A reference stored into a field or an element must outlive the variable
 
 **field write escapes**
 
@@ -258,7 +394,109 @@ test.met:7:17: reference escaping its allocation scope (via mutation of outer va
 ```error
 ```
 
-**return ref to local**
+**writing another field afterwards does not undo the escape**
+
+```metall
+{
+    struct Foo {
+        one Str
+        two &Int
+    }
+    mut x = 12742
+    mut y = Foo("hello", &x)
+    {
+        mut z = 99
+        y.two = &z
+        y.one = "bye"
+    }
+}
+```
+
+```error
+test.met:10:17: reference escaping its allocation scope (via mutation of outer variable)
+            mut z = 99
+            y.two = &z
+                    ^^
+            y.one = "bye"
+```
+
+**index field write escapes**
+
+```metall
+{
+    struct Wrapper { one &Int }
+    mut x = 123
+    mut y = [Wrapper(&x)]
+    {
+        mut z = 456
+        y[0].one = &z
+    }
+}
+```
+
+```error
+test.met:7:20: reference escaping its allocation scope (via mutation of outer variable)
+            mut z = 456
+            y[0].one = &z
+                       ^^
+        }
+```
+
+**valid index field write**
+
+```metall
+{
+    struct Wrapper { one &Int }
+    mut x = 123
+    mut y = 456
+    mut z = [Wrapper(&x)]
+    z[0].one = &y
+}
+```
+
+```error
+```
+
+**field index write escape**
+
+```metall
+{
+    struct Foo { one [1]&mut Int }
+    mut x = 123
+    mut y = Foo([&mut x])
+    {
+        mut z = 456
+        y.one[0] = &mut z
+    }
+}
+```
+
+```error
+test.met:7:20: reference escaping its allocation scope (via mutation of outer variable)
+            mut z = 456
+            y.one[0] = &mut z
+                       ^^^^^^
+        }
+```
+
+**valid field index write**
+
+```metall
+{
+    struct Foo { one [1]&mut Int }
+    mut x = 123
+    mut y = 456
+    mut z = Foo([&mut x])
+    z.one[0] = &mut y
+}
+```
+
+```error
+```
+
+## A function cannot return a reference to its own locals
+
+**ref to local as the function's result**
 
 ```metall
 {
@@ -277,7 +515,7 @@ test.met:4:9: reference escaping its allocation scope (via block result)
         }
 ```
 
-**return expr ref to local**
+**ref to local in a `return`**
 
 ```metall
 {
@@ -315,6 +553,88 @@ test.met:4:26: reference escaping its allocation scope (via return)
                              ^^
             a
 ```
+
+**return ref to reassigned local**
+
+```metall
+{
+    fun foo(a &Int) &Int {
+        mut x = 1
+        x = a.*
+        &x
+    }
+    let y = 42
+    let r = foo(&y)
+}
+```
+
+```error
+test.met:5:9: reference escaping its allocation scope (via block result)
+            x = a.*
+            &x
+            ^^
+        }
+```
+
+**return ref to a local reassigned from the caller's struct**
+
+```metall
+{
+    struct Foo { @myalloc Arena }
+    fun foo(a &Foo) &Foo {
+        let @youralloc = Arena()
+        mut x = Foo(@youralloc)
+        x = a.*
+        &x
+    }
+    let @myalloc = Arena()
+    let x = Foo(@myalloc)
+    let r = foo(&x)
+}
+```
+
+```error
+test.met:7:9: reference escaping its allocation scope (via block result)
+            x = a.*
+            &x
+            ^^
+        }
+```
+
+**ref into a slice parameter does not escape**
+
+A slice carries a pointer to its data, which the caller owns, so a reference into
+a slice parameter is bounded by the caller and may be returned.
+
+```metall
+{
+    fun first_ref(s []Int) &Int { &s[0] }
+}
+```
+
+```error
+```
+
+**ref into an array parameter escapes**
+
+An array parameter is passed by value, so its elements live in the callee's copy.
+A reference into them cannot outlive the call.
+
+```metall
+{
+    fun first_ref(a [3]Int) &Int { &a[0] }
+}
+```
+
+```error
+test.met:2:36: reference escaping its allocation scope (via block result)
+    {
+        fun first_ref(a [3]Int) &Int { &a[0] }
+                                       ^^^^^
+    }
+```
+
+## A reference to a field or an element points into the variable
 
 **ref of field escapes**
 
@@ -390,83 +710,9 @@ test.met:5:9: reference escaping its allocation scope (via block result)
                 ^^^^^
 ```
 
-**array fill carrying a borrow escapes**
+## A reference that a call hands back borrows the argument
 
-`[N of &y]` copies the borrow into every element, so the array carries `y`'s
-borrow and cannot outlive it.
-
-```metall
-let x = {
-    let y = 123
-    [2 of &y]
-}
-```
-
-```error
-test.met:3:11: reference escaping its allocation scope (via block result)
-        let y = 123
-        [2 of &y]
-              ^^
-    }
-```
-
-**array construction subslice cannot escape its scope**
-
-A `[N of v]` array is a fresh stack value, so a slice into it must not outlive
-the scope that built it (unlike an immutable array literal, which is promoted to
-a global).
-
-```metall
-let x = {
-    [3 of Int(0)][..]
-}
-```
-
-```error
-test.met:2:5: reference escaping its allocation scope (via block result)
-    let x = {
-        [3 of Int(0)][..]
-        ^^^^^^^^^^^^^^^^^
-    }
-```
-
-**deref on rhs escapes**
-
-```metall
-{
-    mut x = 0
-    mut y = &x
-    {
-        mut z = 456
-        mut w = &z
-        mut v = &w
-        y = v.*
-    }
-}
-```
-
-```error
-test.met:6:17: reference escaping its allocation scope (via mutation of outer variable)
-            mut z = 456
-            mut w = &z
-                    ^^
-            mut v = &w
-    trace:
-      test.met:6:17: borrowed here
-                mut w = &z
-                        ^^
-      test.met:6:9: stored into `w` here
-                mut w = &z
-                ^^^^^^^^^^
-      test.met:7:9: stored into `v` here
-                mut v = &w
-                ^^^^^^^^^^
-      test.met:8:9: escapes here
-                y = v.*
-                ^^^^^^^
-```
-
-**call returns ref to local**
+**a ref passed through a call still points at the local**
 
 ```metall
 {
@@ -487,7 +733,7 @@ test.met:5:18: reference escaping its allocation scope (via block result)
         }
 ```
 
-**transitive call returns ref to local**
+**a ref passed through two calls still points at the local**
 
 ```metall
 {
@@ -509,40 +755,7 @@ test.met:6:13: reference escaping its allocation scope (via block result)
         }
 ```
 
-**ref into a slice parameter does not escape**
-
-A slice carries a pointer to its data, which the caller owns, so a reference into
-a slice parameter is bounded by the caller and may be returned.
-
-```metall
-{
-    fun first_ref(s []Int) &Int { &s[0] }
-}
-```
-
-```error
-```
-
-**ref into an array parameter escapes**
-
-An array parameter is passed by value, so its elements live in the callee's copy.
-A reference into them cannot outlive the call.
-
-```metall
-{
-    fun first_ref(a [3]Int) &Int { &a[0] }
-}
-```
-
-```error
-test.met:2:36: reference escaping its allocation scope (via block result)
-    {
-        fun first_ref(a [3]Int) &Int { &a[0] }
-                                       ^^^^^
-    }
-```
-
-**call returns struct with ref to local**
+**a struct a call builds around a ref still points at the local**
 
 ```metall
 {
@@ -562,6 +775,152 @@ test.met:6:13: reference escaping its allocation scope (via block result)
             foo(&y)
                 ^^
         }
+```
+
+**a ref passed through a method call still points at the local**
+
+```metall
+{
+    struct Foo { }
+    fun Foo.escape(f Foo, a &Int) &Int { a }
+    fun bar(t Foo) &Int {
+        let a = 42
+        t.escape(&a)
+    }
+    let r = {
+        let f = Foo()
+        bar(f)
+    }
+    r
+}
+```
+
+```error
+test.met:6:18: reference escaping its allocation scope (via block result)
+            let a = 42
+            t.escape(&a)
+                     ^^
+        }
+```
+
+**call with mixed-scope refs escapes**
+
+```metall
+{
+    fun foo(a &Int, b &Int) &Int { if true { a } else { b } }
+    let x = 42
+    let y = {
+        let z = 99
+        foo(&x, &z)
+    }
+}
+```
+
+```error
+test.met:6:17: reference escaping its allocation scope (via block result)
+            let z = 99
+            foo(&x, &z)
+                    ^^
+        }
+```
+
+**valid call with same-scope refs**
+
+```metall
+{
+    fun foo(a &Int, b &Int) &Int { if true { a } else { b } }
+    let x = 42
+    let y = 99
+    let z = foo(&x, &y)
+}
+```
+
+```error
+```
+
+**a reborrow returned through a function names the whole argument**
+
+`&r.*` points at exactly the storage `r` points at, so `reborrow(&y)` hands back
+a reference to `y`, which cannot leave `leak`.
+
+```metall
+{
+    fun reborrow(r &Int) &Int { &r.* }
+    fun leak() &Int {
+        mut y = 2
+        reborrow(&y)
+    }
+}
+```
+
+```error
+test.met:5:18: reference escaping its allocation scope (via block result)
+            mut y = 2
+            reborrow(&y)
+                     ^^
+        }
+```
+
+**a param returned only from an early return still borrows the argument**
+
+`pick` hands back `r` only when `c` is true. That path is enough: the result of
+`pick(&y, safe, true)` may borrow `y`, so returning it out of `leak` escapes.
+
+```metall
+{
+    fun pick(r &Int, fb &Int, c Bool) &Int {
+        if c {
+            return r
+        }
+        fb
+    }
+    fun leak(safe &Int) &Int {
+        mut y = 2
+        pick(&y, safe, true)
+    }
+}
+```
+
+```error
+test.met:10:14: reference escaping its allocation scope (via block result)
+            mut y = 2
+            pick(&y, safe, true)
+                 ^^
+        }
+```
+
+## A value that holds a reference lives no longer than what the reference points at
+
+**struct construction ref escapes**
+
+```metall
+{
+    struct Wrapper { one &Int }
+    let x = {
+        let y = 42
+        let z = Wrapper(&y)
+        z
+    }
+    x
+}
+```
+
+```error
+test.met:5:25: reference escaping its allocation scope (via block result)
+            let y = 42
+            let z = Wrapper(&y)
+                            ^^
+            z
+    trace:
+      test.met:5:25: borrowed here
+                let z = Wrapper(&y)
+                                ^^
+      test.met:5:9: stored into `z` here
+                let z = Wrapper(&y)
+                ^^^^^^^^^^^^^^^^^^^
+      test.met:6:9: escapes here
+                z
+                ^
 ```
 
 **nested struct construction ref escapes**
@@ -691,7 +1050,7 @@ test.met:6:25: reference escaping its allocation scope (via block result)
                 ^^^^^^^^^
 ```
 
-**field read after reassign escapes**
+**reassigning an outer struct with a ref to a block local escapes**
 
 ```metall
 {
@@ -713,6 +1072,71 @@ test.met:7:21: reference escaping its allocation scope (via mutation of outer va
                         ^^
             y.one
 ```
+
+**array literal ref escapes**
+
+```metall
+{
+    let x = {
+        let y = 42
+        let z = [&y]
+        z
+    }
+    x
+}
+```
+
+```error
+test.met:4:18: reference escaping its allocation scope (via block result)
+            let y = 42
+            let z = [&y]
+                     ^^
+            z
+    trace:
+      test.met:4:18: borrowed here
+                let z = [&y]
+                         ^^
+      test.met:4:9: stored into `z` here
+                let z = [&y]
+                ^^^^^^^^^^^^
+      test.met:5:9: escapes here
+                z
+                ^
+```
+
+**valid array literal ref**
+
+```metall
+{
+    let x = 42
+    let y = [&x]
+}
+```
+
+```error
+```
+
+**array fill carrying a borrow escapes**
+
+`[N of &y]` copies the borrow into every element, so the array carries `y`'s
+borrow and cannot outlive it.
+
+```metall
+let x = {
+    let y = 123
+    [2 of &y]
+}
+```
+
+```error
+test.met:3:11: reference escaping its allocation scope (via block result)
+        let y = 123
+        [2 of &y]
+              ^^
+    }
+```
+
+## What an arena allocates lives as long as the arena
 
 **heap alloc escapes**
 
@@ -775,21 +1199,7 @@ test.met:4:16: reference escaping its allocation scope (via block result)
                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ```
 
-**valid heap alloc through param**
-
-```metall
-{
-    struct Foo { one Str }
-    fun foo(@a Arena) &Foo { @a.new.<Foo>(Foo("hello")) }
-    let @a = Arena()
-    let x = foo(@a)
-}
-```
-
-```error
-```
-
-**heap alloc nested escape**
+**heap alloc from an inner arena escapes beside an unused outer arena**
 
 ```metall
 {
@@ -819,6 +1229,20 @@ test.met:6:9: reference escaping its allocation scope (via block result)
       test.met:6:9: escapes here
                 @myalloc.new.<Foo>(Foo("hello"))
                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**valid heap alloc through param**
+
+```metall
+{
+    struct Foo { one Str }
+    fun foo(@a Arena) &Foo { @a.new.<Foo>(Foo("hello")) }
+    let @a = Arena()
+    let x = foo(@a)
+}
+```
+
+```error
 ```
 
 **aliased inner allocator heap alloc escapes**
@@ -898,7 +1322,7 @@ call and may be returned.
 ```error
 ```
 
-**heap alloc ref assignment escapes**
+**heap alloc escapes under another name and through a call**
 
 ```metall
 {
@@ -934,13 +1358,13 @@ test.met:9:9: reference escaping its allocation scope (via block result)
       test.met:7:17: returned from `test.__stmt.foo` here
                 let y = foo(@a)
                         ^^^^^^^
-      test.met:7:9: stored into `y` here
-                let y = foo(@a)
-                ^^^^^^^^^^^^^^^
-      test.met:8:9: stored into `z` here
-                let z = y
-                ^^^^^^^^^
       ... 2 more steps
+      test.met:9:18: passed to `test.__stmt.identity` here
+                identity(z)
+                         ^
+      test.met:9:9: returned from `test.__stmt.identity` here
+                identity(z)
+                ^^^^^^^^^^^
       test.met:9:9: escapes here
                 identity(z)
                 ^^^^^^^^^^^
@@ -1090,7 +1514,54 @@ test.met:11:9: reference escaping its allocation scope (via block result)
                 ^^^^^^
 ```
 
-**make default ref escapes**
+**a slice allocated from `Int` arguments points only into its arena**
+
+```metall
+{
+    struct W { data []Int }
+    fun alloc_ints(@a Arena, n Int, default Int) []mut Int {
+        @a.slice.<Int>(n, default)
+    }
+    fun alloc_ws(@a Arena, n Int, default W) []mut W {
+        @a.slice.<W>(n, default)
+    }
+    fun process(items []Int) void {
+        let @a = Arena()
+        let buf = alloc_ws(@a, items.len, W([0][0..0]))
+        for i in 0..items.len {
+            buf[i] = W(alloc_ints(@a, 1, items[i]))
+        }
+    }
+    process([1, 2, 3][..])
+}
+```
+
+```error
+```
+
+## What is stored in an arena must outlive the arena
+
+**arena slice filled with a block-local ref escapes**
+
+```metall
+{
+    let @a = Arena()
+    let x = {
+        let local = 123
+        @a.slice.<&Int>(3, &local)
+    }
+}
+```
+
+```error
+test.met:5:28: reference escaping its allocation scope (via arena allocation)
+            let local = 123
+            @a.slice.<&Int>(3, &local)
+                               ^^^^^^
+        }
+```
+
+**arena slice filled with a struct holding a block-local ref escapes**
 
 ```metall
 {
@@ -1111,207 +1582,69 @@ test.met:6:39: reference escaping its allocation scope (via arena allocation)
         }
 ```
 
-**make default ref escapes immutable**
+**an argument embedded into an arena box keeps its whole borrow**
+
+`boxed` puts `p` inside the box it hands back, so the result reaches everything
+`p` reaches. Putting a value into a box is not the same as reading one out of a
+box, and none of the argument's borrow may be dropped on the way in.
 
 ```metall
 {
-    struct Wrapper { one &Int }
-    let @a = Arena()
-    let x = {
-        let local = 123
-        @a.slice.<Wrapper>(3, Wrapper(&local))
+    struct Box { p &Int }
+    fun boxed(p &Int, @a Arena) &Box {
+        @a.new.<Box>(Box(p))
     }
-}
-```
-
-```error
-test.met:6:39: reference escaping its allocation scope (via arena allocation)
-            let local = 123
-            @a.slice.<Wrapper>(3, Wrapper(&local))
-                                          ^^^^^^
+    fun leak(@a Arena) void {
+        let b = {
+            mut y = 2
+            boxed(&y, @a)
         }
-```
-
-**make ref default escapes**
-
-```metall
-{
-    let @a = Arena()
-    let x = {
-        let local = 123
-        @a.slice.<&Int>(3, &local)
     }
 }
 ```
 
 ```error
-test.met:5:28: reference escaping its allocation scope (via arena allocation)
-            let local = 123
-            @a.slice.<&Int>(3, &local)
-                               ^^^^^^
-        }
-```
-
-**make ref default escapes immutable**
-
-```metall
-{
-    let @a = Arena()
-    let x = {
-        let local = 123
-        @a.slice.<&Int>(3, &local)
-    }
-}
-```
-
-```error
-test.met:5:28: reference escaping its allocation scope (via arena allocation)
-            let local = 123
-            @a.slice.<&Int>(3, &local)
-                               ^^^^^^
-        }
-```
-
-**valid shadowed ref**
-
-```metall
-{
-    mut x = 123
-    mut y = &x
-    {
-        mut z = 456
-        mut y = &mut z
-        y.* = 789
-    }
-}
-```
-
-```error
-```
-
-**if branch ref escapes**
-
-```metall
-{
-    let x = 1
-    let y = {
-        let z = 42
-        if true { &z } else { &x }
-    }
-}
-```
-
-```error
-test.met:5:19: reference escaping its allocation scope (via block result)
-            let z = 42
-            if true { &z } else { &x }
+test.met:9:19: reference escaping its allocation scope (via mutation of outer variable)
+                mut y = 2
+                boxed(&y, @a)
                       ^^
-        }
-```
-
-**call with mixed-scope refs escapes**
-
-```metall
-{
-    fun foo(a &Int, b &Int) &Int { if true { a } else { b } }
-    let x = 42
-    let y = {
-        let z = 99
-        foo(&x, &z)
-    }
-}
-```
-
-```error
-test.met:6:17: reference escaping its allocation scope (via block result)
-            let z = 99
-            foo(&x, &z)
-                    ^^
-        }
-```
-
-**valid call with same-scope refs**
-
-```metall
-{
-    fun foo(a &Int, b &Int) &Int { if true { a } else { b } }
-    let x = 42
-    let y = 99
-    let z = foo(&x, &y)
-}
-```
-
-```error
-```
-
-**struct construction ref escapes**
-
-```metall
-{
-    struct Wrapper { one &Int }
-    let x = {
-        let y = 42
-        let z = Wrapper(&y)
-        z
-    }
-    x
-}
-```
-
-```error
-test.met:5:25: reference escaping its allocation scope (via block result)
-            let y = 42
-            let z = Wrapper(&y)
-                            ^^
-            z
+            }
     trace:
-      test.met:5:25: borrowed here
-                let z = Wrapper(&y)
-                                ^^
-      test.met:5:9: stored into `z` here
-                let z = Wrapper(&y)
-                ^^^^^^^^^^^^^^^^^^^
-      test.met:6:9: escapes here
-                z
-                ^
+      test.met:9:19: borrowed here
+                    boxed(&y, @a)
+                          ^^
+      test.met:9:19: passed to `test.__stmt.boxed` here
+                    boxed(&y, @a)
+                          ^^
+      test.met:4:9: stored into an arena allocation here
+                @a.new.<Box>(Box(p))
+                ^^^^^^^^^^^^^^^^^^^^
+      test.met:9:13: escapes here
+                    boxed(&y, @a)
+                    ^^^^^^^^^^^^^
 ```
 
-**array literal ref escapes**
-
-```metall
-{
-    let x = {
-        let y = 42
-        let z = [&y]
-        z
-    }
-    x
-}
-```
-
-```error
-test.met:4:18: reference escaping its allocation scope (via block result)
-            let y = 42
-            let z = [&y]
-                     ^^
-            z
-    trace:
-      test.met:4:18: borrowed here
-                let z = [&y]
-                         ^^
-      test.met:4:9: stored into `z` here
-                let z = [&y]
-                ^^^^^^^^^^^^
-      test.met:5:9: escapes here
-                z
-                ^
-```
+## Slices of array literals
 
 **constant array literal subslice can be returned**
 
 ```metall
 fun foo() []U8 {
     [U8(1), 2, 3][..]
+}
+```
+
+```error
+```
+
+**slice into a const array literal does not escape**
+
+An array literal of constants lives as long as the program, so a slice of it
+stays valid after the function returns.
+
+```metall
+fun lut() []Int {
+    [10, 20, 30][..]
 }
 ```
 
@@ -1334,7 +1667,7 @@ fun foo() []Int {
 ```error
 ```
 
-**a `mut` binding of an immutable slice is checked again where it is assigned**
+**a `mut` binding assigned a slice of a local array cannot be returned**
 
 What the declaration gave `s` says nothing about what is stored into it
 later. The slice of `local` ends with the function, and the assignment is
@@ -1364,7 +1697,7 @@ test.met:4:9: reference escaping its allocation scope (via block result)
             ^
 ```
 
-**a `mut` slice of an array written here cannot be returned**
+**a `[]mut Int` slice of an array literal cannot be returned**
 
 `[]mut Int` says writes reach the array, so it lives in `s` and ends with
 the function.
@@ -1391,90 +1724,101 @@ test.met:2:23: reference escaping its allocation scope (via block result)
             ^
 ```
 
-**valid array literal ref**
+**slice into a runtime array literal escapes**
+
+A runtime-valued array literal is a fresh stack array, so a slice into it cannot
+outlive the function.
 
 ```metall
-{
-    let x = 42
-    let y = [&x]
+fun mk(a Int, b Int) []Int {
+    [a, b][..]
+}
+```
+
+```error
+test.met:2:5: reference escaping its allocation scope (via block result)
+    fun mk(a Int, b Int) []Int {
+        [a, b][..]
+        ^^^^^^^^^^
+    }
+```
+
+**slice into an array of local bindings escapes**
+
+A local `let` is not a compile-time constant (it may hold a runtime value), so its
+array is a fresh stack array.
+
+```metall
+fun span() []Int {
+    let lo = 1
+    let hi = 9
+    [lo, hi][..]
+}
+```
+
+```error
+test.met:4:5: reference escaping its allocation scope (via block result)
+        let hi = 9
+        [lo, hi][..]
+        ^^^^^^^^^^^^
+    }
+```
+
+**slice into an array of module constants does not escape**
+
+`lo` and `hi` are module-level constants, so the array built from them lives as
+long as the program, like one written from literals.
+
+```metall
+let lo = 1
+let hi = 9
+fun span() []Int {
+    [lo, hi][..]
 }
 ```
 
 ```error
 ```
 
-**index field write escapes**
+**array construction subslice cannot escape its scope**
+
+A `[N of v]` array is a fresh stack value, so a slice of it cannot outlive the
+block that built it. An array literal of constants is different. It lives as
+long as the program.
+
+```metall
+let x = {
+    [3 of Int(0)][..]
+}
+```
+
+```error
+test.met:2:5: reference escaping its allocation scope (via block result)
+    let x = {
+        [3 of Int(0)][..]
+        ^^^^^^^^^^^^^^^^^
+    }
+```
+
+## A subslice lives as long as what it was cut from
+
+**subslice escapes scope**
 
 ```metall
 {
-    struct Wrapper { one &Int }
-    mut x = 123
-    mut y = [Wrapper(&x)]
-    {
-        mut z = 456
-        y[0].one = &z
+    let s = {
+        let x = [1, 2, 3, 4, 5]
+        x[1..3]
     }
 }
 ```
 
 ```error
-test.met:7:20: reference escaping its allocation scope (via mutation of outer variable)
-            mut z = 456
-            y[0].one = &z
-                       ^^
+test.met:4:9: reference escaping its allocation scope (via block result)
+            let x = [1, 2, 3, 4, 5]
+            x[1..3]
+            ^^^^^^^
         }
-```
-
-**valid index field write**
-
-```metall
-{
-    struct Wrapper { one &Int }
-    mut x = 123
-    mut y = 456
-    mut z = [Wrapper(&x)]
-    z[0].one = &y
-}
-```
-
-```error
-```
-
-**field index write escape**
-
-```metall
-{
-    struct Foo { one [1]&mut Int }
-    mut x = 123
-    mut y = Foo([&mut x])
-    {
-        mut z = 456
-        y.one[0] = &mut z
-    }
-}
-```
-
-```error
-test.met:7:20: reference escaping its allocation scope (via mutation of outer variable)
-            mut z = 456
-            y.one[0] = &mut z
-                       ^^^^^^
-        }
-```
-
-**valid field index write**
-
-```metall
-{
-    struct Foo { one [1]&mut Int }
-    mut x = 123
-    mut y = 456
-    mut z = Foo([&mut x])
-    z.one[0] = &mut y
-}
-```
-
-```error
 ```
 
 **valid subslice same scope**
@@ -1490,7 +1834,7 @@ test.met:7:20: reference escaping its allocation scope (via mutation of outer va
 ```error
 ```
 
-**valid subslice to outer scope**
+**a subslice of an outer array may leave an inner block**
 
 ```metall
 {
@@ -1504,7 +1848,7 @@ test.met:7:20: reference escaping its allocation scope (via mutation of outer va
 ```error
 ```
 
-**valid subslice to struct's slice scope**
+**a subslice of an outer struct's slice field may leave an inner block**
 
 ```metall
 {
@@ -1520,7 +1864,7 @@ test.met:7:20: reference escaping its allocation scope (via mutation of outer va
 ```error
 ```
 
-**valid subslice to Str slice**
+**a subslice of a string literal's bytes may leave the block**
 
 ```metall
 {
@@ -1535,7 +1879,7 @@ test.met:7:20: reference escaping its allocation scope (via mutation of outer va
 ```error
 ```
 
-**valid subslice to Str slice fun**
+**a function may return a struct holding a subslice of its `Str` argument**
 
 ```metall
 {
@@ -1555,7 +1899,7 @@ test.met:7:20: reference escaping its allocation scope (via mutation of outer va
 ```error
 ```
 
-**valid subslice to slice wrapper slice fun**
+**a function may return a subslice of its struct argument's slice field**
 
 ```metall
 {
@@ -1575,25 +1919,6 @@ test.met:7:20: reference escaping its allocation scope (via mutation of outer va
 ```
 
 ```error
-```
-
-**subslice escapes scope**
-
-```metall
-{
-    let s = {
-        let x = [1, 2, 3, 4, 5]
-        x[1..3]
-    }
-}
-```
-
-```error
-test.met:4:9: reference escaping its allocation scope (via block result)
-            let x = [1, 2, 3, 4, 5]
-            x[1..3]
-            ^^^^^^^
-        }
 ```
 
 **ref of subslice element escapes**
@@ -1652,86 +1977,7 @@ test.met:6:17: reference escaping its allocation scope (via mutation of outer va
                 ^^^^^^^^^
 ```
 
-**return ref to reassigned local**
-
-```metall
-{
-    fun foo(a &Int) &Int {
-        mut x = 1
-        x = a.*
-        &x
-    }
-    let y = 42
-    let r = foo(&y)
-}
-```
-
-```error
-test.met:5:9: reference escaping its allocation scope (via block result)
-            x = a.*
-            &x
-            ^^
-        }
-```
-
-**return ref to reassigned heap alloc local**
-
-```metall
-{
-    struct Foo { @myalloc Arena }
-    fun foo(a &Foo) &Foo {
-        let @youralloc = Arena()
-        mut x = Foo(@youralloc)
-        x = a.*
-        &x
-    }
-    let @myalloc = Arena()
-    let x = Foo(@myalloc)
-    let r = foo(&x)
-}
-```
-
-```error
-test.met:7:9: reference escaping its allocation scope (via block result)
-            x = a.*
-            &x
-            ^^
-        }
-```
-
-**ref to local after reassign escapes**
-
-```metall
-{
-    let x = {
-        mut y = 1
-        y = 2
-        &y
-    }
-    x
-}
-```
-
-```error
-test.met:5:9: reference escaping its allocation scope (via block result)
-            y = 2
-            &y
-            ^^
-        }
-```
-
-**no escape through unused mut ref param**
-
-```metall
-{
-    fun foo(a &mut Int) void { a.* = 321 }
-    mut x = 123
-    foo(&mut x)
-}
-```
-
-```error
-```
+## A function that stores one argument into another stores it at the call
 
 **a call that stores one argument into a field of another escapes at the call**
 
@@ -1756,78 +2002,32 @@ test.met:10:21: reference escaping its allocation scope (via mutation of outer v
             foo(&mut y, &z)
                         ^^
         }
+    trace:
+      test.met:10:21: borrowed here
+                foo(&mut y, &z)
+                            ^^
+      test.met:10:21: passed to `test.__stmt.foo` here
+                foo(&mut y, &z)
+                            ^^
+      test.met:4:9: stored into `a` here
+                a.one = b
+                ^^^^^^^^^
+      test.met:10:9: escapes here
+                foo(&mut y, &z)
+                ^^^^^^^^^^^^^^^
 ```
 
-**a write through a ref a function handed back reaches the argument**
+**writing a plain value through a `&mut` param is valid**
 
 ```metall
 {
-    struct Foo { one &Int }
-    fun identity(a &mut Foo) &mut Foo { a }
-    mut x = 42
-    mut y = Foo(&mut x)
-    {
-        mut z = 99
-        let w = identity(&mut y)
-        w.one = &z
-    }
+    fun foo(a &mut Int) void { a.* = 321 }
+    mut x = 123
+    foo(&mut x)
 }
 ```
 
 ```error
-test.met:9:17: reference escaping its allocation scope (via mutation of outer variable)
-            let w = identity(&mut y)
-            w.one = &z
-                    ^^
-        }
-```
-
-**binding the returned ref to a local does not shorten what it names**
-
-```metall
-{
-    struct Foo { one &Int }
-    fun identity(a &mut Foo) &mut Foo { a }
-    mut x = 12742
-    mut y = Foo(&mut x)
-    {
-        mut z = 99
-        let w = identity(&mut y)
-        w.one = &z
-    }
-}
-```
-
-```error
-test.met:9:17: reference escaping its allocation scope (via mutation of outer variable)
-            let w = identity(&mut y)
-            w.one = &z
-                    ^^
-        }
-```
-
-**storing a stack ref into an arena-allocated struct escapes**
-
-```metall
-{
-    struct Foo { one &Int }
-    fun foo(a &mut Foo, b &Int) void { a.one = b }
-    let @myalloc = Arena()
-    mut x = 1
-    let y = @myalloc.new.<Foo>(Foo(&mut x))
-    {
-        mut z = 99
-        foo(y, &z)
-    }
-}
-```
-
-```error
-test.met:9:16: reference escaping its allocation scope (via mutation of outer variable)
-            mut z = 99
-            foo(y, &z)
-                   ^^
-        }
 ```
 
 **a store inside a callee declared after its caller still reaches the call site**
@@ -1856,40 +2056,131 @@ test.met:13:21: reference escaping its allocation scope (via mutation of outer v
             foo(&mut y, &z)
                         ^^
         }
+    trace:
+      test.met:13:21: borrowed here
+                foo(&mut y, &z)
+                            ^^
+      test.met:13:21: passed to `test.__stmt.foo` here
+                foo(&mut y, &z)
+                            ^^
+      test.met:4:16: passed to `test.__stmt.bar` here
+                bar(a, b)
+                       ^
+      test.met:7:9: stored into `a` here
+                a.one = b
+                ^^^^^^^^^
+      test.met:13:9: escapes here
+                foo(&mut y, &z)
+                ^^^^^^^^^^^^^^^
 ```
 
-**a recursive function returning void hands back no borrow**
+**storing a stack ref into an arena-allocated struct escapes**
 
 ```metall
 {
-    fun foo(a &Int) void { foo(a) }
-    let x = 42
-    foo(&x)
+    struct Foo { one &Int }
+    fun foo(a &mut Foo, b &Int) void { a.one = b }
+    let @myalloc = Arena()
+    mut x = 1
+    let y = @myalloc.new.<Foo>(Foo(&mut x))
+    {
+        mut z = 99
+        foo(y, &z)
+    }
 }
 ```
 
 ```error
+test.met:9:16: reference escaping its allocation scope (via mutation of outer variable)
+            mut z = 99
+            foo(y, &z)
+                   ^^
+        }
+    trace:
+      test.met:9:16: borrowed here
+                foo(y, &z)
+                       ^^
+      test.met:9:16: passed to `test.__stmt.foo` here
+                foo(y, &z)
+                       ^^
+      test.met:3:40: stored into `a` here
+            fun foo(a &mut Foo, b &Int) void { a.one = b }
+                                               ^^^^^^^^^
+      test.met:9:9: escapes here
+                foo(y, &z)
+                ^^^^^^^^^^
 ```
 
-**a recursive function returning Int hands back no borrow**
+**a write through a ref a function handed back reaches the argument**
 
 ```metall
 {
-    fun foo(a &Int) Int { foo(a) }
-    let x = 42
-    foo(&x)
+    struct Foo { one &Int }
+    fun identity(a &mut Foo) &mut Foo { a }
+    mut x = 42
+    mut y = Foo(&mut x)
+    {
+        mut z = 99
+        let w = identity(&mut y)
+        w.one = &z
+    }
 }
 ```
 
 ```error
+test.met:9:17: reference escaping its allocation scope (via mutation of outer variable)
+            let w = identity(&mut y)
+            w.one = &z
+                    ^^
+        }
+```
+
+**a &mut argument produced by a call still receives the store**
+
+`identity(&mut y)` hands back a reference to `y`, so `foo` writes `&z` into `y`
+exactly as if `&mut y` stood at the call.
+
+```metall
+{
+    struct Foo { one &Int }
+    fun identity(a &mut Foo) &mut Foo { a }
+    fun foo(a &mut Foo, b &Int) void { a.one = b }
+
+    mut x = 12742
+    mut y = Foo(&mut x)
+    {
+        mut z = 99
+        foo(identity(&mut y), &z)
+    }
+}
+```
+
+```error
+test.met:10:31: reference escaping its allocation scope (via mutation of outer variable)
+            mut z = 99
+            foo(identity(&mut y), &z)
+                                  ^^
+        }
+    trace:
+      test.met:10:31: borrowed here
+                foo(identity(&mut y), &z)
+                                      ^^
+      test.met:10:31: passed to `test.__stmt.foo` here
+                foo(identity(&mut y), &z)
+                                      ^^
+      test.met:4:40: stored into `a` here
+            fun foo(a &mut Foo, b &Int) void { a.one = b }
+                                               ^^^^^^^^^
+      test.met:10:9: escapes here
+                foo(identity(&mut y), &z)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^
 ```
 
 **a call that hands back its argument is still the argument it was given**
 
-`pick` returns what it is given, so `pick(&mut y)` is a way of naming `y`, and
-depositing through it deposits into `y`. Both spellings say the same thing as
-`set(&mut y, &a)` on the line above them, and all three put a borrow of `a`
-into a `y` that outlives it.
+`pick` returns what it is given, so `pick(&mut y)` is another way to write
+`&mut y`. `through_call` and `through_deref` both store `&a` into `y` through
+it and then return `y`, although `a` dies with the function.
 
 ```metall module
 let g = 5
@@ -1928,9 +2219,9 @@ test.met:10:23: reference escaping its allocation scope (via block result)
       test.met:10:23: passed to `main.set` here
             set(pick(&mut y), &a)
                               ^^
-      test.met:10:5: stored through a parameter of `main.set` here
-            set(pick(&mut y), &a)
-            ^^^^^^^^^^^^^^^^^^^^^
+      test.met:3:41: stored into `dst` here
+        fun set(dst &mut &Int, src &Int) void { dst.* = src }
+                                                ^^^^^^^^^^^
       test.met:11:5: escapes here
             y
             ^
@@ -1949,12 +2240,574 @@ test.met:17:22: reference escaping its allocation scope (via block result)
             ^
 ```
 
-**a recursive function that does return an argument is caught**
+**a function that stores its slice argument cannot be given a shorter-lived slice**
 
-`pick` returns `t` when it stops and swaps its two slices on the way, so both
-parameters reach the result. It takes a second pass to see that: the first
-finds only what the base case returns, and the second reads the swap through
-it. `arr` dies with `leak`, so handing its slice back escapes.
+`store` writes `src` into `dst.*`, so the destination ends up with the source's
+borrow. Calling it with a block-local array's slice and the longer-lived `buf`
+is reported at the call site.
+
+```metall
+{
+    struct Buf { data []Int }
+    fun store(dst &mut Buf, src []Int) void { dst.* = Buf(src) }
+    fun main() void {
+        mut buf = Buf([0][..])
+        {
+            mut arr = [111, 222, 333]
+            store(&mut buf, arr[0..3])
+        }
+    }
+}
+```
+
+```error
+test.met:8:29: reference escaping its allocation scope (via mutation of outer variable)
+                mut arr = [111, 222, 333]
+                store(&mut buf, arr[0..3])
+                                ^^^^^^^^^
+            }
+    trace:
+      test.met:8:29: passed to `test.__stmt.store` here
+                    store(&mut buf, arr[0..3])
+                                    ^^^^^^^^^
+      test.met:3:47: stored into `dst` here
+            fun store(dst &mut Buf, src []Int) void { dst.* = Buf(src) }
+                                                      ^^^^^^^^^^^^^^^^
+      test.met:8:13: escapes here
+                    store(&mut buf, arr[0..3])
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**slice stored through a &mut param into a same-scope place does not escape**
+
+When the source slice and the `&mut` destination live in the same scope, the
+borrow does not outlive its backing, so the side effect is not an escape.
+
+```metall
+{
+    struct Buf { data []Int }
+    fun store(dst &mut Buf, src []Int) void { dst.* = Buf(src) }
+    fun main() void {
+        mut arr = [111, 222, 333]
+        mut buf = Buf([0][..])
+        store(&mut buf, arr[0..3])
+    }
+}
+```
+
+```error
+```
+
+**a store through a local copy of the `&mut` param is the same store**
+
+Rebinding the `&mut` param to a local and writing through the alias reaches the
+same storage, so storing a shorter-lived `&local` through it is reported at the
+call site exactly as the direct `dst.* = ...` form is.
+
+```metall
+{
+    struct RefBox { p &Int }
+    fun store(dst &mut RefBox, src &Int) void {
+        let alias = dst
+        alias.* = RefBox(src)
+    }
+    fun fill(dst &mut RefBox) void {
+        mut local = 12345
+        store(dst, &local)
+    }
+    fun main() void {
+        mut sink = 0
+        mut box = RefBox(&sink)
+        fill(&mut box)
+    }
+}
+```
+
+```error
+test.met:9:20: reference escaping its allocation scope (via mutation of outer variable)
+            mut local = 12345
+            store(dst, &local)
+                       ^^^^^^
+        }
+    trace:
+      test.met:9:20: borrowed here
+                store(dst, &local)
+                           ^^^^^^
+      test.met:9:20: passed to `test.__stmt.store` here
+                store(dst, &local)
+                           ^^^^^^
+      test.met:5:9: stored into `alias` here
+                alias.* = RefBox(src)
+                ^^^^^^^^^^^^^^^^^^^^^
+      test.met:9:9: escapes here
+                store(dst, &local)
+                ^^^^^^^^^^^^^^^^^^
+```
+
+**a store through a local copy of the `&mut` param is valid when the reference lives long enough**
+
+When the aliased write stores a borrow that lives as long as the destination,
+there is no escape.
+
+```metall
+{
+    struct RefBox { p &Int }
+    fun store(dst &mut RefBox, src &Int) void {
+        let alias = dst
+        alias.* = RefBox(src)
+    }
+    fun main() void {
+        mut n = 7
+        mut box = RefBox(&n)
+        store(&mut box, &n)
+    }
+}
+```
+
+```error
+```
+
+**a store through a struct field holding the `&mut` param is the same store**
+
+The alias need not be a plain local. `h.r` holds the `&mut` param, so writing
+through `h.r.*` reaches the same storage `dst` does, and the caller's `box` ends
+up holding a reference to `fill`'s local.
+
+```metall
+{
+    struct RefBox { p &Int }
+    struct Holder { r &mut RefBox }
+    fun store(dst &mut RefBox, src &Int) void {
+        let h = Holder(dst)
+        h.r.* = RefBox(src)
+    }
+    fun fill(dst &mut RefBox) void {
+        mut local = 12345
+        store(dst, &local)
+    }
+    fun main() void {
+        mut sink = 0
+        mut box = RefBox(&sink)
+        fill(&mut box)
+    }
+}
+```
+
+```error
+test.met:10:20: reference escaping its allocation scope (via mutation of outer variable)
+            mut local = 12345
+            store(dst, &local)
+                       ^^^^^^
+        }
+    trace:
+      test.met:10:20: borrowed here
+                store(dst, &local)
+                           ^^^^^^
+      test.met:10:20: passed to `test.__stmt.store` here
+                store(dst, &local)
+                           ^^^^^^
+      test.met:6:9: stored into `h` here
+                h.r.* = RefBox(src)
+                ^^^^^^^^^^^^^^^^^^^
+      test.met:10:9: escapes here
+                store(dst, &local)
+                ^^^^^^^^^^^^^^^^^^
+```
+
+**a report through a function that makes the same store in two places names the first place**
+
+`two(@local, x, x, out)` is an error, because `out.b` points into `@local`
+afterwards. `two` stores a `Box` from `mk` into `out.b` twice. The trace
+follows the first of the two stores, and it does so every time the program is
+compiled. Without that the same program could print one trace on one day and
+another trace on the next.
+
+```metall
+{
+    struct Box { x &Int }
+    struct Out { b &Box }
+    fun mk(@a Arena, x &Int) &Box {
+        @a.new(Box(x))
+    }
+    fun two(@a Arena, x &Int, y &Int, out &mut Out) void {
+        out.b = mk(@a, x)
+        out.b = mk(@a, y)
+    }
+    fun leak(out &mut Out, x &Int) void {
+        let @local = Arena()
+        two(@local, x, x, out)
+    }
+}
+```
+
+```error
+test.met:13:9: reference escaping its allocation scope (via mutation of outer variable)
+            let @local = Arena()
+            two(@local, x, x, out)
+            ^^^^^^^^^^^^^^^^^^^^^^
+        }
+    trace:
+      test.met:12:22: arena created here
+                let @local = Arena()
+                             ^^^^^^^
+      test.met:12:9: stored into `@local` here
+                let @local = Arena()
+                ^^^^^^^^^^^^^^^^^^^^
+      test.met:13:13: passed to `test.__stmt.two` here
+                two(@local, x, x, out)
+                    ^^^^^^
+      test.met:8:20: passed to `test.__stmt.mk` here
+                out.b = mk(@a, x)
+                           ^^
+      test.met:8:17: returned from `test.__stmt.mk` here
+                out.b = mk(@a, x)
+                        ^^^^^^^^^
+      test.met:8:9: stored into `out` here
+                out.b = mk(@a, x)
+                ^^^^^^^^^^^^^^^^^
+      test.met:13:9: escapes here
+                two(@local, x, x, out)
+                ^^^^^^^^^^^^^^^^^^^^^^
+```
+
+## A function that stores within what one argument reaches stores it at the call
+
+A function may copy a reference from one place behind an argument to another
+place behind the same argument. Only the caller knows which of those places
+lives longer, so the store is checked at the call.
+
+**linking two nodes that live equally long is fine**
+
+`link` copies what `short` holds into `long`. In `fine` both nodes and `tmp`
+are locals, so nothing outlives anything.
+
+```metall
+{
+    struct Node { back &Int }
+    struct Pair {
+        long &mut Node
+        short &mut Node
+    }
+    struct Obj { pair &mut Pair }
+    fun link(o &mut Obj) void {
+        o.pair.long.back = o.pair.short.back
+    }
+    fun fine() Int {
+        let tmp = 7
+        let other = 8
+        mut a = Node(&other)
+        mut b = Node(&tmp)
+        mut pair = Pair(&mut a, &mut b)
+        mut local = Obj(&mut pair)
+        link(&mut local)
+        a.back.*
+    }
+}
+```
+
+```error
+```
+
+**a node that lives longer cannot be linked to what a shorter-lived node holds**
+
+In `leak` the node `long` belongs to the caller, and `short` holds `&tmp`,
+which dies with `leak`. After `link` the caller's node would point at `tmp`.
+
+```metall
+{
+    struct Node { back &Int }
+    struct Pair {
+        long &mut Node
+        short &mut Node
+    }
+    struct Obj { pair &mut Pair }
+    fun link(o &mut Obj) void {
+        o.pair.long.back = o.pair.short.back
+    }
+    fun leak(long &mut Node) void {
+        let tmp = 7
+        mut short = Node(&tmp)
+        mut pair = Pair(long, &mut short)
+        mut local = Obj(&mut pair)
+        link(&mut local)
+    }
+}
+```
+
+```error
+test.met:13:26: reference escaping its allocation scope (via mutation of outer variable)
+            let tmp = 7
+            mut short = Node(&tmp)
+                             ^^^^
+            mut pair = Pair(long, &mut short)
+    trace:
+      test.met:13:26: borrowed here
+                mut short = Node(&tmp)
+                                 ^^^^
+      test.met:13:9: stored into `short` here
+                mut short = Node(&tmp)
+                ^^^^^^^^^^^^^^^^^^^^^^
+      test.met:14:9: stored into `pair` here
+                mut pair = Pair(long, &mut short)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:15:9: stored into `local` here
+                mut local = Obj(&mut pair)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:16:14: passed to `test.__stmt.link` here
+                link(&mut local)
+                     ^^^^^^^^^^
+      test.met:9:9: stored into `o` here
+                o.pair.long.back = o.pair.short.back
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:16:9: escapes here
+                link(&mut local)
+                ^^^^^^^^^^^^^^^^
+```
+
+**the same holds between two fields of a slice element**
+
+`mix` copies field `b` of an element into its field `a`. In `leak` field `b`
+holds `&tmp`, so `s[0].a` may be `&tmp` afterwards.
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    fun mix(s []mut Pair) void {
+        s[0].a = s[0].b
+    }
+    fun leak(long &Int) &Int {
+        let tmp = 7
+        let @a = Arena()
+        let s = @a.slice(1, Pair(long, &tmp))
+        mix(s)
+        s[0].a
+    }
+}
+```
+
+```error
+test.met:12:40: reference escaping its allocation scope (via block result)
+            let @a = Arena()
+            let s = @a.slice(1, Pair(long, &tmp))
+                                           ^^^^
+            mix(s)
+    trace:
+      test.met:12:40: borrowed here
+                let s = @a.slice(1, Pair(long, &tmp))
+                                               ^^^^
+      test.met:12:17: stored into an arena allocation here
+                let s = @a.slice(1, Pair(long, &tmp))
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:11:9: stored into `@a` here
+                let @a = Arena()
+                ^^^^^^^^^^^^^^^^
+      test.met:12:9: stored into `s` here
+                let s = @a.slice(1, Pair(long, &tmp))
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:13:13: passed to `test.__stmt.mix` here
+                mix(s)
+                    ^
+      test.met:7:9: stored into `s` here
+                s[0].a = s[0].b
+                ^^^^^^^^^^^^^^^
+      test.met:14:9: escapes here
+                s[0].a
+                ^^^^^^
+```
+
+**without such a store the two fields stay apart**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    fun count(s []mut Pair) Int {
+        s.len
+    }
+    fun fine(long &Int) &Int {
+        let tmp = 7
+        let @a = Arena()
+        let s = @a.slice(1, Pair(long, &tmp))
+        DebugIntern.print_int(count(s))
+        s[0].a
+    }
+}
+```
+
+```error
+```
+
+**calling a function that stores an allocation of an element's arena into a longer-lived cell of that element is an error**
+
+`fill(hs[..])` is an error. The line `hs[0].slot.r = hs[0].@a.new(777)` in
+`fill` allocates in the element's arena and stores the result into the
+element's cell. In `leak` the arena is `@a` and the cell is `long`, which
+outlives `@a`. Without the error, `n.r` in `main` would point into `@a` after
+`leak` has destroyed it.
+
+The arena and the cell reach `fill` through the same slice element. The case
+checks that the store is reported at the call then, too.
+
+```metall module
+struct Cell {
+    r &Int
+}
+
+struct Holder {
+    @a Arena
+    slot &mut Cell
+}
+
+fun fill(hs []mut Holder) void {
+    hs[0].slot.r = hs[0].@a.new(777)
+}
+
+fun leak(long &mut Cell) void {
+    let @a = Arena()
+    mut hs = [Holder(@a, long)]
+    fill(hs[..])
+}
+
+fun main() void {
+    let zero = 0
+    mut n = Cell(&zero)
+    leak(&mut n)
+}
+```
+
+```error
+test.met:17:5: reference escaping its allocation scope (via mutation of outer variable)
+        mut hs = [Holder(@a, long)]
+        fill(hs[..])
+        ^^^^^^^^^^^^
+    }
+    trace:
+      test.met:15:14: arena created here
+            let @a = Arena()
+                     ^^^^^^^
+      test.met:15:5: stored into `@a` here
+            let @a = Arena()
+            ^^^^^^^^^^^^^^^^
+      test.met:16:5: stored into `hs` here
+            mut hs = [Holder(@a, long)]
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:17:10: passed to `main.fill` here
+            fill(hs[..])
+                 ^^^^^^
+      test.met:11:5: stored into `hs` here
+            hs[0].slot.r = hs[0].@a.new(777)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:17:5: escapes here
+            fill(hs[..])
+            ^^^^^^^^^^^^
+```
+
+**storing an allocation of an element's arena into a cell in the same arena is allowed**
+
+Nothing is reported. `cell` and the `777` both live in `@a`, so the stored
+reference cannot outlive what it points at. Only the lifetime of the cell
+differs from the case above.
+
+```metall module
+struct Cell {
+    r &Int
+}
+
+struct Holder {
+    @a Arena
+    slot &mut Cell
+}
+
+fun fill(hs []mut Holder) void {
+    hs[0].slot.r = hs[0].@a.new(777)
+}
+
+fun main() void {
+    let zero = 0
+    let @a = Arena()
+    let cell = @a.new(Cell(&zero))
+    mut hs = [Holder(@a, cell)]
+    fill(hs[..])
+}
+```
+
+```error
+```
+
+## Recursive functions and types
+
+**a `void` function that only calls itself is accepted**
+
+```metall
+{
+    fun foo(a &Int) void { foo(a) }
+    let x = 42
+    foo(&x)
+}
+```
+
+```error
+```
+
+**an `Int` function that only calls itself is accepted**
+
+```metall
+{
+    fun foo(a &Int) Int { foo(a) }
+    let x = 42
+    foo(&x)
+}
+```
+
+```error
+```
+
+**a recursive function whose only result is its own call hands nothing back**
+
+`foo` returns what `foo` returns and nothing else, so no argument ever reaches
+its result.
+
+```metall
+{
+    fun foo(a &Int) &Int { foo(a) }
+    let x = 42
+    foo(&x)
+}
+```
+
+```error
+```
+
+**a recursive function returning a ref-carrying union hands nothing back**
+
+`foo` returns what `foo` returns, as above, and a union that can hold a borrow
+changes nothing about that.
+
+```metall
+{
+    struct Wrapper { one &Int }
+    union Holder = Wrapper | Bool
+    fun foo(h Holder) Holder { foo(h) }
+    let x = {
+        let y = 42
+        foo(Holder(Wrapper(&y)))
+    }
+}
+```
+
+```error
+```
+
+**a slice that a recursive function may hand back cannot outlive its array**
+
+`pick` returns `t` when it stops and swaps its two slices on every call, so
+either argument may come back. `arr` dies with `leak`, so its slice cannot be
+returned.
 
 ```metall module
 let fallback = [9, 9, 9]
@@ -1979,27 +2832,10 @@ test.met:9:10: reference escaping its allocation scope (via block result)
     }
 ```
 
-**a recursive function whose only result is its own call hands nothing back**
-
-`foo` returns what `foo` returns and nothing else, so no argument ever reaches
-its result.
-
-```metall
-{
-    fun foo(a &Int) &Int { foo(a) }
-    let x = 42
-    foo(&x)
-}
-```
-
-```error
-```
-
 **a mutual recursion that only passes its arguments on stores nothing**
 
 `foo` hands its arguments to `bar`, which hands them back to `foo`, and
-neither ever writes through one. What the pair does is what the pair does, and
-settling that says it does nothing, so `&z` never reaches `y`.
+neither ever writes through one. So `&z` never reaches `y`.
 
 ```metall
 {
@@ -2031,7 +2867,7 @@ settling that says it does nothing, so `&z` never reaches `y`.
 ```error
 ```
 
-**a mutual recursion that passes on its own locals is not assumed to store**
+**a mutual recursion that passes on only its own locals stores nothing**
 
 `foo` hands `bar` its own locals, never its parameters, so nothing of `y` or
 `z` can reach `y` through the pair.
@@ -2068,7 +2904,7 @@ settling that says it does nothing, so `&z` never reaches `y`.
 ```error
 ```
 
-**declaration order does not change what a mutual recursion is assumed to store**
+**declaration order does not change what a mutual recursion stores**
 
 `bar` is written above `foo` here. What the two do with their arguments is the
 same either way round, so what is reported is the same: `foo` hands `bar` its
@@ -2106,117 +2942,52 @@ own locals, and nothing of `y` or `z` reaches `y`.
 ```error
 ```
 
-**a &mut argument produced by a call still receives the store**
+**a recursive walk down a linked list may return a reference into it**
 
-`identity(&mut y)` hands back a reference to `y`, so `foo` writes `&z` into `y`
-exactly as if `&mut y` stood at the call.
+`deep` follows `next` one node further on every call. What it hands back points
+into the caller's list, which outlives the call however far the walk went.
 
 ```metall
 {
-    struct Foo { one &Int }
-    fun identity(a &mut Foo) &mut Foo { a }
-    fun foo(a &mut Foo, b &Int) void { a.one = b }
-
-    mut x = 12742
-    mut y = Foo(&mut x)
-    {
-        mut z = 99
-        foo(identity(&mut y), &z)
+    struct Node {
+        next ?&Node
+        v Int
     }
-}
-```
-
-```error
-test.met:10:31: reference escaping its allocation scope (via mutation of outer variable)
-            mut z = 99
-            foo(identity(&mut y), &z)
-                                  ^^
+    fun deep(n &Node, k Int) &Int {
+        if k <= 0 {
+            &n.v
+        } else {
+            match n.next {
+                case &Node m: deep(m, k - 1)
+                else: &n.v
+            }
         }
-```
-
-**multi-level deref mutation escapes**
-
-```metall
-{
-    struct Foo { one &Int }
-    mut x = 12742
-    mut y = Foo(&mut x)
-    mut z = &mut y
-    mut w = &mut z
-    {
-        mut a = 99
-        mut b = Foo(&mut a)
-        w.*.* = b
     }
 }
 ```
 
 ```error
-test.met:9:21: reference escaping its allocation scope (via deref assignment)
-            mut a = 99
-            mut b = Foo(&mut a)
-                        ^^^^^^
-            w.*.* = b
-    trace:
-      test.met:9:21: borrowed here
-                mut b = Foo(&mut a)
-                            ^^^^^^
-      test.met:9:9: stored into `b` here
-                mut b = Foo(&mut a)
-                ^^^^^^^^^^^^^^^^^^^
-      test.met:10:9: escapes here
-                w.*.* = b
-                ^^^^^^^^^
 ```
 
-**deref field ref mutation escapes**
+**a struct holding a slice of its own type**
+
+`Node` holds `[]Node`, which is a borrow of storage elsewhere and not a `Node`
+inline, so the type is finite and every value of it is analysed like any other.
 
 ```metall
 {
-    struct Foo { one &mut &Int }
-    mut x = 12742
-    mut y = &x
-    mut z = Foo(&mut y)
-    {
-        mut w = 99
-        z.one.* = &w
+    struct Node { kids []Node }
+    fun first_kid(n Node) Node { n.kids[0] }
+    fun deepest(n Node) Node {
+        if n.kids.len == 0 { n } else { deepest(first_kid(n)) }
     }
 }
 ```
 
 ```error
-test.met:8:19: reference escaping its allocation scope (via deref assignment)
-            mut w = 99
-            z.one.* = &w
-                      ^^
-        }
 ```
 
-**field overwrite doesn't mask escape**
-
-```metall
-{
-    struct Foo {
-        one Str
-        two &Int
-    }
-    mut x = 12742
-    mut y = Foo("hello", &x)
-    {
-        mut z = 99
-        y.two = &z
-        y.one = "bye"
-    }
-}
-```
-
-```error
-test.met:10:17: reference escaping its allocation scope (via mutation of outer variable)
-            mut z = 99
-            y.two = &z
-                    ^^
-            y.one = "bye"
-```
+## A reference to a loop variable cannot leave the loop
 
 **for loop ref escapes**
 
@@ -2240,32 +3011,6 @@ test.met:6:13: reference escaping its allocation scope (via mutation of outer va
             break
 ```
 
-**method ref escapes via return**
-
-```metall
-{
-    struct Foo { }
-    fun Foo.escape(f Foo, a &Int) &Int { a }
-    fun bar(t Foo) &Int {
-        let a = 42
-        t.escape(&a)
-    }
-    let r = {
-        let f = Foo()
-        bar(f)
-    }
-    r
-}
-```
-
-```error
-test.met:6:18: reference escaping its allocation scope (via block result)
-            let a = 42
-            t.escape(&a)
-                     ^^
-        }
-```
-
 **for-in ref to binding escapes via outer assignment**
 
 ```metall
@@ -2286,7 +3031,7 @@ test.met:5:13: reference escaping its allocation scope (via mutation of outer va
         }
 ```
 
-**for-in slice ref to element escapes via outer assignment**
+**for-in ref to the element binding of an array loop escapes via outer assignment**
 
 ```metall
 {
@@ -2328,6 +3073,8 @@ test.met:5:13: reference escaping its allocation scope (via mutation of outer va
                 ^^
         }
 ```
+
+## A `for &x` reference points into what the loop iterates
 
 **for &x binding stored into a same-scope variable does not escape**
 
@@ -2690,6 +3437,8 @@ test.met:5:9: reference escaping its allocation scope (via deref assignment)
                     ^^^^^^^^
 ```
 
+## What a match arm hands back
+
 **match arm ref escapes via result**
 
 ```metall
@@ -2858,7 +3607,7 @@ test.met:7:32: reference escaping its allocation scope (via block result)
                 ^
 ```
 
-**match ref to non-ref binding escapes**
+**a ref to an arm's own copy of the value escapes**
 
 ```metall
 {
@@ -2880,49 +3629,6 @@ test.met:7:25: reference escaping its allocation scope (via block result)
                 case Int n: &n
                             ^^
                 case Bool: &x
-```
-
-**a recursive function returning a ref-carrying union hands nothing back**
-
-`foo` returns what `foo` returns, as above, and a union that can hold a borrow
-changes nothing about that.
-
-```metall
-{
-    struct Wrapper { one &Int }
-    union Holder = Wrapper | Bool
-    fun foo(h Holder) Holder { foo(h) }
-    let x = {
-        let y = 42
-        foo(Holder(Wrapper(&y)))
-    }
-}
-```
-
-```error
-```
-
-**reassigning a different union while one is borrowed is not a re-tag**
-
-`other` is not `u`. Its variant can change while `x` reads `u`'s, and where a
-local is declared says nothing about which union it is.
-
-```metall
-{
-    union U = Int | Bool
-    mut u = U(1)
-    mut other = U(2)
-    match &mut u {
-        case Int &mut x: {
-            other = U(true)
-            x.* = 7
-        }
-        case Bool: {}
-    }
-}
-```
-
-```error
 ```
 
 **match binding ref assigned to outer variable**
@@ -3139,7 +3845,7 @@ test.met:8:17: reference escaping its allocation scope (via mutation of outer va
             case Int: {}
 ```
 
-**match on union param with ref variant escapes**
+**match on a union param whose variant holds a ref escapes**
 
 ```metall
 {
@@ -3251,9 +3957,8 @@ test.met:5:26: reference escaping its allocation scope (via block result)
 
 **value binding of a slice variant carries the matched value's borrow**
 
-A bare slice is a borrow, so a value binding whose variant is a slice must carry
-the scrutinee's reach like any other borrow-carrying binding. Here `s` binds a
-slice into the function-local array `[a, b]` and must not leave through the return.
+`s` is the slice the union holds, a slice of the function-local array `[a, b]`,
+so it cannot be returned.
 
 ```metall
 {
@@ -3293,7 +3998,9 @@ test.met:4:21: reference escaping its allocation scope (via block result)
                 ^
 ```
 
-**subslice of by-value param array field escapes via return**
+## A slice of an array field points into the struct that holds the array
+
+**a subslice of a by-value param's array field cannot be returned**
 
 ```metall
 {
@@ -3336,213 +4043,7 @@ test.met:7:9: reference escaping its allocation scope (via block result)
 ```error
 ```
 
-**value read out of a local iterator over a param does not escape**
-
-A `&mut self` iterator yields a slice into its `data` field. When `data` borrows a
-longer-lived source (here the param `p`), the yield borrows that source, not the
-local iterator, so returning it is fine.
-
-```metall
-{
-    struct It { data []U8 }
-    fun It.next(it &mut It) ?[]U8 {
-        if it.data.len == 0 { None() } else { it.data[1..] }
-    }
-    fun base(p []U8, safe []U8) []U8 {
-        mut it = It(p)
-        try it.next() else { return safe }
-    }
-}
-```
-
-```error
-```
-
-**value read out of a local iterator over a local escapes**
-
-Same iterator, but `data` now borrows a function-local array, so the yield borrows
-the local and must not leave the function.
-
-```metall
-{
-    struct It { data []U8 }
-    fun It.next(it &mut It) ?[]U8 {
-        if it.data.len == 0 { None() } else { it.data[1..] }
-    }
-    fun base(safe []U8) []U8 {
-        mut arr = [U8(1), U8(2), U8(3)]
-        mut it = It(arr[..])
-        try it.next() else { return safe }
-    }
-}
-```
-
-```error
-test.met:8:21: reference escaping its allocation scope (via block result)
-            mut arr = [U8(1), U8(2), U8(3)]
-            mut it = It(arr[..])
-                        ^^^^^^^
-            try it.next() else { return safe }
-    trace:
-      test.met:8:9: stored into `it` here
-                mut it = It(arr[..])
-                ^^^^^^^^^^^^^^^^^^^^
-      test.met:9:13: passed to `test.__stmt.It.next` here
-                try it.next() else { return safe }
-                    ^^
-      test.met:9:13: returned from `test.__stmt.It.next` here
-                try it.next() else { return safe }
-                    ^^^^^^^^^
-      test.met:9:13: bound to `__try` here
-                try it.next() else { return safe }
-                    ^^^^^^^^^
-      test.met:9:9: escapes here
-                try it.next() else { return safe }
-                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-```
-
-**a yield wrapped in a struct and a binding keeps the source's borrow**
-
-What a yield borrows is fixed by where the slice came from, not by what it is
-wrapped in on the way out. Putting it in a struct and binding that with a `let`
-before the arm ends changes nothing: it still borrows the source.
-
-```metall
-{
-    struct It { data []U8 }
-    struct Chunk { bytes []U8 }
-    fun It.next(it &mut It) ?Chunk {
-        if it.data.len == 0 { None() } else {
-            let c = Chunk(it.data[1..])
-            c
-        }
-    }
-    fun base(p []U8, safe []U8) Chunk {
-        mut it = It(p)
-        try it.next() else { return Chunk(safe) }
-    }
-}
-```
-
-```error
-```
-
-**a yield delegated through a nested iterator field keeps the source's borrow**
-
-An outer iterator delegating to an inner one held in a struct field
-(`o.src.next()`) yields what the inner yields: a slice borrowing the original
-source, not storage of the outer iterator. Here `v` borrows the param `src`, so
-writing it into `out` is fine.
-
-```metall
-{
-    struct Inner { data []U8 }
-    fun Inner.next(s &mut Inner) ?[]U8 {
-        if s.data.len == 0 { None() } else { s.data[0..1] }
-    }
-    struct Outer { src Inner }
-    fun Outer.next(o &mut Outer) ?[]U8 {
-        o.src.next()
-    }
-    fun fill(src []U8, out []mut []U8) void {
-        mut it = Outer(Inner(src))
-        match it.next() {
-            case None:
-            else v: out[0] = v
-        }
-    }
-}
-```
-
-```error
-```
-
-**a yield delegated through a &mut iterator field keeps the source's borrow**
-
-Reaching the inner iterator through a `&mut` field adds a deref hop, and the
-yield still borrows what the inner iterator was built over. Here that is the
-param `src`, not the intermediate local `inner`, so writing the yield into the
-param `out` is fine.
-
-```metall
-{
-    struct Inner { data []U8 }
-    fun Inner.next(s &mut Inner) ?[]U8 {
-        if s.data.len == 0 { None() } else { s.data[0..1] }
-    }
-    struct Outer { src &mut Inner }
-    fun Outer.next(o &mut Outer) ?[]U8 {
-        o.src.next()
-    }
-    fun fill(src []U8, out []mut []U8) void {
-        mut inner = Inner(src)
-        mut it = Outer(&mut inner)
-        match it.next() {
-            case None:
-            else v: out[0] = v
-        }
-    }
-}
-```
-
-```error
-```
-
-**a yield delegated through a &mut iterator field over a local buffer escapes**
-
-Building the inner iterator over a block-local array instead of the param makes
-the yield borrow that array, so writing it into the longer-lived `out` escapes.
-
-```metall
-{
-    struct Inner { data []U8 }
-    fun Inner.next(s &mut Inner) ?[]U8 {
-        if s.data.len == 0 { None() } else { s.data[0..1] }
-    }
-    struct Outer { src &mut Inner }
-    fun Outer.next(o &mut Outer) ?[]U8 {
-        o.src.next()
-    }
-    fun fill(out []mut []U8) void {
-        let buf = [U8(1), U8(2), U8(3)]
-        mut inner = Inner(buf[..])
-        mut it = Outer(&mut inner)
-        match it.next() {
-            case None:
-            else v: out[0] = v
-        }
-    }
-}
-```
-
-```error
-test.met:12:27: reference escaping its allocation scope (via mutation of outer variable)
-            let buf = [U8(1), U8(2), U8(3)]
-            mut inner = Inner(buf[..])
-                              ^^^^^^^
-            mut it = Outer(&mut inner)
-    trace:
-      test.met:12:9: stored into `inner` here
-                mut inner = Inner(buf[..])
-                ^^^^^^^^^^^^^^^^^^^^^^^^^^
-      test.met:13:9: stored into `it` here
-                mut it = Outer(&mut inner)
-                ^^^^^^^^^^^^^^^^^^^^^^^^^^
-      test.met:14:15: passed to `test.__stmt.Outer.next` here
-                match it.next() {
-                      ^^
-      test.met:14:15: returned from `test.__stmt.Outer.next` here
-                match it.next() {
-                      ^^^^^^^^^
-      test.met:16:21: bound to `v` here
-                    else v: out[0] = v
-                            ^^^^^^^^^^
-      test.met:16:21: escapes here
-                    else v: out[0] = v
-                            ^^^^^^^^^^
-```
-
-**subslice of a ref receiver's inline array field escapes via return**
+**a subslice of a local receiver's array field cannot be returned**
 
 The field is an inline array, so its data lives in the receiver's own storage. A
 subslice of it borrows the local receiver and must not leave through the return.
@@ -3606,6 +4107,278 @@ test.met:9:20: reference escaping its allocation scope (via block result)
       test.met:10:9: escapes here
                 buf.get()
                 ^^^^^^^^^
+```
+
+## What `next` hands back points at what the iterator holds, not at the iterator
+
+**value read out of a local iterator over a param does not escape**
+
+`It.next` returns a slice of `it.data`. Here `data` is the parameter `p`, so the
+result points at what `p` points at and not at the local `it`. Returning it is
+fine.
+
+```metall
+{
+    struct It { data []U8 }
+    fun It.next(it &mut It) ?[]U8 {
+        if it.data.len == 0 { None() } else { it.data[1..] }
+    }
+    fun base(p []U8, safe []U8) []U8 {
+        mut it = It(p)
+        try it.next() else { return safe }
+    }
+}
+```
+
+```error
+```
+
+**value read out of a local iterator over a local escapes**
+
+The same iterator, but `data` is now a slice of a function-local array, so what
+`next` returns cannot leave the function.
+
+```metall
+{
+    struct It { data []U8 }
+    fun It.next(it &mut It) ?[]U8 {
+        if it.data.len == 0 { None() } else { it.data[1..] }
+    }
+    fun base(safe []U8) []U8 {
+        mut arr = [U8(1), U8(2), U8(3)]
+        mut it = It(arr[..])
+        try it.next() else { return safe }
+    }
+}
+```
+
+```error
+test.met:8:21: reference escaping its allocation scope (via block result)
+            mut arr = [U8(1), U8(2), U8(3)]
+            mut it = It(arr[..])
+                        ^^^^^^^
+            try it.next() else { return safe }
+    trace:
+      test.met:8:9: stored into `it` here
+                mut it = It(arr[..])
+                ^^^^^^^^^^^^^^^^^^^^
+      test.met:9:13: passed to `test.__stmt.It.next` here
+                try it.next() else { return safe }
+                    ^^
+      test.met:9:13: returned from `test.__stmt.It.next` here
+                try it.next() else { return safe }
+                    ^^^^^^^^^
+      test.met:9:13: bound to `__try` here
+                try it.next() else { return safe }
+                    ^^^^^^^^^
+      test.met:9:9: escapes here
+                try it.next() else { return safe }
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**what `next` returns wrapped in a struct still points at what the iterator holds**
+
+`next` wraps the slice in a `Chunk` and names it `c` before handing it back. The
+`Chunk` still points at what `it.data` points at, here the parameter `p`.
+
+```metall
+{
+    struct It { data []U8 }
+    struct Chunk { bytes []U8 }
+    fun It.next(it &mut It) ?Chunk {
+        if it.data.len == 0 { None() } else {
+            let c = Chunk(it.data[1..])
+            c
+        }
+    }
+    fun base(p []U8, safe []U8) Chunk {
+        mut it = It(p)
+        try it.next() else { return Chunk(safe) }
+    }
+}
+```
+
+```error
+```
+
+**an outer iterator handing on what its inner iterator returns**
+
+`Outer.next` returns what `o.src.next()` returns, a slice of what the inner
+iterator holds. That is the parameter `src`, so writing `v` into `out` is fine.
+
+```metall
+{
+    struct Inner { data []U8 }
+    fun Inner.next(s &mut Inner) ?[]U8 {
+        if s.data.len == 0 { None() } else { s.data[0..1] }
+    }
+    struct Outer { src Inner }
+    fun Outer.next(o &mut Outer) ?[]U8 {
+        o.src.next()
+    }
+    fun fill(src []U8, out []mut []U8) void {
+        mut it = Outer(Inner(src))
+        match it.next() {
+            case None:
+            else v: out[0] = v
+        }
+    }
+}
+```
+
+```error
+```
+
+**the same through a `&mut` field holding the inner iterator**
+
+`Outer` holds the inner iterator by `&mut` here. What `next` returns is still a
+slice of the parameter `src` and not of the local `inner`, so writing it into
+`out` is fine.
+
+```metall
+{
+    struct Inner { data []U8 }
+    fun Inner.next(s &mut Inner) ?[]U8 {
+        if s.data.len == 0 { None() } else { s.data[0..1] }
+    }
+    struct Outer { src &mut Inner }
+    fun Outer.next(o &mut Outer) ?[]U8 {
+        o.src.next()
+    }
+    fun fill(src []U8, out []mut []U8) void {
+        mut inner = Inner(src)
+        mut it = Outer(&mut inner)
+        match it.next() {
+            case None:
+            else v: out[0] = v
+        }
+    }
+}
+```
+
+```error
+```
+
+**an inner iterator over a local buffer cannot fill the caller's slice**
+
+The inner iterator holds a slice of the local `buf` here, so what `next` returns
+cannot be written into `out`.
+
+```metall
+{
+    struct Inner { data []U8 }
+    fun Inner.next(s &mut Inner) ?[]U8 {
+        if s.data.len == 0 { None() } else { s.data[0..1] }
+    }
+    struct Outer { src &mut Inner }
+    fun Outer.next(o &mut Outer) ?[]U8 {
+        o.src.next()
+    }
+    fun fill(out []mut []U8) void {
+        let buf = [U8(1), U8(2), U8(3)]
+        mut inner = Inner(buf[..])
+        mut it = Outer(&mut inner)
+        match it.next() {
+            case None:
+            else v: out[0] = v
+        }
+    }
+}
+```
+
+```error
+test.met:12:27: reference escaping its allocation scope (via mutation of outer variable)
+            let buf = [U8(1), U8(2), U8(3)]
+            mut inner = Inner(buf[..])
+                              ^^^^^^^
+            mut it = Outer(&mut inner)
+    trace:
+      test.met:12:9: stored into `inner` here
+                mut inner = Inner(buf[..])
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:13:9: stored into `it` here
+                mut it = Outer(&mut inner)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:14:15: passed to `test.__stmt.Outer.next` here
+                match it.next() {
+                      ^^
+      test.met:14:15: returned from `test.__stmt.Outer.next` here
+                match it.next() {
+                      ^^^^^^^^^
+      test.met:16:21: bound to `v` here
+                    else v: out[0] = v
+                            ^^^^^^^^^^
+      test.met:16:21: escapes here
+                    else v: out[0] = v
+                            ^^^^^^^^^^
+```
+
+**what `next` returns may be stored through `out` when the iterator holds a parameter**
+
+`It.next` returns a slice of `it.data`, which is the parameter `p` and not
+storage of `it`. So `out` receives a slice of what `p` points at, and that
+outlives the call.
+
+```metall
+{
+    struct It { data []U8 }
+    fun It.next(it &mut It) ?[]U8 {
+        if it.data.len == 0 { None() } else { it.data[1..] }
+    }
+    fun grab(p []U8, out &mut []U8) void {
+        mut it = It(p)
+        match it.next() {
+            case None:
+            else v: out.* = v
+        }
+    }
+}
+```
+
+```error
+```
+
+**what `next` returns cannot be stored through `out` when the iterator holds a local array**
+
+```metall
+{
+    struct It { data []U8 }
+    fun It.next(it &mut It) ?[]U8 {
+        if it.data.len == 0 { None() } else { it.data[1..] }
+    }
+    fun grab(out &mut []U8) void {
+        mut arr = [U8(1), U8(2), U8(3)]
+        mut it = It(arr[..])
+        match it.next() {
+            case None:
+            else v: out.* = v
+        }
+    }
+}
+```
+
+```error
+test.met:8:21: reference escaping its allocation scope (via deref assignment)
+            mut arr = [U8(1), U8(2), U8(3)]
+            mut it = It(arr[..])
+                        ^^^^^^^
+            match it.next() {
+    trace:
+      test.met:8:9: stored into `it` here
+                mut it = It(arr[..])
+                ^^^^^^^^^^^^^^^^^^^^
+      test.met:9:15: passed to `test.__stmt.It.next` here
+                match it.next() {
+                      ^^
+      test.met:9:15: returned from `test.__stmt.It.next` here
+                match it.next() {
+                      ^^^^^^^^^
+      test.met:11:21: bound to `v` here
+                    else v: out.* = v
+                            ^^^^^^^^^
+      test.met:11:21: escapes here
+                    else v: out.* = v
+                            ^^^^^^^^^
 ```
 
 ## A write through a reference is seen by a later read through it
@@ -3740,9 +4513,9 @@ test.met:10:15: reference escaping its allocation scope (via block result)
       test.met:10:15: passed to `test.__stmt.It.set` here
                 r.set(arr[..])
                       ^^^^^^^
-      test.met:10:9: stored through a parameter of `test.__stmt.It.set` here
-                r.set(arr[..])
-                ^^^^^^^^^^^^^^
+      test.met:4:9: stored into `it` here
+                it.data = s
+                ^^^^^^^^^^^
       test.met:8:9: stored into `r` here
                 let r = &mut it
                 ^^^^^^^^^^^^^^^
@@ -3751,128 +4524,7 @@ test.met:10:15: reference escaping its allocation scope (via block result)
                 ^^^^^^
 ```
 
-**storing a yield through a &mut param keeps only the source's borrow**
-
-`It.next` yields a slice into `it.data`, which is the param `p`, not storage of
-the iterator itself. Writing that yield through `out` therefore stores `p`'s
-borrow, and `p` outlives the call.
-
-```metall
-{
-    struct It { data []U8 }
-    fun It.next(it &mut It) ?[]U8 {
-        if it.data.len == 0 { None() } else { it.data[1..] }
-    }
-    fun grab(p []U8, out &mut []U8) void {
-        mut it = It(p)
-        match it.next() {
-            case None:
-            else v: out.* = v
-        }
-    }
-}
-```
-
-```error
-```
-
-**storing a locally backed yield through a &mut param escapes**
-
-```metall
-{
-    struct It { data []U8 }
-    fun It.next(it &mut It) ?[]U8 {
-        if it.data.len == 0 { None() } else { it.data[1..] }
-    }
-    fun grab(out &mut []U8) void {
-        mut arr = [U8(1), U8(2), U8(3)]
-        mut it = It(arr[..])
-        match it.next() {
-            case None:
-            else v: out.* = v
-        }
-    }
-}
-```
-
-```error
-test.met:8:21: reference escaping its allocation scope (via deref assignment)
-            mut arr = [U8(1), U8(2), U8(3)]
-            mut it = It(arr[..])
-                        ^^^^^^^
-            match it.next() {
-    trace:
-      test.met:8:9: stored into `it` here
-                mut it = It(arr[..])
-                ^^^^^^^^^^^^^^^^^^^^
-      test.met:9:15: passed to `test.__stmt.It.next` here
-                match it.next() {
-                      ^^
-      test.met:9:15: returned from `test.__stmt.It.next` here
-                match it.next() {
-                      ^^^^^^^^^
-      test.met:11:21: bound to `v` here
-                    else v: out.* = v
-                            ^^^^^^^^^
-      test.met:11:21: escapes here
-                    else v: out.* = v
-                            ^^^^^^^^^
-```
-
-## A returned reference borrows the argument, whichever path returns it
-
-**a reborrow returned through a function names the whole argument**
-
-`&r.*` points at exactly the storage `r` points at, so `reborrow(&y)` hands back
-a reference to `y`, which cannot leave `leak`.
-
-```metall
-{
-    fun reborrow(r &Int) &Int { &r.* }
-    fun leak() &Int {
-        mut y = 2
-        reborrow(&y)
-    }
-}
-```
-
-```error
-test.met:5:18: reference escaping its allocation scope (via block result)
-            mut y = 2
-            reborrow(&y)
-                     ^^
-        }
-```
-
-**a param returned only from an early return still borrows the argument**
-
-`pick` hands back `r` only when `c` is true. That path is enough: the result of
-`pick(&y, safe, true)` may borrow `y`, so returning it out of `leak` escapes.
-
-```metall
-{
-    fun pick(r &Int, fb &Int, c Bool) &Int {
-        if c {
-            return r
-        }
-        fb
-    }
-    fun leak(safe &Int) &Int {
-        mut y = 2
-        pick(&y, safe, true)
-    }
-}
-```
-
-```error
-test.met:10:14: reference escaping its allocation scope (via block result)
-            mut y = 2
-            pick(&y, safe, true)
-                 ^^
-        }
-```
-
-## Cross-Module Lifetime Tests
+## A function of another module
 
 **setup lib module**
 
@@ -3887,7 +4539,7 @@ pub fun leaky(a &Int) &Int {
 }
 ```
 
-**functions with same signature in external module get independent effects**
+**an escape inside an imported module is reported in that module's file**
 
 ```metall module
 use lib
@@ -3905,31 +4557,6 @@ lib/lib.met:4:5: reference escaping its allocation scope (via block result)
         &local
         ^^^^^^
     }
-```
-
-**arena alloc size arg does not alias source into result**
-
-```metall
-{
-    struct W { data []Int }
-    fun alloc_ints(@a Arena, n Int, default Int) []mut Int {
-        @a.slice.<Int>(n, default)
-    }
-    fun alloc_ws(@a Arena, n Int, default W) []mut W {
-        @a.slice.<W>(n, default)
-    }
-    fun process(items []Int) void {
-        let @a = Arena()
-        let buf = alloc_ws(@a, items.len, W([0][0..0]))
-        for i in 0..items.len {
-            buf[i] = W(alloc_ints(@a, 1, items[i]))
-        }
-    }
-    process([1, 2, 3][..])
-}
-```
-
-```error
 ```
 
 ## Module Constants
@@ -3973,358 +4600,28 @@ fun main() void {
 ```error
 ```
 
-**closure capture by ref used locally does not escape**
+**keeping a module-level slice of a computed array is an error**
 
-```metall
-fun foo() Int {
-    let x = 42
-    let get = fun[&x]() Int { x.* }
-    get()
+The `let` is an error. `[1 + 2, 40 + 2]` is built when the program starts, by
+code that has returned before `main` runs, so `table` would be a slice of
+memory that is gone. `main` indexes `table`, so `table` is kept in memory of
+its own.
+
+```metall module
+let table = [1 + 2, 40 + 2][..]
+
+fun main() void {
+    DebugIntern.print_int(table[0])
 }
 ```
 
 ```error
+test.met:1:13: reference escaping its allocation scope (via mutation of outer variable)
+    let table = [1 + 2, 40 + 2][..]
+                ^^^^^^^^^^^^^^^^^^^
 ```
 
-**by-value capture bubbles up out of its subscope without escaping**
-
-`n` and the closure are declared in a subscope, and the closure value leaves it
-for `g` without leaving `foo`. A by-value capture copies `n` into the closure,
-which lives as long as `foo`, so `g` borrows nothing that has died.
-
-```metall
-fun foo() Int {
-    let g = {
-        let n = 42
-        fun[n](x Int) Int { x + n }
-    }
-    g(8)
-}
-```
-
-```error
-```
-
-**by-ref capture of a subscope local escapes even when the closure stays in the function**
-
-Same shape with `&n`: the closure never leaves `foo`, but it borrows `n`, which
-dies when the subscope ends. Staying inside the function is not enough when the
-capture is by reference.
-
-```metall
-fun foo() Int {
-    let g = {
-        let n = 42
-        fun[&n](x Int) Int { x + n.* }
-    }
-    g(8)
-}
-```
-
-```error
-test.met:4:13: reference escaping its allocation scope (via block result)
-            let n = 42
-            fun[&n](x Int) Int { x + n.* }
-                ^^
-        }
-```
-
-**closure capturing a value by value escapes when returned**
-
-A closure with any capture carries its context, which lives on the enclosing
-function's frame. Returning it escapes that frame, even though `x` is copied into
-the context by value.
-
-```metall
-fun foo() fun() Int {
-    let x = 42
-    fun[x]() Int { x }
-}
-```
-
-```error
-test.met:3:5: a closure cannot outlive the frame its captures live on (via block result): box it with Arena.closure()
-        let x = 42
-        fun[x]() Int { x }
-        ^^^^^^^^^^^^^^^^^^
-    }
-```
-
-**closure capturing a parameter by value escapes when returned**
-
-```metall
-fun make_adder(n Int) fun(Int) Int {
-    fun[n](x Int) Int { x + n }
-}
-```
-
-```error
-test.met:2:5: a closure cannot outlive the frame its captures live on (via block result): box it with Arena.closure()
-    fun make_adder(n Int) fun(Int) Int {
-        fun[n](x Int) Int { x + n }
-        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    }
-```
-
-**closure capture ref by value escapes when returned**
-
-```metall
-fun foo() fun() &Int {
-    let x = 42
-    let r = &x
-    fun[r]() &Int { r }
-}
-```
-
-```error
-test.met:4:5: a closure cannot outlive the frame its captures live on (via block result): box it with Arena.closure()
-        let r = &x
-        fun[r]() &Int { r }
-        ^^^^^^^^^^^^^^^^^^^
-    }
-
-test.met:3:13: reference escaping its allocation scope (via block result)
-        let x = 42
-        let r = &x
-                ^^
-        fun[r]() &Int { r }
-    trace:
-      test.met:3:13: borrowed here
-            let r = &x
-                    ^^
-      test.met:3:5: stored into `r` here
-            let r = &x
-            ^^^^^^^^^^
-      test.met:4:5: captured by a closure here
-            fun[r]() &Int { r }
-            ^^^^^^^^^^^^^^^^^^^
-      test.met:4:5: escapes here
-            fun[r]() &Int { r }
-            ^^^^^^^^^^^^^^^^^^^
-```
-
-**closure capture by ref escapes when returned**
-
-```metall
-fun foo() fun() &Int {
-    let x = 42
-    fun[&x]() &Int { x }
-}
-```
-
-```error
-test.met:3:5: a closure cannot outlive the frame its captures live on (via block result): box it with Arena.closure()
-        let x = 42
-        fun[&x]() &Int { x }
-        ^^^^^^^^^^^^^^^^^^^^
-    }
-
-test.met:3:9: reference escaping its allocation scope (via block result)
-        let x = 42
-        fun[&x]() &Int { x }
-            ^^
-    }
-```
-
-**closure captures allocator by value used locally**
-
-```metall
-fun foo() void {
-    let @a = Arena()
-    let alloc = fun[@a]() []Int { @a.slice.<Int>(3, 0) }
-    _ = alloc()
-}
-```
-
-```error
-```
-
-**closure capturing allocator escapes allocator scope**
-
-```metall
-fun foo() fun() []Int {
-    let @a = Arena()
-    fun[@a]() []Int { @a.slice.<Int>(3, 0) }
-}
-```
-
-```error
-test.met:3:5: a closure cannot outlive the frame its captures live on (via block result): box it with Arena.closure()
-        let @a = Arena()
-        fun[@a]() []Int { @a.slice.<Int>(3, 0) }
-        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    }
-
-test.met:3:5: reference escaping its allocation scope (via block result)
-        let @a = Arena()
-        fun[@a]() []Int { @a.slice.<Int>(3, 0) }
-        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    }
-    trace:
-      test.met:2:14: arena created here
-            let @a = Arena()
-                     ^^^^^^^
-      test.met:2:5: stored into `@a` here
-            let @a = Arena()
-            ^^^^^^^^^^^^^^^^
-      test.met:3:5: captured by a closure here
-            fun[@a]() []Int { @a.slice.<Int>(3, 0) }
-            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-      test.met:3:5: escapes here
-            fun[@a]() []Int { @a.slice.<Int>(3, 0) }
-            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-```
-
-**closure with inferred types escapes ref via return**
-
-```metall
-fun foo() fun() &Int {
-    let x = 42
-    let r = &x
-    fun[r]() { r }
-}
-```
-
-```error
-test.met:4:5: a closure cannot outlive the frame its captures live on (via block result): box it with Arena.closure()
-        let r = &x
-        fun[r]() { r }
-        ^^^^^^^^^^^^^^
-    }
-
-test.met:3:13: reference escaping its allocation scope (via block result)
-        let x = 42
-        let r = &x
-                ^^
-        fun[r]() { r }
-    trace:
-      test.met:3:13: borrowed here
-            let r = &x
-                    ^^
-      test.met:3:5: stored into `r` here
-            let r = &x
-            ^^^^^^^^^^
-      test.met:4:5: captured by a closure here
-            fun[r]() { r }
-            ^^^^^^^^^^^^^^
-      test.met:4:5: escapes here
-            fun[r]() { r }
-            ^^^^^^^^^^^^^^
-```
-
-**@a.closure boxes a by-value capture so the closure can be returned**
-
-`@a.closure` relocates the capture context into the arena, so a closure capturing
-a plain value by value lives as long as the arena and may be returned.
-
-```metall
-fun make(@a Arena) fun() Int {
-    let n = 42
-    @a.closure(fun[n]() Int { n })
-}
-```
-
-```error
-```
-
-**@a.closure boxing a capture that points into the arena returns ok**
-
-The captured `r` is a `&mut Int` into `@a`, so the boxed closure reaches only the
-arena and returns freely.
-
-```metall
-fun make(@a Arena) fun() Int {
-    let r = @a.new(42)
-    @a.closure(fun[r]() Int { r.* })
-}
-```
-
-```error
-```
-
-**@a.closure cannot extend a by-ref capture of a local**
-
-Boxing relocates the context, not the borrowed local, so a `fun[&n]` boxed into
-the arena still cannot outlive `n`.
-
-```metall
-fun make(@a Arena) fun() Int {
-    let n = 42
-    @a.closure(fun[&n]() Int { n.* })
-}
-```
-
-```error
-test.met:3:20: reference escaping its allocation scope (via arena allocation)
-        let n = 42
-        @a.closure(fun[&n]() Int { n.* })
-                       ^^
-    }
-```
-
-**@a.closure of a by-value reference to a local stays bound to the local**
-
-Capturing `&n` by value still carries `n`'s storage, so boxing cannot extend it.
-
-```metall
-fun make(@a Arena) fun() Int {
-    let n = 42
-    let r = &n
-    @a.closure(fun[r]() Int { r.* })
-}
-```
-
-```error
-test.met:3:13: reference escaping its allocation scope (via arena allocation)
-        let n = 42
-        let r = &n
-                ^^
-        @a.closure(fun[r]() Int { r.* })
-    trace:
-      test.met:3:13: borrowed here
-            let r = &n
-                    ^^
-      test.met:3:5: stored into `r` here
-            let r = &n
-            ^^^^^^^^^^
-      test.met:4:16: captured by a closure here
-            @a.closure(fun[r]() Int { r.* })
-                       ^^^^^^^^^^^^^^^^^^^^
-      test.met:4:16: escapes here
-            @a.closure(fun[r]() Int { r.* })
-                       ^^^^^^^^^^^^^^^^^^^^
-```
-
-**@a.closure into a local arena cannot escape the arena's scope**
-
-The arena itself lives in `make`, so the boxed closure is bound to it and cannot
-be returned.
-
-```metall
-fun make() fun() Int {
-    let @local = Arena()
-    let cell = @local.new(0)
-    @local.closure(fun[cell]() Int { cell.* })
-}
-```
-
-```error
-test.met:4:20: reference escaping its allocation scope (via block result)
-        let cell = @local.new(0)
-        @local.closure(fun[cell]() Int { cell.* })
-                       ^^^^^^^^^^^^^^^^^^^^^^^^^^
-    }
-    trace:
-      test.met:2:18: arena created here
-            let @local = Arena()
-                         ^^^^^^^
-      test.met:2:5: stored into `@local` here
-            let @local = Arena()
-            ^^^^^^^^^^^^^^^^^^^^
-      test.met:4:20: escapes here
-            @local.closure(fun[cell]() Int { cell.* })
-                           ^^^^^^^^^^^^^^^^^^^^^^^^^^
-```
+## `defer`
 
 **defer block reading local ref does not escape**
 
@@ -4339,7 +4636,7 @@ fun foo() void {
 ```error
 ```
 
-**defer block assigning to outer mut ref does not escape**
+**defer block writing a plain value through a `&mut` param is valid**
 
 ```metall
 fun foo(out &mut Int) void {
@@ -4372,13 +4669,32 @@ test.met:6:21: reference escaping its allocation scope (via mutation of outer va
         }
 ```
 
+**a `defer` that reads from an arena created after it is allowed**
+
+Nothing is reported. `p = @a.new(5)` makes `p` point into `@a`, and the
+`defer` written above `let @a` reads `p.*`. A block runs its `defer` bodies
+before it destroys its arenas, so `@a` is still alive at that read.
+
+```metall
+fun foo() void {
+    let zero = 0
+    mut p = &zero
+    defer { DebugIntern.print_int(p.*) }
+    let @a = Arena()
+    p = @a.new(5)
+}
+```
+
+```error
+```
+
 ## FFI
 
-**a local reference cannot be stored into memory a foreign call handed back**
+**what is stored into memory an extern returned is not checked**
 
-Memory an extern returns outlives every block, which is what makes it usable
-from anywhere, and it is also why nothing shorter-lived may be put in it. The
-`unsafe` is on the call, not on the store.
+The compiler knows nothing about memory an extern returns. It does not know
+when that memory is freed or who else holds it. So it does not check what is
+stored there. The `unsafe` at the call of `get_cell` answers for it.
 
 ```metall module
 extern fun get_cell() &mut &Int
@@ -4393,8 +4709,102 @@ fun main() void {
 ```
 
 ```error
-test.met:7:15: reference escaping its allocation scope (via deref assignment)
-            let local = 1
+```
+
+**the same holds when another function fetched the memory**
+
+`cell` only passes on what `get_cell` returned.
+
+```metall module
+extern fun get_cell() &mut &Int
+
+fun cell() &mut &Int {
+    unsafe get_cell()
+}
+
+fun main() void {
+    let p = cell()
+    let local = 1
+    p.* = &local
+}
+```
+
+```error
+```
+
+**a function may store its argument there**
+
+```metall module
+extern fun get_cell() &mut &Int
+
+fun stash(x &Int) void {
+    let p = unsafe get_cell()
+    p.* = x
+}
+
+fun main() void {
+    let local = 7
+    stash(&local)
+}
+```
+
+```error
+```
+
+**a page from `malloc` may hold the address of a local buffer**
+
+`add_page` writes the address of the page before into the new page, and the
+first page is `buf`. Pages that are linked like this can start in a buffer on
+the stack.
+
+```metall module
+use std.ffi
+
+extern fun malloc(size Int) ffi.PtrMut<U8>
+
+struct Pages { last ffi.PtrMut<U8> }
+
+fun add_page(p &mut Pages) void {
+    let page = unsafe malloc(64)
+    let link = unsafe page.cast_ptr.<ffi.PtrMut<U8>>()
+    unsafe link.write(p.last)
+    p.last = page
+}
+
+fun main() void {
+    mut buf = [32 of U8(0)][..]
+    mut p = Pages(ffi.slice_ptr_mut.<U8>(buf))
+    add_page(&mut p)
+}
+```
+
+```error
+```
+
+**a store through a reference that may also point at a variable is still checked**
+
+`p` points at `cell` or at memory `get_cell` returned. `cell` outlives `local`.
+
+```metall module
+extern fun get_cell() &mut &Int
+
+fun main() void {
+    let n = 1
+    mut cell = &n
+    mut p = &mut cell
+    if n > 0 {
+        p = unsafe get_cell()
+    }
+    {
+        let local = 7
+        p.* = &local
+    }
+}
+```
+
+```error
+test.met:12:15: reference escaping its allocation scope (via deref assignment)
+            let local = 7
             p.* = &local
                   ^^^^^^
         }
@@ -4458,6 +4868,111 @@ test.met:7:12: reference escaping its allocation scope (via block result)
       test.met:7:12: escapes here
             unsafe p.as_slice(3)
                    ^^^^^^^^^^^^^
+```
+
+**a foreign function is not assumed to store one argument into another**
+
+`leak` compiles. `keep` is foreign, so nothing is assumed about what it does
+with its arguments. By its types it could store `src` into `dst`, and `slot`
+would then point at `short` after `leak` returned. The `unsafe` at the call
+answers for that. The case fails with a report at the call if a foreign
+function is read like a fun value of the same type.
+
+```metall module
+extern fun keep(dst &mut &Int, src &Int) void
+
+fun leak(long &Int) &Int {
+    let short = 2
+    mut slot = long
+    unsafe keep(&mut slot, &short)
+    slot
+}
+
+fun main() void {
+    let long = 1
+    _ = leak(&long)
+}
+```
+
+```error
+```
+
+**calling a foreign function through a fun value is an error where its type allows a store**
+
+`slot` cannot be returned after `f(&mut slot, &short)`. `f` holds the foreign
+`keep`, and a call through a fun value sees only the type: a function of that
+type may store its second argument into its first. Called by its name, `keep`
+is assumed to do nothing, so only the detour through `f` makes this an error.
+
+```metall module
+extern fun keep(dst &mut &Int, src &Int) void
+
+fun leak(long &Int) &Int {
+    let short = 2
+    mut slot = long
+    let f = keep
+    unsafe f(&mut slot, &short)
+    slot
+}
+
+fun main() void {
+    let long = 1
+    _ = leak(&long)
+}
+```
+
+```error
+test.met:7:25: reference escaping its allocation scope (via block result)
+        let f = keep
+        unsafe f(&mut slot, &short)
+                            ^^^^^^
+        slot
+    trace:
+      test.met:7:25: borrowed here
+            unsafe f(&mut slot, &short)
+                                ^^^^^^
+      test.met:7:25: passed to a called fun value here
+            unsafe f(&mut slot, &short)
+                                ^^^^^^
+      test.met:7:12: written through a called fun value here
+            unsafe f(&mut slot, &short)
+                   ^^^^^^^^^^^^^^^^^^^^
+      test.met:8:5: escapes here
+            slot
+            ^^^^
+```
+
+**calling a foreign function with a union is allowed while a match arm holds a reference into it**
+
+The call of `reset` compiles. `x` points into the `A` inside `u`, and `reset`
+is handed `&mut u`, so it could put a `B` there. A foreign function is not
+assumed to do that, and the `unsafe` at the call answers for what `reset`
+really writes.
+
+```metall module
+struct A { v Int }
+struct B { v Int }
+union U = A | B
+
+extern fun reset(u &mut U) void
+
+fun confuse() Int {
+    mut u = U(A(1))
+    match &mut u {
+        case A &mut x: {
+            unsafe reset(&mut u)
+            x.v
+        }
+        case B &mut y: y.v
+    }
+}
+
+fun main() void {
+    _ = confuse()
+}
+```
+
+```error
 ```
 
 **Ptr from extern function has no lifetime (can escape)**
@@ -4612,7 +5127,7 @@ test.met:12:5: reference escaping its allocation scope (via block result)
 
 ## Shape
 
-**shape method ref escapes**
+**a generic function cannot return what a shape method hands back for its local**
 
 ```metall
 {
@@ -4641,7 +5156,7 @@ test.met:9:18: reference escaping its allocation scope (via block result)
         }
 ```
 
-**shape value param no escape when not written to mut ref**
+**a generic function that does not keep `t` may be given a short-lived `t`**
 
 ```metall
 {
@@ -4662,7 +5177,7 @@ test.met:9:18: reference escaping its allocation scope (via block result)
 ```error
 ```
 
-**shape value param ref escapes via side effect**
+**a generic function that stores `t.get()` into `b` cannot be given a short-lived `t`**
 
 ```metall
 {
@@ -4686,6 +5201,25 @@ test.met:11:23: reference escaping its allocation scope (via mutation of outer v
             baz.<Foo>(Foo(&z), &mut y)
                           ^^
         }
+    trace:
+      test.met:11:23: borrowed here
+                baz.<Foo>(Foo(&z), &mut y)
+                              ^^
+      test.met:11:19: passed to `test.baz<Foo>` here
+                baz.<Foo>(Foo(&z), &mut y)
+                          ^^^^^^^
+      test.met:6:55: passed to `test.__stmt.Foo.get` here
+            fun baz<T HasRef>(t T, b &mut Bar) void { b.one = t.get() }
+                                                              ^
+      test.met:6:55: returned from `test.__stmt.Foo.get` here
+            fun baz<T HasRef>(t T, b &mut Bar) void { b.one = t.get() }
+                                                              ^^^^^^^
+      test.met:6:47: stored into `b` here
+            fun baz<T HasRef>(t T, b &mut Bar) void { b.one = t.get() }
+                                                      ^^^^^^^^^^^^^^^
+      test.met:11:9: escapes here
+                baz.<Foo>(Foo(&z), &mut y)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^
 ```
 
 **a shape method taking `&mut self` need not store its argument into self**
@@ -4710,6 +5244,29 @@ does not reach `f`. A `&mut self` parameter alone is not a store.
         t.do(a[..])
     }
 
+    mut f = Foo(0)
+    bar.<Foo>(&mut f)
+}
+```
+
+```error
+```
+
+**a shape method that does not keep its argument may be given a local reference**
+
+```metall
+{
+    shape S {
+        fun S.do(s &mut S, x &Int) void
+    }
+    struct Foo { n Int }
+    fun Foo.do(f &mut Foo, x &Int) void {
+        f.n = 1
+    }
+    fun bar<T S>(t &mut T) void {
+        let a = 123
+        t.do(&a)
+    }
     mut f = Foo(0)
     bar.<Foo>(&mut f)
 }
@@ -4769,11 +5326,24 @@ test.met:11:14: reference escaping its allocation scope (via mutation of outer v
             t.do(&a)
                  ^^
         }
+    trace:
+      test.met:11:14: borrowed here
+                t.do(&a)
+                     ^^
+      test.met:11:14: passed to `test.__stmt.Foo.do` here
+                t.do(&a)
+                     ^^
+      test.met:7:9: stored into `f` here
+                f.one = x
+                ^^^^^^^^^
+      test.met:11:9: escapes here
+                t.do(&a)
+                ^^^^^^^^
 ```
 
-## Noescape
+## `noescape` parameters
 
-**return ref directly**
+**a `noescape` reference parameter cannot be returned**
 
 ```metall
 {
@@ -4789,7 +5359,7 @@ test.met:2:14: noescape parameter "x" must not escape through the return value
     }
 ```
 
-**return deref value is ok**
+**the value behind a `noescape` reference may be returned**
 
 ```metall
 {
@@ -4800,7 +5370,7 @@ test.met:2:14: noescape parameter "x" must not escape through the return value
 ```error
 ```
 
-**return inner ref from struct**
+**a reference field read through a `noescape` parameter cannot be returned**
 
 ```metall
 {
@@ -4817,7 +5387,7 @@ test.met:3:15: noescape parameter "h" must not escape through the return value
     }
 ```
 
-**return inner slice from struct**
+**a slice field read through a `noescape` parameter cannot be returned**
 
 ```metall
 {
@@ -4834,7 +5404,7 @@ test.met:3:15: noescape parameter "d" must not escape through the return value
     }
 ```
 
-**return noescape slice directly**
+**a `noescape` slice parameter cannot be returned**
 
 ```metall
 {
@@ -4850,7 +5420,7 @@ test.met:2:15: noescape parameter "s" must not escape through the return value
     }
 ```
 
-**write value into &mut Int is ok**
+**the value behind a `noescape` reference may be written through another parameter**
 
 ```metall
 {
@@ -4861,7 +5431,7 @@ test.met:2:15: noescape parameter "s" must not escape through the return value
 ```error
 ```
 
-**noescape ref flows into &mut param holding ref**
+**a `noescape` reference cannot be stored through another parameter**
 
 ```metall
 {
@@ -4878,7 +5448,7 @@ test.met:3:29: noescape parameter "src" must not escape through other parameters
     }
 ```
 
-**noescape slice flows into &mut param holding slice**
+**a `noescape` slice cannot be stored through another parameter**
 
 A slice borrows its backing storage, so storing a `noescape` slice param into a
 `&mut` param leaks it through that parameter just as storing a `noescape` ref
@@ -4899,148 +5469,10 @@ test.met:3:29: noescape parameter "src" must not escape through other parameters
     }
 ```
 
-**slice stored through a &mut param escapes a shorter-lived caller slice**
+**a closure cannot keep its argument in a capture, `noescape` or not**
 
-`store` writes `src` into `dst.*`, so the destination ends up with the source's
-borrow. Calling it with a block-local array's slice and the longer-lived `buf`
-is reported at the call site.
-
-```metall
-{
-    struct Buf { data []Int }
-    fun store(dst &mut Buf, src []Int) void { dst.* = Buf(src) }
-    fun main() void {
-        mut buf = Buf([0][..])
-        {
-            mut arr = [111, 222, 333]
-            store(&mut buf, arr[0..3])
-        }
-    }
-}
-```
-
-```error
-test.met:8:29: reference escaping its allocation scope (via mutation of outer variable)
-                mut arr = [111, 222, 333]
-                store(&mut buf, arr[0..3])
-                                ^^^^^^^^^
-            }
-```
-
-**slice stored through a &mut param into a same-scope place does not escape**
-
-When the source slice and the `&mut` destination live in the same scope, the
-borrow does not outlive its backing, so the side effect is not an escape.
-
-```metall
-{
-    struct Buf { data []Int }
-    fun store(dst &mut Buf, src []Int) void { dst.* = Buf(src) }
-    fun main() void {
-        mut arr = [111, 222, 333]
-        mut buf = Buf([0][..])
-        store(&mut buf, arr[0..3])
-    }
-}
-```
-
-```error
-```
-
-**side effect through a local alias of a &mut param escapes**
-
-Rebinding the `&mut` param to a local and writing through the alias reaches the
-same storage, so storing a shorter-lived `&local` through it is reported at the
-call site exactly as the direct `dst.* = ...` form is.
-
-```metall
-{
-    struct RefBox { p &Int }
-    fun store(dst &mut RefBox, src &Int) void {
-        let alias = dst
-        alias.* = RefBox(src)
-    }
-    fun fill(dst &mut RefBox) void {
-        mut local = 12345
-        store(dst, &local)
-    }
-    fun main() void {
-        mut sink = 0
-        mut box = RefBox(&sink)
-        fill(&mut box)
-    }
-}
-```
-
-```error
-test.met:9:20: reference escaping its allocation scope (via mutation of outer variable)
-            mut local = 12345
-            store(dst, &local)
-                       ^^^^^^
-        }
-```
-
-**side effect through a local alias into a same-scope place does not escape**
-
-When the aliased write stores a borrow that lives as long as the destination,
-there is no escape.
-
-```metall
-{
-    struct RefBox { p &Int }
-    fun store(dst &mut RefBox, src &Int) void {
-        let alias = dst
-        alias.* = RefBox(src)
-    }
-    fun main() void {
-        mut n = 7
-        mut box = RefBox(&n)
-        store(&mut box, &n)
-    }
-}
-```
-
-```error
-```
-
-**side effect through a struct field aliasing a &mut param escapes**
-
-The alias need not be a plain local. `h.r` holds the `&mut` param, so writing
-through `h.r.*` reaches the same storage `dst` does, and the caller's `box` ends
-up holding a reference to `store`'s local.
-
-```metall
-{
-    struct RefBox { p &Int }
-    struct Holder { r &mut RefBox }
-    fun store(dst &mut RefBox, src &Int) void {
-        let h = Holder(dst)
-        h.r.* = RefBox(src)
-    }
-    fun fill(dst &mut RefBox) void {
-        mut local = 12345
-        store(dst, &local)
-    }
-    fun main() void {
-        mut sink = 0
-        mut box = RefBox(&sink)
-        fill(&mut box)
-    }
-}
-```
-
-```error
-test.met:10:20: reference escaping its allocation scope (via mutation of outer variable)
-            mut local = 12345
-            store(dst, &local)
-                       ^^^^^^
-        }
-```
-
-**a callback must not stash its argument in a capture, `noescape` or not**
-
-The callback writes `inner` into the captured `stash`, which `main` reads after
-`with_temp`'s `tmp` is gone. No callback may keep a reference it is handed in a
+The closure writes `inner` into the captured `stash`, which `main` reads after
+`with_temp`'s `tmp` is gone. No closure may keep a reference it is handed in a
 capture, so `noescape` changes nothing here and the report is the same as
 without it.
 
@@ -5059,167 +5491,125 @@ fun main() void {
 ```
 
 ```error
-test.met:9:31: parameter "inner" must not escape through a capture
+test.met:9:54: a closure cannot keep parameter "inner" in capture "stash"
         mut stash = &mut fallback
         with_temp(fun[&mut stash](inner &mut Int) void { stash.* = inner })
-                                  ^^^^^^^^^^^^^^
+                                                         ^^^^^^^^^^^^^^^
         DebugIntern.print_int(stash.*)
 ```
 
-**concrete method satisfies shape contract**
+**storing another parameter into a `noescape` parameter is allowed**
+
+`fill` compiles. `noescape` says that nothing of `dst` gets out. It says
+nothing about what gets into `dst`, so `src` may be stored there as in any
+other parameter.
 
 ```metall
 {
-    shape S {
-        fun S.do(s &mut S, x &Int) void
-    }
-    struct Foo { n Int }
-    fun Foo.do(f &mut Foo, x &Int) void {
-        f.n = 1
-    }
-    fun bar<T S>(t &mut T) void {
-        let a = 123
-        t.do(&a)
-    }
-    mut f = Foo(0)
-    bar.<Foo>(&mut f)
+    struct Box { r &Int }
+    fun fill(dst noescape &mut Box, src &Int) void { dst.r = src }
 }
 ```
 
 ```error
 ```
 
-## Noescape return references
+**calling a function that stores an argument into its `noescape` parameter is an error when the argument dies first**
 
-**a long-lived reference may be written through a `noescape` result**
-
-`a` hands back the holder it was given, confined to this block. `fallback`
-outlives the block, so storing a reference to it through that result is fine.
-
-```metall
-{
-    struct Holder { value &Int }
-    fun a(h &mut Holder) noescape &mut Holder { h }
-    fun f() void {
-        mut fallback = 0
-        mut h = Holder(&fallback)
-        let r = a(&mut h)
-        r.value = &fallback
-    }
-}
-```
-
-```error
-```
-
-**a block-local reference may not be written through a `noescape` result**
-
-The same shape, except `local` dies with the inner block while `h` outlives it,
-so `h.value` would be left pointing at storage that is gone.
+`fill(&mut b, &short)` is an error. `fill` stores `src` into `dst`, so after
+the call `b.r` points at `short`, and `short` dies before `b` does. Without the
+report `main_` would read a dead `short` through `b.r`. The store is checked at
+the call like a store into any other parameter.
 
 ```metall
 {
-    struct Holder { value &Int }
-    fun a(h &mut Holder) noescape &mut Holder { h }
-    fun f(fallback &Int) &Int {
-        mut h = Holder(fallback)
+    struct Box { r &Int }
+    fun fill(dst noescape &mut Box, src &Int) void { dst.r = src }
+    fun main_() void {
+        let long = 1
+        mut b = Box(&long)
         {
-            let local = 1
-            a(&mut h).value = &local
+            let short = 2
+            fill(&mut b, &short)
         }
-        h.value
+        DebugIntern.print_int(b.r.*)
     }
 }
 ```
 
 ```error
-test.met:8:31: reference escaping its allocation scope (via mutation of outer variable)
-                let local = 1
-                a(&mut h).value = &local
-                                  ^^^^^^
+test.met:9:26: reference escaping its allocation scope (via mutation of outer variable)
+                let short = 2
+                fill(&mut b, &short)
+                             ^^^^^^
             }
+    trace:
+      test.met:9:26: borrowed here
+                    fill(&mut b, &short)
+                                 ^^^^^^
+      test.met:9:26: passed to `test.__stmt.fill` here
+                    fill(&mut b, &short)
+                                 ^^^^^^
+      test.met:3:54: stored into `dst` here
+            fun fill(dst noescape &mut Box, src &Int) void { dst.r = src }
+                                                             ^^^^^^^^^^^
+      test.met:9:13: escapes here
+                    fill(&mut b, &short)
+                    ^^^^^^^^^^^^^^^^^^^^
 ```
 
-**noescape return via struct: without noescape is ok**
+**a closure that stores what it captured into a `noescape` parameter is an error**
+
+The closure writes the captured `r` into `dst`. No closure may store what it
+captured into a parameter, so `noescape` changes nothing here and the report is
+the same as without it.
 
 ```metall
 {
-    struct Holder { r &Int }
-    fun get_ref(h &Holder) &Int { h.r }
-    fun caller(h &Holder) &Int {
-        get_ref(h)
+    struct Box { r &Int }
+    fun run(f fun(noescape &mut Box) void, b &mut Box) void { f(b) }
+    fun main_() void {
+        let x = 1
+        let r = &x
+        mut b = Box(r)
+        run(fun[r](dst &mut Box) void { dst.r = r }, &mut b)
     }
 }
 ```
 
 ```error
-```
-
-**noescape return via struct: returning the result escapes**
-
-```metall
-{
-    struct Holder { r &Int }
-    fun get_ref(h &Holder) noescape &Int { h.r }
-    fun caller(h &Holder) &Int {
-        get_ref(h)
-    }
-}
-```
-
-```error
-test.met:5:9: reference escaping its allocation scope (via block result)
-        fun caller(h &Holder) &Int {
-            get_ref(h)
-            ^^^^^^^^^^
+test.met:8:41: a closure cannot store what capture "r" points at into parameter "dst"
+            mut b = Box(r)
+            run(fun[r](dst &mut Box) void { dst.r = r }, &mut b)
+                                            ^^^^^^^^^
         }
 ```
 
-**noescape return via closure: without noescape is ok**
+**a `noescape` parameter stored into memory an extern returned is not checked**
 
-```metall
-{
-    fun use_fn(f fun() &Int) &Int {
-        f()
-    }
+Nothing stored into such memory is checked, so `noescape` is not checked there
+either. The `unsafe` at the call of `get_cell` answers for what `stash` keeps.
+
+```metall module
+extern fun get_cell() &mut &Int
+
+fun stash(x noescape &Int) void {
+    let p = unsafe get_cell()
+    p.* = x
+}
+
+fun main() void {
+    let local = 7
+    stash(&local)
 }
 ```
 
 ```error
 ```
 
-**noescape return via closure: returning the result escapes**
+## `noescape` results
 
-```metall
-{
-    fun use_fn(f fun() noescape &Int) &Int {
-        f()
-    }
-}
-```
-
-```error
-test.met:3:9: reference escaping its allocation scope (via block result)
-        fun use_fn(f fun() noescape &Int) &Int {
-            f()
-            ^^^
-        }
-```
-
-**noescape return: noescape function accepted for noescape return fun-type**
-
-```metall
-{
-    fun get(x &Int) noescape &Int { x }
-    fun apply(f fun(&Int) noescape &Int) void {}
-    apply(get)
-}
-```
-
-```error
-```
-
-**noescape return confined to the call scope**
+**a `noescape` result cannot leave the block of the call**
 
 ```metall
 {
@@ -5240,7 +5630,7 @@ test.met:6:9: reference escaping its allocation scope (via mutation of outer var
         }
 ```
 
-**without noescape the result may leave the call scope**
+**without `noescape` the result may leave the block of the call**
 
 ```metall
 {
@@ -5256,7 +5646,7 @@ test.met:6:9: reference escaping its allocation scope (via mutation of outer var
 ```error
 ```
 
-**noescape return used in place is fine**
+**a `noescape` result used in place is fine**
 
 ```metall
 {
@@ -5269,7 +5659,7 @@ test.met:6:9: reference escaping its allocation scope (via mutation of outer var
 ```error
 ```
 
-**noescape confines a ref field reached through the result**
+**a ref field read through a `noescape` result cannot leave the block either**
 
 ```metall module
 let g = 0
@@ -5292,7 +5682,7 @@ test.met:8:9: reference escaping its allocation scope (via mutation of outer var
         }
 ```
 
-**without noescape a reached ref field may leave**
+**without `noescape` the ref field may leave**
 
 ```metall module
 let g = 0
@@ -5310,7 +5700,7 @@ fun main() void {
 ```error
 ```
 
-**noescape confines a ref held inside a returned value**
+**a ref inside a struct returned as `noescape` cannot leave the block**
 
 ```metall module
 let g = 0
@@ -5333,19 +5723,143 @@ test.met:8:9: reference escaping its allocation scope (via mutation of outer var
         }
 ```
 
-**noescape on a type parameter is allowed (may carry a reference once bound)**
+**a plain function cannot return a `noescape` result**
 
-```metall module
-let g = 0
-fun id<T>(x &T) noescape &T { x }
-fun keep<T>(x &T) noescape T { x.* }
-fun main() void { let _ = id.<Int>(&g).* }
+```metall
+{
+    fun inner(x &Int) noescape &Int { x }
+    fun bad(x &Int) &Int { inner(x) }
+}
+```
+
+```error
+test.met:3:28: reference escaping its allocation scope (via block result)
+        fun inner(x &Int) noescape &Int { x }
+        fun bad(x &Int) &Int { inner(x) }
+                               ^^^^^^^^
+    }
+```
+
+**a plain function cannot `return` a `noescape` result early**
+
+```metall
+{
+    fun inner(x &Int) noescape &Int { x }
+    fun bad(x &Int, c Bool) &Int {
+        if c { return inner(x) }
+        x
+    }
+}
+```
+
+```error
+test.met:4:23: reference escaping its allocation scope (via return)
+        fun bad(x &Int, c Bool) &Int {
+            if c { return inner(x) }
+                          ^^^^^^^^
+            x
+```
+
+**a `noescape` function cannot `return` one early either**
+
+```metall
+{
+    fun inner(x &Int) noescape &Int { x }
+    fun good(x &Int, c Bool) noescape &Int {
+        if c { return inner(x) }
+        x
+    }
+}
+```
+
+```error
+test.met:4:23: reference escaping its allocation scope (via return)
+        fun good(x &Int, c Bool) noescape &Int {
+            if c { return inner(x) }
+                          ^^^^^^^^
+            x
+```
+
+**a field read handed back without `noescape` may be returned**
+
+```metall
+{
+    struct Holder { r &Int }
+    fun get_ref(h &Holder) &Int { h.r }
+    fun caller(h &Holder) &Int {
+        get_ref(h)
+    }
+}
 ```
 
 ```error
 ```
 
-**self-recursive noescape return escapes (forwards a noescape result)**
+**a field read handed back as a `noescape` result cannot be returned**
+
+```metall
+{
+    struct Holder { r &Int }
+    fun get_ref(h &Holder) noescape &Int { h.r }
+    fun caller(h &Holder) &Int {
+        get_ref(h)
+    }
+}
+```
+
+```error
+test.met:5:9: reference escaping its allocation scope (via block result)
+        fun caller(h &Holder) &Int {
+            get_ref(h)
+            ^^^^^^^^^^
+        }
+```
+
+**the result of a `fun() &Int` parameter may be returned**
+
+```metall
+{
+    fun use_fn(f fun() &Int) &Int {
+        f()
+    }
+}
+```
+
+```error
+```
+
+**the result of a `fun() noescape &Int` parameter cannot be returned**
+
+```metall
+{
+    fun use_fn(f fun() noescape &Int) &Int {
+        f()
+    }
+}
+```
+
+```error
+test.met:3:9: reference escaping its allocation scope (via block result)
+        fun use_fn(f fun() noescape &Int) &Int {
+            f()
+            ^^^
+        }
+```
+
+**a function with a `noescape` result fits a fun type that says `noescape`**
+
+```metall
+{
+    fun get(x &Int) noescape &Int { x }
+    fun apply(f fun(&Int) noescape &Int) void {}
+    apply(get)
+}
+```
+
+```error
+```
+
+**a `noescape` function cannot return its own `noescape` result**
 
 ```metall module
 let g = 0
@@ -5365,7 +5879,7 @@ test.met:3:28: reference escaping its allocation scope (via block result)
     }
 ```
 
-**noescape delegation: returning another noescape call's result escapes**
+**a `noescape` function cannot return another function's `noescape` result**
 
 ```metall
 {
@@ -5384,7 +5898,7 @@ test.met:4:39: reference escaping its allocation scope (via block result)
         let _ = outer(&g).*
 ```
 
-**mutual recursion of noescape functions escapes**
+**two `noescape` functions cannot return each other's results**
 
 ```metall module
 let g = 0
@@ -5407,64 +5921,37 @@ test.met:3:64: reference escaping its allocation scope (via block result)
     fun main() void { let _ = ping(&g, 3).* }
 ```
 
-**a non-noescape wrapper returning a noescape result escapes**
+**neither `ping` nor the plain `pong` may return a `noescape` result**
 
-```metall
-{
-    fun inner(x &Int) noescape &Int { x }
-    fun bad(x &Int) &Int { inner(x) }
+```metall module
+let g = 0
+fun src() noescape &Int { &g }
+fun ping(n Int) noescape &Int { if n <= 0 { src() } else { pong(n - 1) } }
+fun pong(n Int) &Int { ping(n) }
+fun main() void {
+    mut sink = &g
+    {
+        sink = pong(3)
+    }
+    let _ = sink.*
 }
 ```
 
 ```error
-test.met:3:28: reference escaping its allocation scope (via block result)
-        fun inner(x &Int) noescape &Int { x }
-        fun bad(x &Int) &Int { inner(x) }
-                               ^^^^^^^^
-    }
+test.met:3:45: reference escaping its allocation scope (via block result)
+    fun src() noescape &Int { &g }
+    fun ping(n Int) noescape &Int { if n <= 0 { src() } else { pong(n - 1) } }
+                                                ^^^^^
+    fun pong(n Int) &Int { ping(n) }
+
+test.met:4:24: reference escaping its allocation scope (via block result)
+    fun ping(n Int) noescape &Int { if n <= 0 { src() } else { pong(n - 1) } }
+    fun pong(n Int) &Int { ping(n) }
+                           ^^^^^^^
+    fun main() void {
 ```
 
-**non-tail return of a noescape result from a non-noescape fun escapes**
-
-```metall
-{
-    fun inner(x &Int) noescape &Int { x }
-    fun bad(x &Int, c Bool) &Int {
-        if c { return inner(x) }
-        x
-    }
-}
-```
-
-```error
-test.met:4:23: reference escaping its allocation scope (via return)
-        fun bad(x &Int, c Bool) &Int {
-            if c { return inner(x) }
-                          ^^^^^^^^
-            x
-```
-
-**non-tail return of a noescape result escapes even in a noescape fun**
-
-```metall
-{
-    fun inner(x &Int) noescape &Int { x }
-    fun good(x &Int, c Bool) noescape &Int {
-        if c { return inner(x) }
-        x
-    }
-}
-```
-
-```error
-test.met:4:23: reference escaping its allocation scope (via return)
-        fun good(x &Int, c Bool) noescape &Int {
-            if c { return inner(x) }
-                          ^^^^^^^^
-            x
-```
-
-**block-wrapped noescape result extracted to the function body escapes**
+**a `noescape` result cannot leave the block of the call as that block's value**
 
 ```metall module
 let g = 0
@@ -5484,7 +5971,7 @@ test.met:4:15: reference escaping its allocation scope (via block result)
         r
 ```
 
-**noescape result stored into a struct field then returned escapes**
+**a struct holding a `noescape` result cannot be returned**
 
 ```metall module
 let g = 0
@@ -5513,7 +6000,7 @@ test.met:7:5: reference escaping its allocation scope (via block result)
             ^
 ```
 
-**noescape result stored into an array element then returned escapes**
+**an array holding a `noescape` result cannot be returned**
 
 ```metall module
 let g = 0
@@ -5541,7 +6028,7 @@ test.met:6:5: reference escaping its allocation scope (via block result)
             ^^^
 ```
 
-**confined ref captured into a body-local closure is fine**
+**a closure that stays in the function may capture a `noescape` result**
 
 ```metall module
 let g = 0
@@ -5557,7 +6044,7 @@ fun main() void { let _ = mk().* }
 ```error
 ```
 
-**closure escaping with a confined capture escapes**
+**a closure that captured a `noescape` result cannot be returned**
 
 ```metall module
 let g = 0
@@ -5593,37 +6080,7 @@ test.met:5:5: reference escaping its allocation scope (via block result)
             ^^^^^^^^^^^^^^^^^^^
 ```
 
-**mutual recursion through a non-noescape entry leaks and escapes**
-
-```metall module
-let g = 0
-fun src() noescape &Int { &g }
-fun ping(n Int) noescape &Int { if n <= 0 { src() } else { pong(n - 1) } }
-fun pong(n Int) &Int { ping(n) }
-fun main() void {
-    mut sink = &g
-    {
-        sink = pong(3)
-    }
-    let _ = sink.*
-}
-```
-
-```error
-test.met:3:45: reference escaping its allocation scope (via block result)
-    fun src() noescape &Int { &g }
-    fun ping(n Int) noescape &Int { if n <= 0 { src() } else { pong(n - 1) } }
-                                                ^^^^^
-    fun pong(n Int) &Int { ping(n) }
-
-test.met:4:24: reference escaping its allocation scope (via block result)
-    fun ping(n Int) noescape &Int { if n <= 0 { src() } else { pong(n - 1) } }
-    fun pong(n Int) &Int { ping(n) }
-                           ^^^^^^^
-    fun main() void {
-```
-
-**noescape closure return is confined like any reference**
+**a closure returned as `noescape` cannot leave the block of the call**
 
 ```metall module
 let g = 0
@@ -5642,6 +6099,36 @@ test.met:6:9: reference escaping its allocation scope (via mutation of outer var
         {
             csink = ac()
             ^^^^^^^^^^^^
+        }
+```
+
+**memory allocated in an arena that was read through a `noescape` result cannot leave the block**
+
+`make` is an error. The arena is the caller's and outlives `make`, so the
+`Int` would not dangle. But `v` is a `noescape` result, and the handle `v.@a`
+was read through it. What is allocated through that handle counts as read
+through `v` too, the same way a function cannot hand back what it allocated
+in an arena of a `noescape` parameter.
+
+```metall
+{
+    struct Holder {
+        @a Arena
+        n Int
+    }
+    fun view(h &Holder) noescape &Holder { h }
+    fun make(h &Holder) &Int {
+        let v = view(h)
+        v.@a.new(7)
+    }
+}
+```
+
+```error
+test.met:9:9: reference escaping its allocation scope (via block result)
+            let v = view(h)
+            v.@a.new(7)
+            ^^^^^^^^^^^
         }
 ```
 
@@ -5739,6 +6226,15 @@ test.met:14:25: reference escaping its allocation scope (via mutation of outer v
       test.met:15:14: passed to `test.__stmt.link` here
                 link(&mut local)
                      ^^^^^^^^^^
+      test.met:9:17: returned from `test.__stmt.view` here
+                let v = view(o)
+                        ^^^^^^^
+      test.met:9:9: stored into `v` here
+                let v = view(o)
+                ^^^^^^^^^^^^^^^
+      test.met:10:9: stored into `v` here
+                v.shared.back = v.extra
+                ^^^^^^^^^^^^^^^^^^^^^^^
       test.met:15:9: escapes here
                 link(&mut local)
                 ^^^^^^^^^^^^^^^^
@@ -5910,16 +6406,21 @@ test.met:13:9: reference escaping its allocation scope (via mutation of outer va
       test.met:13:9: passed to `test.__stmt.Obj.pin` here
                 v.pin()
                 ^
+      test.met:8:25: borrowed here
+                o.shared.back = &o.n
+                                ^^^^
+      test.met:8:9: stored into `o` here
+                o.shared.back = &o.n
+                ^^^^^^^^^^^^^^^^^^^^
       test.met:13:9: escapes here
                 v.pin()
                 ^^^^^^^
 ```
 
-**memory nobody can see is no part of the object**
+**what is read through a `noescape` result may be stored into memory an extern returned**
 
-`h.a` points into memory an extern handed back, and so does `other`. To the
-compiler all such memory is one piece, but `other` is another `Holder` and no
-part of `h`.
+`other` points at memory `get_holder` returned. Nothing stored into such memory
+is checked, so `v.a` may leave `h` that way.
 
 ```metall module
 struct Holder {
@@ -5943,19 +6444,63 @@ fun main() void {
 ```
 
 ```error
-test.met:17:5: reference escaping its allocation scope (via mutation of outer variable)
-        let v = h.view()
-        other.a = v.a
-        ^^^^^^^^^^^^^
+```
+
+**a reference that lives as long as the object may be written through a `noescape` result**
+
+`a` hands back the holder it was given. `fallback` lives as long as `h`, so
+storing a reference to it through that result is fine.
+
+```metall
+{
+    struct Holder { value &Int }
+    fun a(h &mut Holder) noescape &mut Holder { h }
+    fun f() void {
+        mut fallback = 0
+        mut h = Holder(&fallback)
+        let r = a(&mut h)
+        r.value = &fallback
     }
+}
+```
+
+```error
+```
+
+**a block-local reference may not be written through a `noescape` result**
+
+`local` dies with the inner block while `h` outlives it, so `h.value` would be
+left pointing at storage that is gone.
+
+```metall
+{
+    struct Holder { value &Int }
+    fun a(h &mut Holder) noescape &mut Holder { h }
+    fun f(fallback &Int) &Int {
+        mut h = Holder(fallback)
+        {
+            let local = 1
+            a(&mut h).value = &local
+        }
+        h.value
+    }
+}
+```
+
+```error
+test.met:8:31: reference escaping its allocation scope (via mutation of outer variable)
+                let local = 1
+                a(&mut h).value = &local
+                                  ^^^^^^
+            }
 ```
 
 ## Generic instantiation
 
 A generic function is checked once for every set of type arguments it is called
 with, against those concrete types. `Box<&Int>` carries a borrow that `Box<Int>`
-does not, so what a body does with a `T` value depends on what `T` is bound to,
-and `noescape` on a generic return holds in every instance.
+does not, so what a body does with a `T` value depends on what `T` is, and
+`noescape` on a generic return holds for every `T`.
 
 **borrow carried through a generic type parameter escapes**
 
@@ -6034,12 +6579,24 @@ test.met:3:28: reference escaping its allocation scope (via block result)
     }
 ```
 
+**`noescape` may be written on a result whose type is a type parameter**
+
+```metall module
+let g = 0
+fun id<T>(x &T) noescape &T { x }
+fun keep<T>(x &T) noescape T { x.* }
+fun main() void { let _ = id.<Int>(&g).* }
+```
+
+```error
+```
+
 ## Uninstantiated generics
 
-A generic function is checked once per instantiation, so one that no call site
-instantiates has no instance to check. It is checked once anyway, with every
-type parameter bound to an opaque stand-in, which is enough to see a borrow of
-storage that dies with the body.
+A generic function is checked once for every set of type arguments it is called
+with. One that is never called is checked once anyway, with nothing known about
+its type parameters, which is enough to see a reference to storage that dies
+with the body.
 
 **a generic function nobody calls is still checked for escapes**
 
@@ -6062,11 +6619,10 @@ test.met:3:5: reference escaping its allocation scope (via block result)
     }
 ```
 
-**an instantiated generic is analyzed through its instances, not abstractly**
+**a generic function that calls a shape method is checked for each type it is called with**
 
-The stand-in stands for an unconstrained type parameter only. A parameter
-with a shape constraint dispatches members through it, which needs a concrete
-type, so such a declaration is analyzed only where it is instantiated.
+`peek` calls `r.read()`, and which `read` that is depends on what `T` is. So
+`peek` is checked for `File` and not on its own.
 
 ```metall module
 shape Reader {
@@ -6165,36 +6721,6 @@ test.met:6:24: reference escaping its allocation scope (via block result)
         leak()
 ```
 
-## Shape contract verification
-
-**concrete impl with side effect into self escapes via shape call**
-
-```metall
-{
-    shape S {
-        fun S.do(s &mut S, x &Int) void
-    }
-    struct Bag { r &Int }
-    fun Bag.do(b &mut Bag, x &Int) void {
-        b.r = x
-    }
-    fun caller<T S>(t &mut T) void {
-        let a = 1
-        t.do(&a)
-    }
-    mut b = Bag(&0)
-    caller.<Bag>(&mut b)
-}
-```
-
-```error
-test.met:11:14: reference escaping its allocation scope (via mutation of outer variable)
-            let a = 1
-            t.do(&a)
-                 ^^
-        }
-```
-
 ## Deref-assign into a field of a longer-lived struct
 
 `let pp = &mut b.p` followed by `pp.* = <inner ref>` writes into `b.p`, so it
@@ -6276,9 +6802,7 @@ test.met:10:16: reference escaping its allocation scope (via deref assignment)
 **for &x deref-assign into a same-scope heap struct field does not escape**
 
 The arena holding `b` and the array literal the loop iterates are both created
-in this block, so `b.p` cannot be read after the elements are gone. Nesting the
-loop in a block of its own would make the elements die before the arena, and
-that is an escape.
+in this block, so `b.p` cannot be read after the elements are gone.
 
 ```metall
 {
@@ -6296,10 +6820,10 @@ that is an escape.
 ```error
 ```
 
-**deref-assign into heap field with no alias escapes**
+**deref-assign into a heap field that held an arena reference escapes**
 
-Both `b` and `b.p` live in `@a`, so no stack storage is involved anywhere in the
-write. `pp` still names the arena field, and `&w` dies with the inner block.
+`b` lives in `@a`, and `b.p` pointed into `@a` before the write. `pp` still
+names the arena field, and `&w` dies with the inner block.
 
 ```metall
 {
@@ -6436,9 +6960,7 @@ test.met:12:20: reference escaping its allocation scope (via deref assignment)
 ## Every deref step leads to different storage
 
 A write is checked against the storage the whole place names. `w.*.*` writes two
-steps past `w`, which is neither `w` nor what `w` points at, and a reference read
-out of a place reaches everything any step of it can lead to. Losing a step
-either misses an escape or reports a write that stays in scope.
+steps past `w`, which is neither `w` nor what `w` points at.
 
 **a write two derefs deep into a longer-lived ref escapes**
 
@@ -6538,51 +7060,57 @@ cannot outlive what it points at.
 ```error
 ```
 
-**closure side-effect into captured &mut struct field escapes**
+**a function storing a reference eleven dereferences down is still checked**
 
-The closure captures `box` by `&mut` and writes a reference to its own local
-into `box.p`. `box` outlives the closure body, so `&local` escapes.
+`deep` assigns through eleven dereferences, and the write lands in `p1`. `p1`
+outlives the block and `inner` does not.
 
 ```metall
-fun foo() void {
-    struct Box { p &Int }
-    mut x = 0
-    mut box = Box(&x)
-    let store = fun[&mut box]() void {
-        mut local = 99
-        box.p = &local
+{
+    fun deep(a &mut &mut &mut &mut &mut &mut &mut &mut &mut &mut &mut &mut Int, b &mut Int) void {
+        a.*.*.*.*.*.*.*.*.*.*.* = b
     }
-    store()
-}
-```
-
-```error
-test.met:7:17: reference escaping its allocation scope (via mutation of outer variable)
-            mut local = 99
-            box.p = &local
-                    ^^^^^^
+    fun main_() void {
+        mut target = 1
+        mut p1 = &mut target
+        {
+            mut inner = 99
+            mut p2 = &mut p1
+            mut p3 = &mut p2
+            mut p4 = &mut p3
+            mut p5 = &mut p4
+            mut p6 = &mut p5
+            mut p7 = &mut p6
+            mut p8 = &mut p7
+            mut p9 = &mut p8
+            mut p10 = &mut p9
+            mut p11 = &mut p10
+            mut p12 = &mut p11
+            deep(p12, &mut inner)
         }
-```
-
-**closure side-effect into captured &mut struct field with a same-scope ref does not escape**
-
-The closure captures `box` by `&mut` and `other` by `&`, then writes the
-same-scope ref `other` into the field. Nothing dangles.
-
-```metall
-fun foo() void {
-    struct Box { p &Int }
-    mut x = 0
-    mut other = 7
-    mut box = Box(&x)
-    let store = fun[&mut box, &other]() void {
-        box.p = other
     }
-    store()
 }
 ```
 
 ```error
+test.met:21:23: reference escaping its allocation scope (via mutation of outer variable)
+                mut p12 = &mut p11
+                deep(p12, &mut inner)
+                          ^^^^^^^^^^
+            }
+    trace:
+      test.met:21:23: borrowed here
+                    deep(p12, &mut inner)
+                              ^^^^^^^^^^
+      test.met:21:23: passed to `test.__stmt.deep` here
+                    deep(p12, &mut inner)
+                              ^^^^^^^^^^
+      test.met:3:9: stored into `a` here
+                a.*.*.*.*.*.*.*.*.*.*.* = b
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:21:13: escapes here
+                    deep(p12, &mut inner)
+                    ^^^^^^^^^^^^^^^^^^^^^
 ```
 
 ## Copying an element out of a slice does not copy the slice's backing
@@ -6696,6 +7224,9 @@ test.met:18:9: reference escaping its allocation scope (via mutation of outer va
       test.met:18:20: passed to `test.__stmt.new_sprite` here
                 new_sprite([s][..], @a)
                            ^^^^^^^
+      test.met:7:13: stored into `copy` here
+                    copy[i] = shapes[i]
+                    ^^^^^^^^^^^^^^^^^^^
       test.met:18:9: escapes here
                 new_sprite([s][..], @a)
                 ^^^^^^^^^^^^^^^^^^^^^^^
@@ -6726,41 +7257,772 @@ test.met:6:30: reference escaping its allocation scope (via arena allocation)
             }
 ```
 
-**an argument embedded into an arena box keeps its whole borrow**
+## A closure cannot outlive the frame it was written in
 
-`boxed` puts `p` inside the box it hands back, so the result reaches everything
-`p` reaches. Putting a value into a box is not the same as reading one out of a
-box, and none of the argument's borrow may be dropped on the way in.
+**closure capture by ref used locally does not escape**
+
+```metall
+fun foo() Int {
+    let x = 42
+    let get = fun[&x]() Int { x.* }
+    get()
+}
+```
+
+```error
+```
+
+**a closure may leave the block it was built in**
+
+The captures are one struct on the frame of `foo`, and a block that runs once
+never writes over them, so the closure is as good outside the block as in it.
+
+```metall
+fun foo() Int {
+    let add = {
+        let n = 42
+        fun[n](x Int) Int { x + n }
+    }
+    add(8)
+}
+```
+
+```error
+```
+
+**by-ref capture of a subscope local escapes even when the closure stays in the function**
+
+Same shape with `&n`: the closure never leaves `foo`, but it borrows `n`, which
+dies when the subscope ends. Staying inside the function is not enough when the
+capture is by reference.
+
+```metall
+fun foo() Int {
+    let g = {
+        let n = 42
+        fun[&n](x Int) Int { x + n.* }
+    }
+    g(8)
+}
+```
+
+```error
+test.met:4:13: reference escaping its allocation scope (via block result)
+            let n = 42
+            fun[&n](x Int) Int { x + n.* }
+                ^^
+        }
+```
+
+**a closure cannot be kept past a block when a function declared later hands its capture a reference into that block**
+
+`keep = fun[r]() Int { r.* }` is an error. `r` is what `id(&c)` hands back,
+and that is `&c`. `c` dies with the inner block and `keep` does not. `id` is
+declared after `run` here. The report has to be the same as with `id` declared
+first, so where a function is declared makes no difference.
+
+```metall module
+fun run() Int {
+    let zero = 0
+    let z = &zero
+    mut keep = fun[z]() Int { z.* }
+    {
+        let c = 5
+        let r = id(&c)
+        keep = fun[r]() Int { r.* }
+    }
+    keep()
+}
+
+fun main() void {
+    _ = run()
+}
+
+fun id(r &Int) &Int {
+    r
+}
+```
+
+```error
+test.met:7:20: reference escaping its allocation scope (via mutation of outer variable)
+            let c = 5
+            let r = id(&c)
+                       ^^
+            keep = fun[r]() Int { r.* }
+    trace:
+      test.met:7:20: borrowed here
+                let r = id(&c)
+                           ^^
+      test.met:7:20: passed to `main.id` here
+                let r = id(&c)
+                           ^^
+      test.met:7:17: returned from `main.id` here
+                let r = id(&c)
+                        ^^^^^^
+      test.met:7:9: stored into `r` here
+                let r = id(&c)
+                ^^^^^^^^^^^^^^
+      test.met:8:16: captured by a closure here
+                keep = fun[r]() Int { r.* }
+                       ^^^^^^^^^^^^^^^^^^^^
+      test.met:8:9: escapes here
+                keep = fun[r]() Int { r.* }
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**the same closure may be kept when the reference lives long enough**
+
+`run` compiles. `id(&zero)` hands back `&zero`, and `zero` lives as long as
+`keep` does. That `id` is declared later must not make the closure die with
+the inner block.
+
+```metall module
+fun run() Int {
+    let zero = 0
+    let z = &zero
+    mut keep = fun[z]() Int { z.* }
+    {
+        let r = id(&zero)
+        keep = fun[r]() Int { r.* }
+    }
+    keep()
+}
+
+fun main() void {
+    _ = run()
+}
+
+fun id(r &Int) &Int {
+    r
+}
+```
+
+```error
+```
+
+**a closure cannot be kept past a block when its capture is pointed into that block after the closure was stored**
+
+`r = &c` is an error. The closure copied `r` while it still pointed at `zero`,
+so this program would run fine. But the order of statements is not followed:
+`r` may point at `zero` or at `c`, and so may the copy the closure holds. The
+same program with `keep = r` in place of the closure is an error for the same
+reason.
+
+```metall module
+fun run() Int {
+    let zero = 0
+    let z = &zero
+    mut keep = fun[z]() Int { z.* }
+    {
+        let c = 5
+        mut r = &zero
+        keep = fun[r]() Int { r.* }
+        r = &c
+    }
+    keep()
+}
+
+fun main() void {
+    _ = run()
+}
+```
+
+```error
+test.met:9:13: reference escaping its allocation scope (via mutation of outer variable)
+            keep = fun[r]() Int { r.* }
+            r = &c
+                ^^
+        }
+    trace:
+      test.met:9:13: borrowed here
+                r = &c
+                    ^^
+      test.met:9:9: stored into `r` here
+                r = &c
+                ^^^^^^
+      test.met:8:16: captured by a closure here
+                keep = fun[r]() Int { r.* }
+                       ^^^^^^^^^^^^^^^^^^^^
+      test.met:8:9: escapes here
+                keep = fun[r]() Int { r.* }
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**keeping a closure that holds such a closure reports the first assignment only**
+
+`keep = fun[r]() Int { r.* }` is the error, as in the first of these cases.
+`outer` holds a copy of `keep`. An assignment that is an error does not
+happen, so `keep` never holds `&c`, and `outer = fun[keep]() Int { keep() }`
+has nothing more to report.
+
+```metall module
+fun run() Int {
+    let zero = 0
+    let z = &zero
+    mut keep = fun[z]() Int { z.* }
+    mut outer = fun[keep]() Int { keep() }
+    {
+        let c = 5
+        let r = id(&c)
+        keep = fun[r]() Int { r.* }
+        outer = fun[keep]() Int { keep() }
+    }
+    outer()
+}
+
+fun main() void {
+    _ = run()
+}
+
+fun id(r &Int) &Int {
+    r
+}
+```
+
+```error
+test.met:8:20: reference escaping its allocation scope (via mutation of outer variable)
+            let c = 5
+            let r = id(&c)
+                       ^^
+            keep = fun[r]() Int { r.* }
+    trace:
+      test.met:8:20: borrowed here
+                let r = id(&c)
+                           ^^
+      test.met:8:20: passed to `main.id` here
+                let r = id(&c)
+                           ^^
+      test.met:8:17: returned from `main.id` here
+                let r = id(&c)
+                        ^^^^^^
+      test.met:8:9: stored into `r` here
+                let r = id(&c)
+                ^^^^^^^^^^^^^^
+      test.met:9:16: captured by a closure here
+                keep = fun[r]() Int { r.* }
+                       ^^^^^^^^^^^^^^^^^^^^
+      test.met:9:9: escapes here
+                keep = fun[r]() Int { r.* }
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**closure capturing a value by value escapes when returned**
+
+A closure keeps its captures on the frame of the function it is written in,
+also when `x` is copied by value. So it cannot be returned.
+
+```metall
+fun foo() fun() Int {
+    let x = 42
+    fun[x]() Int { x }
+}
+```
+
+```error
+test.met:3:5: a closure cannot outlive the frame its captures live on (via block result): box it with Arena.closure()
+        let x = 42
+        fun[x]() Int { x }
+        ^^^^^^^^^^^^^^^^^^
+    }
+```
+
+**closure capturing a parameter by value escapes when returned**
+
+```metall
+fun make_adder(n Int) fun(Int) Int {
+    fun[n](x Int) Int { x + n }
+}
+```
+
+```error
+test.met:2:5: a closure cannot outlive the frame its captures live on (via block result): box it with Arena.closure()
+    fun make_adder(n Int) fun(Int) Int {
+        fun[n](x Int) Int { x + n }
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    }
+```
+
+**closure capture ref by value escapes when returned**
+
+```metall
+fun foo() fun() &Int {
+    let x = 42
+    let r = &x
+    fun[r]() &Int { r }
+}
+```
+
+```error
+test.met:4:5: a closure cannot outlive the frame its captures live on (via block result): box it with Arena.closure()
+        let r = &x
+        fun[r]() &Int { r }
+        ^^^^^^^^^^^^^^^^^^^
+    }
+
+test.met:3:13: reference escaping its allocation scope (via block result)
+        let x = 42
+        let r = &x
+                ^^
+        fun[r]() &Int { r }
+    trace:
+      test.met:3:13: borrowed here
+            let r = &x
+                    ^^
+      test.met:3:5: stored into `r` here
+            let r = &x
+            ^^^^^^^^^^
+      test.met:4:5: captured by a closure here
+            fun[r]() &Int { r }
+            ^^^^^^^^^^^^^^^^^^^
+      test.met:4:5: escapes here
+            fun[r]() &Int { r }
+            ^^^^^^^^^^^^^^^^^^^
+```
+
+**closure capture by ref escapes when returned**
+
+```metall
+fun foo() fun() &Int {
+    let x = 42
+    fun[&x]() &Int { x }
+}
+```
+
+```error
+test.met:3:5: a closure cannot outlive the frame its captures live on (via block result): box it with Arena.closure()
+        let x = 42
+        fun[&x]() &Int { x }
+        ^^^^^^^^^^^^^^^^^^^^
+    }
+
+test.met:3:9: reference escaping its allocation scope (via block result)
+        let x = 42
+        fun[&x]() &Int { x }
+            ^^
+    }
+```
+
+**closure with inferred types escapes ref via return**
+
+```metall
+fun foo() fun() &Int {
+    let x = 42
+    let r = &x
+    fun[r]() { r }
+}
+```
+
+```error
+test.met:4:5: a closure cannot outlive the frame its captures live on (via block result): box it with Arena.closure()
+        let r = &x
+        fun[r]() { r }
+        ^^^^^^^^^^^^^^
+    }
+
+test.met:3:13: reference escaping its allocation scope (via block result)
+        let x = 42
+        let r = &x
+                ^^
+        fun[r]() { r }
+    trace:
+      test.met:3:13: borrowed here
+            let r = &x
+                    ^^
+      test.met:3:5: stored into `r` here
+            let r = &x
+            ^^^^^^^^^^
+      test.met:4:5: captured by a closure here
+            fun[r]() { r }
+            ^^^^^^^^^^^^^^
+      test.met:4:5: escapes here
+            fun[r]() { r }
+            ^^^^^^^^^^^^^^
+```
+
+**closure captures allocator by value used locally**
+
+```metall
+fun foo() void {
+    let @a = Arena()
+    let alloc = fun[@a]() []Int { @a.slice.<Int>(3, 0) }
+    _ = alloc()
+}
+```
+
+```error
+```
+
+**closure capturing allocator escapes allocator scope**
+
+```metall
+fun foo() fun() []Int {
+    let @a = Arena()
+    fun[@a]() []Int { @a.slice.<Int>(3, 0) }
+}
+```
+
+```error
+test.met:3:5: a closure cannot outlive the frame its captures live on (via block result): box it with Arena.closure()
+        let @a = Arena()
+        fun[@a]() []Int { @a.slice.<Int>(3, 0) }
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    }
+
+test.met:3:5: reference escaping its allocation scope (via block result)
+        let @a = Arena()
+        fun[@a]() []Int { @a.slice.<Int>(3, 0) }
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    }
+    trace:
+      test.met:2:14: arena created here
+            let @a = Arena()
+                     ^^^^^^^
+      test.met:2:5: stored into `@a` here
+            let @a = Arena()
+            ^^^^^^^^^^^^^^^^
+      test.met:3:5: captured by a closure here
+            fun[@a]() []Int { @a.slice.<Int>(3, 0) }
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:3:5: escapes here
+            fun[@a]() []Int { @a.slice.<Int>(3, 0) }
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**closure stored through a `&mut` param escapes**
+
+A closure carries its captured borrow, so storing one through a `&mut` parameter
+leaks that borrow the same as storing a reference would.
 
 ```metall
 {
-    struct Box { p &Int }
-    fun boxed(p &Int, @a Arena) &Box {
-        @a.new.<Box>(Box(p))
-    }
-    fun leak(@a Arena) void {
-        let b = {
-            mut y = 2
-            boxed(&y, @a)
-        }
+    struct Holder { f fun() Int }
+    fun store(slot &mut Holder, v Holder) void { slot.* = v }
+    fun build() Holder {
+        mut h = Holder(fun() Int { 0 })
+        let local = 42
+        store(&mut h, Holder(fun[&local]() Int { local.* }))
+        h
     }
 }
 ```
 
 ```error
-test.met:9:19: reference escaping its allocation scope (via mutation of outer variable)
-                mut y = 2
-                boxed(&y, @a)
-                      ^^
-            }
+test.met:8:9: a closure cannot outlive the frame its captures live on (via block result): box it with Arena.closure()
+            store(&mut h, Holder(fun[&local]() Int { local.* }))
+            h
+            ^
+        }
+    trace:
+      test.met:7:30: captured by a closure here
+                store(&mut h, Holder(fun[&local]() Int { local.* }))
+                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:7:23: passed to `test.__stmt.store` here
+                store(&mut h, Holder(fun[&local]() Int { local.* }))
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:3:50: stored into `slot` here
+            fun store(slot &mut Holder, v Holder) void { slot.* = v }
+                                                         ^^^^^^^^^^
+      test.met:8:9: escapes here
+                h
+                ^
+
+test.met:7:34: reference escaping its allocation scope (via block result)
+            let local = 42
+            store(&mut h, Holder(fun[&local]() Int { local.* }))
+                                     ^^^^^^
+            h
+    trace:
+      test.met:7:34: borrowed here
+                store(&mut h, Holder(fun[&local]() Int { local.* }))
+                                         ^^^^^^
+      test.met:7:30: captured by a closure here
+                store(&mut h, Holder(fun[&local]() Int { local.* }))
+                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:7:23: passed to `test.__stmt.store` here
+                store(&mut h, Holder(fun[&local]() Int { local.* }))
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:3:50: stored into `slot` here
+            fun store(slot &mut Holder, v Holder) void { slot.* = v }
+                                                         ^^^^^^^^^^
+      test.met:8:9: escapes here
+                h
+                ^
+```
+
+**closure unwrapped from a match value-binding escapes**
+
+Unwrapping a closure-bearing variant with a value binding keeps the matched
+value's borrow, so returning it escapes.
+
+```metall
+{
+    struct Cell { f fun() Int }
+    union Maybe = Cell | None
+    fun unwrap(m Maybe) Cell {
+        match m {
+            case Cell c: c
+            else: Cell(fun() Int { 0 })
+        }
+    }
+    fun build() Cell {
+        let local = 42
+        let m = Maybe(Cell(fun[&local]() Int { local.* }))
+        unwrap(m)
+    }
+}
+```
+
+```error
+test.met:13:9: a closure cannot outlive the frame its captures live on (via block result): box it with Arena.closure()
+            let m = Maybe(Cell(fun[&local]() Int { local.* }))
+            unwrap(m)
+            ^^^^^^^^^
+        }
+    trace:
+      test.met:12:28: captured by a closure here
+                let m = Maybe(Cell(fun[&local]() Int { local.* }))
+                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:12:23: wrapped into a union here
+                let m = Maybe(Cell(fun[&local]() Int { local.* }))
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:12:9: stored into `m` here
+                let m = Maybe(Cell(fun[&local]() Int { local.* }))
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:13:16: passed to `test.__stmt.unwrap` here
+                unwrap(m)
+                       ^
+      test.met:13:9: returned from `test.__stmt.unwrap` here
+                unwrap(m)
+                ^^^^^^^^^
+      test.met:13:9: escapes here
+                unwrap(m)
+                ^^^^^^^^^
+
+test.met:12:32: reference escaping its allocation scope (via block result)
+            let local = 42
+            let m = Maybe(Cell(fun[&local]() Int { local.* }))
+                                   ^^^^^^
+            unwrap(m)
+    trace:
+      test.met:12:32: borrowed here
+                let m = Maybe(Cell(fun[&local]() Int { local.* }))
+                                       ^^^^^^
+      test.met:12:28: captured by a closure here
+                let m = Maybe(Cell(fun[&local]() Int { local.* }))
+                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:12:23: wrapped into a union here
+                let m = Maybe(Cell(fun[&local]() Int { local.* }))
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:12:9: stored into `m` here
+                let m = Maybe(Cell(fun[&local]() Int { local.* }))
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:13:16: passed to `test.__stmt.unwrap` here
+                unwrap(m)
+                       ^
+      test.met:13:9: returned from `test.__stmt.unwrap` here
+                unwrap(m)
+                ^^^^^^^^^
+      test.met:13:9: escapes here
+                unwrap(m)
+                ^^^^^^^^^
+```
+
+**a closure that is called but not stored does not escape**
+
+```metall
+{
+    fun apply(f fun(Int) Int, x Int) Int { f(x) }
+    fun use_it() Int {
+        let n = 10
+        apply(fun[n](k Int) Int { k + n }, 5)
+    }
+}
+```
+
+```error
+```
+
+**a closure stored into the variable it captured cannot be returned**
+
+The closure captures `f` and is then put into `f`, so what it captured holds the
+closure itself. Its captures live on `mk`'s frame, and returning it is reported
+once.
+
+```metall
+{
+    fun mk() fun() Int {
+        mut f = fun() Int { 1 }
+        f = fun[f]() Int { f() }
+        f
+    }
+}
+```
+
+```error
+test.met:5:9: a closure cannot outlive the frame its captures live on (via block result): box it with Arena.closure()
+            f = fun[f]() Int { f() }
+            f
+            ^
+        }
+    trace:
+      test.met:4:13: captured by a closure here
+                f = fun[f]() Int { f() }
+                    ^^^^^^^^^^^^^^^^^^^^
+      test.met:4:9: stored into `f` here
+                f = fun[f]() Int { f() }
+                ^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:5:9: escapes here
+                f
+                ^
+```
+
+## `@a.closure()` moves the captures into an arena
+
+**@a.closure boxes a by-value capture so the closure can be returned**
+
+`@a.closure` moves the captures into the arena, so a closure capturing a plain
+value by value lives as long as the arena and may be returned.
+
+```metall
+fun make(@a Arena) fun() Int {
+    let n = 42
+    @a.closure(fun[n]() Int { n })
+}
+```
+
+```error
+```
+
+**@a.closure boxing a capture that points into the arena returns ok**
+
+The captured `r` is a `&mut Int` into `@a`, so the boxed closure reaches only the
+arena and returns freely.
+
+```metall
+fun make(@a Arena) fun() Int {
+    let r = @a.new(42)
+    @a.closure(fun[r]() Int { r.* })
+}
+```
+
+```error
+```
+
+**@a.closure cannot extend a by-ref capture of a local**
+
+`@a.closure` moves the captures, not what they point at, so a `fun[&n]` in the
+arena still cannot outlive `n`.
+
+```metall
+fun make(@a Arena) fun() Int {
+    let n = 42
+    @a.closure(fun[&n]() Int { n.* })
+}
+```
+
+```error
+test.met:3:20: reference escaping its allocation scope (via arena allocation)
+        let n = 42
+        @a.closure(fun[&n]() Int { n.* })
+                       ^^
+    }
+```
+
+**@a.closure of a by-value reference to a local stays bound to the local**
+
+Capturing `&n` by value still carries `n`'s storage, so boxing cannot extend it.
+
+```metall
+fun make(@a Arena) fun() Int {
+    let n = 42
+    let r = &n
+    @a.closure(fun[r]() Int { r.* })
+}
+```
+
+```error
+test.met:3:13: reference escaping its allocation scope (via arena allocation)
+        let n = 42
+        let r = &n
+                ^^
+        @a.closure(fun[r]() Int { r.* })
+    trace:
+      test.met:3:13: borrowed here
+            let r = &n
+                    ^^
+      test.met:3:5: stored into `r` here
+            let r = &n
+            ^^^^^^^^^^
+      test.met:4:16: captured by a closure here
+            @a.closure(fun[r]() Int { r.* })
+                       ^^^^^^^^^^^^^^^^^^^^
+      test.met:4:16: escapes here
+            @a.closure(fun[r]() Int { r.* })
+                       ^^^^^^^^^^^^^^^^^^^^
+```
+
+**@a.closure into a local arena cannot escape the arena's scope**
+
+The arena itself lives in `make`, so the boxed closure is bound to it and cannot
+be returned.
+
+```metall
+fun make() fun() Int {
+    let @local = Arena()
+    let cell = @local.new(0)
+    @local.closure(fun[cell]() Int { cell.* })
+}
+```
+
+```error
+test.met:4:20: reference escaping its allocation scope (via block result)
+        let cell = @local.new(0)
+        @local.closure(fun[cell]() Int { cell.* })
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    }
+    trace:
+      test.met:2:18: arena created here
+            let @local = Arena()
+                         ^^^^^^^
+      test.met:2:5: stored into `@local` here
+            let @local = Arena()
+            ^^^^^^^^^^^^^^^^^^^^
+      test.met:4:20: escapes here
+            @local.closure(fun[cell]() Int { cell.* })
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**a closure put into an arena inside a struct still has its captures on the frame**
+
+`@a.new` copies the `Holder` into the arena. The captures of the closure stay
+on `make`'s frame, so the `Holder` cannot be returned. Only `@a.closure` moves
+the captures.
+
+```metall
+{
+    struct Holder { f fun(Int) Int }
+    fun make(n Int, @a Arena) &mut Holder {
+        @a.new(Holder(fun[n](x Int) Int { x + n }))
+    }
+}
+```
+
+```error
+test.met:4:9: a closure cannot outlive the frame its captures live on (via arena allocation): box it with Arena.closure()
+        fun make(n Int, @a Arena) &mut Holder {
+            @a.new(Holder(fun[n](x Int) Int { x + n }))
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        }
 ```
 
 ## A closure carries its captures wherever the closure value goes
 
 A closure value reaches what it captured, so reading it back out of a struct
-field, an arena box or an opaque call keeps the captures. Calling one gives back
-what its body returns, which may be a capture, and that result escapes exactly
-as returning the captured local directly would.
+field, an arena or a call through a fun value keeps the captures. Calling one
+gives back what its body returns, which may be a capture, and that result
+escapes exactly as returning the captured local directly would. It may also be
+a reference to where the closure keeps a capture, so what a call hands back
+lives no longer than the captures do.
 
 **captured local returned through closure call escapes**
 
@@ -6895,7 +8157,11 @@ test.met:3:13: reference escaping its allocation scope (via block result)
             ^^^
 ```
 
-**closure call returning a captured param does not escape**
+**a closure may hand back a reference it captured**
+
+`g` hands back `outer`, which points at storage of `bar`'s caller. So the
+result of `g()` may leave `bar`, although the captures of `g` live on `bar`'s
+frame. No closure hands out a reference to its captures themselves.
 
 ```metall
 fun bar(outer &Int) &Int {
@@ -7064,10 +8330,10 @@ test.met:5:29: reference escaping its allocation scope (via block result)
             ^^^^^^^^^^^
 ```
 
-**a closure returned by value through an unknown function keeps its captures**
+**a closure that a fun parameter may have put into its result keeps its captures**
 
-`mk` is opaque (a fun-typed param), so its result must be assumed to hold the
-closure, captures included, even though `H` is a plain value.
+Nothing says what `mk` does with `c`. It may put `c` into the `H` it returns, so
+`h.f()` may hand back `&x`.
 
 ```metall
 {
@@ -7152,19 +8418,19 @@ test.met:6:21: reference escaping its allocation scope (via block result)
       test.met:7:20: passed to a called fun value here
                 let h = mk(c, @a)
                            ^
-      test.met:7:17: written through a called fun value here
-                let h = mk(c, @a)
-                        ^^^^^^^^^
-      test.met:4:9: stored into `@a` here
-                let @a = Arena()
-                ^^^^^^^^^^^^^^^^
       ... 4 more steps
+      test.met:7:9: stored into `h` here
+                let h = mk(c, @a)
+                ^^^^^^^^^^^^^^^^^
+      test.met:8:9: returned by a called fun value here
+                h.f()
+                ^^^^^
       test.met:8:9: escapes here
                 h.f()
                 ^^^^^
 ```
 
-**an arena-boxed capturing closure read back through the box keeps its captures**
+**a capturing closure put into an arena inside a struct keeps its captures**
 
 ```metall
 {
@@ -7197,6 +8463,9 @@ test.met:9:17: a closure cannot outlive the frame its captures live on (via muta
       test.met:9:23: passed to `test.__stmt.boxit` here
                 let h = boxit(c, @a)
                               ^
+      test.met:4:9: stored into an arena allocation here
+                @a.new.<H>(H(c))
+                ^^^^^^^^^^^^^^^^
       test.met:9:17: escapes here
                 let h = boxit(c, @a)
                         ^^^^^^^^^^^^
@@ -7219,6 +8488,9 @@ test.met:8:21: reference escaping its allocation scope (via mutation of outer va
       test.met:9:23: passed to `test.__stmt.boxit` here
                 let h = boxit(c, @a)
                               ^
+      test.met:4:9: stored into an arena allocation here
+                @a.new.<H>(H(c))
+                ^^^^^^^^^^^^^^^^
       test.met:9:17: escapes here
                 let h = boxit(c, @a)
                         ^^^^^^^^^^^^
@@ -7262,23 +8534,23 @@ test.met:7:21: reference escaping its allocation scope (via block result)
       test.met:8:20: passed to a called fun value here
                 let h = mk(c, @a)
                            ^
-      test.met:8:17: written through a called fun value here
-                let h = mk(c, @a)
-                        ^^^^^^^^^
-      test.met:5:9: stored into `@a` here
-                let @a = Arena()
-                ^^^^^^^^^^^^^^^^
       ... 5 more steps
+      test.met:9:15: passed to `test.__stmt.apply` here
+                apply(h.f)
+                      ^^^
+      test.met:9:9: returned from `test.__stmt.apply` here
+                apply(h.f)
+                ^^^^^^^^^^
       test.met:9:9: escapes here
                 apply(h.f)
                 ^^^^^^^^^^
 ```
 
-**a fun value handed nowhere to keep its argument cannot hand it back inside a holder**
+**a fun value handed no arena cannot hand its argument back inside a holder**
 
-`mk` gets `c` and nothing else: no arena and no `&mut`. A fun value may not keep
-what it is given, so the `H` it hands back does not hold `c`, and `h.f()` does
-not return `&x`.
+`mk` gets `c` and nothing else: no arena and no `&mut`. It cannot keep `c` in
+what it captured, so it has nowhere to put an `H` that holds `c`. So `h.f` is
+not `c`, and `h.f()` does not hand back `&x`.
 
 ```metall
 {
@@ -7487,7 +8759,7 @@ test.met:9:11: reference escaping its allocation scope (via block result)
 **handed nowhere to keep it, the closure cannot hold it**
 
 `mk` gets `p` and nothing else. A closure that captured `p` would have to live
-in an arena, and a fun value may not put its argument into one of its own, so
+in an arena, and a fun value cannot put its argument into one it captured. So
 `c()` does not hand back what `p` points at.
 
 ```metall
@@ -7593,6 +8865,22 @@ test.met:10:32: reference escaping its allocation scope (via mutation of outer v
             run(store, holder[..], &z)
                                    ^^
         }
+    trace:
+      test.met:10:32: borrowed here
+                run(store, holder[..], &z)
+                                       ^^
+      test.met:10:32: passed to `main.run` here
+                run(store, holder[..], &z)
+                                       ^^
+      test.met:2:15: passed to a called fun value here
+            f(holder, src)
+                      ^^^
+      test.met:2:5: written through a called fun value here
+            f(holder, src)
+            ^^^^^^^^^^^^^^
+      test.met:10:9: escapes here
+                run(store, holder[..], &z)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^
 ```
 
 **a `[]mut` argument written by a fun value read out of a field escapes**
@@ -7654,12 +8942,17 @@ fun main() void {
 ```error
 ```
 
-**a closure body must not store what it captured into one of its arguments**
+**a closure that stores what it captured into an argument is an error**
 
-The closure writes `local` through its `&mut` parameter. Nothing in
-`fun(&mut &Int) void` says what a closure captured, so `sink_it` could never
-tell that `sink` comes to point at `local`. The rule is stated here, at the
-closure, and a closure hands out what it captured only as its result.
+`g` is an error where it is written. The closure writes the captured `local`
+through its `&mut` parameter, and nothing in `fun(&mut &Int) void` shows where
+a stored reference could come from. So no call through such a value assumes
+the store, and no closure may make it. What a closure captured leaves it only
+as its result.
+
+Without the report `sink` would point at `local` after `sink_it`, and `local`
+dies before `sink` does. `sink_it` could not say so, because it sees only the
+type.
 
 ```metall module
 let g0 = 0
@@ -7677,17 +8970,267 @@ fun main() void { DebugIntern.print_int(leak()) }
 ```
 
 ```error
-test.met:7:29: capture "local" must not escape through parameter "out"
+test.met:7:51: a closure cannot store what capture "local" points at into parameter "out"
             mut local = 5
             let g = fun[&local](out &mut &Int) void { out.* = local }
-                                ^^^^^^^^^^^^^
+                                                      ^^^^^^^^^^^^^
             sink_it(g, &mut sink)
+```
+
+**a closure that hands what it captured to a function that stores it into an argument is an error**
+
+The closure is an error. `put` stores `r` into what `out` points at. That is
+fine for `put`, whose caller sees both. Here the caller is the closure, `r` is
+captured and `out` is its parameter, so this is the same store made one call
+further down.
+
+```metall
+{
+    fun put(out &mut &Int, r &Int) void {
+        out.* = r
+    }
+    fun run(f fun(&mut &Int) void, out &mut &Int) void { f(out) }
+    fun main_() void {
+        let a = 1
+        mut sink = &a
+        {
+            let local = 5
+            let r = &local
+            run(fun[r](out &mut &Int) void { put(out, r) }, &mut sink)
+        }
+        DebugIntern.print_int(sink.*)
+    }
+}
+```
+
+```error
+test.met:12:55: a closure cannot store what capture "r" points at into parameter "out"
+                let r = &local
+                run(fun[r](out &mut &Int) void { put(out, r) }, &mut sink)
+                                                          ^
+            }
+    trace:
+      test.met:12:55: passed to `test.__stmt.put` here
+                    run(fun[r](out &mut &Int) void { put(out, r) }, &mut sink)
+                                                              ^
+      test.met:3:9: stored into `out` here
+                out.* = r
+                ^^^^^^^^^
+```
+
+**a closure that stores what a captured fun value hands back into an argument is an error**
+
+The outer closure is an error. `get()` hands back what `get` captured, and
+`get` is itself a capture of the outer closure. So `out.* = get()` puts
+something the outer closure reached through a capture into its parameter.
+
+```metall
+{
+    fun run(f fun(&mut &Int) void, out &mut &Int) void { f(out) }
+    fun main_() void {
+        let a = 1
+        mut sink = &a
+        {
+            let local = 5
+            let r = &local
+            let get = fun[r]() &Int { r }
+            run(fun[get](out &mut &Int) void { out.* = get() }, &mut sink)
+        }
+        DebugIntern.print_int(sink.*)
+    }
+}
+```
+
+```error
+test.met:10:48: a closure cannot store what capture "get" points at into parameter "out"
+                let get = fun[r]() &Int { r }
+                run(fun[get](out &mut &Int) void { out.* = get() }, &mut sink)
+                                                   ^^^^^^^^^^^^^
+            }
+```
+
+**a closure that hands what it captured and its argument to a fun value it got as an argument is an error**
+
+The closure is an error. `put` is a fun value, and its type
+`fun(&mut &Int, &Int) void` allows a store of the second argument into the
+first. So the call `put(out, r)` counts as that store. `r` is captured and
+`out` is a parameter of the closure. Without the report `main_` would read
+`sink` after `local` died.
+
+```metall
+{
+    fun store(out &mut &Int, x &Int) void {
+        out.* = x
+    }
+    fun run(f fun(fun(&mut &Int, &Int) void, &mut &Int) void, out &mut &Int) void { f(store, out) }
+    fun main_() void {
+        let a = 1
+        mut sink = &a
+        {
+            let local = 5
+            let r = &local
+            run(fun[r](put fun(&mut &Int, &Int) void, out &mut &Int) void { put(out, r) }, &mut sink)
+        }
+        DebugIntern.print_int(sink.*)
+    }
+}
+```
+
+```error
+test.met:12:77: a closure cannot store what capture "r" points at into parameter "out"
+                let r = &local
+                run(fun[r](put fun(&mut &Int, &Int) void, out &mut &Int) void { put(out, r) }, &mut sink)
+                                                                                ^^^^^^^^^^^
+            }
+```
+
+**a closure that hands what it captured and its argument to a fun value it captured is an error**
+
+The closure is an error. This is the case above with `put` captured. The call
+`put(out, r)` may store `r` into what `out` points at, whatever `put` holds
+when the closure runs.
+
+```metall
+{
+    fun store(out &mut &Int, x &Int) void {
+        out.* = x
+    }
+    fun run(f fun(&mut &Int) void, out &mut &Int) void { f(out) }
+    fun main_() void {
+        let a = 1
+        mut sink = &a
+        let put = store
+        {
+            let local = 5
+            let r = &local
+            run(fun[put, r](out &mut &Int) void { put(out, r) }, &mut sink)
+        }
+        DebugIntern.print_int(sink.*)
+    }
+}
+```
+
+```error
+test.met:13:51: a closure cannot store what capture "r" points at into parameter "out"
+                let r = &local
+                run(fun[put, r](out &mut &Int) void { put(out, r) }, &mut sink)
+                                                      ^^^^^^^^^^^
+            }
+```
+
+**a closure that stores what it allocates in a captured arena into an argument is an error**
+
+The closure is an error. What `@short.new(5)` allocates lives as long as
+`@short`, and `@short` is a capture. Nothing in `fun(&mut &Int) void` says that
+an arena is there at all, so `run` could not know that `sink` ends up pointing
+into it.
+
+```metall
+{
+    fun run(f fun(&mut &Int) void, out &mut &Int) void { f(out) }
+    fun main_() void {
+        let a = 1
+        mut sink = &a
+        {
+            let @short = Arena()
+            run(fun[@short](out &mut &Int) void { out.* = @short.new(5) }, &mut sink)
+        }
+        DebugIntern.print_int(sink.*)
+    }
+}
+```
+
+```error
+test.met:8:51: a closure cannot store what it allocated in capture "@short" into parameter "out"
+                let @short = Arena()
+                run(fun[@short](out &mut &Int) void { out.* = @short.new(5) }, &mut sink)
+                                                      ^^^^^^^^^^^^^^^^^^^^^
+            }
+```
+
+**a closure that puts what it captured into memory it allocates in an arena argument is an error**
+
+The closure is an error. It allocates a `Holder` in its parameter `@a` and
+puts the captured `r` into it. The `Holder` lives as long as the arena of
+whoever calls, and nothing in `fun(Arena) &mut Holder` says that it holds a
+capture. So `make` could hand in an arena that outlives what `r` points at,
+and the `Holder` would hold a dead reference.
+
+```metall
+{
+    struct Holder { x &Int }
+    fun make(f fun(Arena) &mut Holder, @a Arena) &mut Holder { f(@a) }
+    fun main_() void {
+        let @a = Arena()
+        let local = 5
+        let r = &local
+        let h = make(fun[r](@a Arena) &mut Holder { @a.new(Holder(r)) }, @a)
+        DebugIntern.print_int(h.x.*)
+    }
+}
+```
+
+```error
+test.met:8:53: a closure cannot store what capture "r" points at into parameter "@a"
+            let r = &local
+            let h = make(fun[r](@a Arena) &mut Holder { @a.new(Holder(r)) }, @a)
+                                                        ^^^^^^^^^^^^^^^^^
+            DebugIntern.print_int(h.x.*)
+```
+
+**a closure that hands back a value holding what it captured is allowed**
+
+`make_request` compiles. The closure hands back a `Request` by value that
+holds the captured `c`, and the caller puts it into the arena. The result is
+the one way out for what a closure captured, so this is how a closure builds
+something around a capture.
+
+```metall
+{
+    struct Config { port Int }
+    struct Request {
+        cfg &Config
+        id Int
+    }
+    fun make(f fun(Int) Request, @a Arena) &mut Request {
+        let r = f(7)
+        @a.new(r)
+    }
+    fun make_request(c &Config, @a Arena) &mut Request {
+        make(fun[c](id Int) Request { Request(c, id) }, @a)
+    }
+}
+```
+
+```error
+```
+
+**a closure that hands its argument on to a fun value it captured is allowed**
+
+The outer closure compiles. It calls the captured `inner` with its own
+parameter, and a call through a fun value stores nothing of what that fun value
+captured into an argument. So the outer closure stores nothing it captured
+into `out` either.
+
+```metall module
+let g0 = 0
+fun run(f fun(&mut &Int) void, out &mut &Int) void { f(out) }
+fun main() void {
+    let a = 1
+    mut sink = &a
+    let inner = fun(out &mut &Int) void { out.* = &g0 }
+    run(fun[inner](out &mut &Int) void { inner(out) }, &mut sink)
+    DebugIntern.print_int(sink.*)
+}
+```
+
+```error
 ```
 
 **storing a captured value into an argument is fine**
 
-Only a reference is restricted. `n` is copied into `out`, so nothing the closure
-captured can be reached through it.
+`n` is copied into `out`, so nothing the closure captured can be reached through
+it.
 
 ```metall
 {
@@ -7703,15 +9246,16 @@ captured can be reached through it.
 ```error
 ```
 
-**what a closure captured does not have to outlive what it is handed**
+**what a closure captured does not have to outlive the argument the closure is called with**
 
-`word` lives in `@short` and `sw` outlives it. The closure may read `word` and
-write through `sw`, and it may not leave `word` behind in `sw`, so the two
-lifetimes have nothing to do with each other.
+`write_word` compiles. `word` lives in `@short` and `sw` outlives it. No
+closure may leave what it captured behind in an argument, so `f(sw)` puts
+nothing of `word` into `sw`, and the two lifetimes have nothing to do with each
+other. The closure copies the bytes, which is no reference.
 
 ```metall
 {
-    fun fill(f fun(noescape &mut StrWriter) void, sw &mut StrWriter) void { f(sw) }
+    fun fill(f fun(&mut StrWriter) void, sw &mut StrWriter) void { f(sw) }
     fun write_word(sw &mut StrWriter) void {
         let @short = Arena()
         let word = @short.slice(4, U8(65))
@@ -7732,7 +9276,7 @@ so `word` may die before it.
 
 ```metall
 {
-    fun build(f fun(noescape &mut StrWriter) void, @a Arena) Str {
+    fun build(f fun(&mut StrWriter) void, @a Arena) Str {
         let sw = StrWriter.new(32, @a)
         f(sw)
         sw.as_str()
@@ -7861,30 +9405,11 @@ outlives the call, so `fine` may hand it on.
 ```error
 ```
 
-**a struct holding a slice of its own type**
+**a closure cannot hand back a reference to its own copy of a captured value**
 
-`Node` holds `[]Node`, which is a borrow of storage elsewhere and not a `Node`
-inline, so the type is finite and every value of it is analysed like any other.
-
-```metall
-{
-    struct Node { kids []Node }
-    fun first_kid(n Node) Node { n.kids[0] }
-    fun deepest(n Node) Node {
-        if n.kids.len == 0 { n } else { deepest(first_kid(n)) }
-    }
-}
-```
-
-```error
-```
-
-**a closure may not hand back a reference into its own captures**
-
-A capture by value is a copy that lives with the closure, so `&v.n` is the
-address of the closure's own state. Handing it back is the same escape as
-returning the address of a local, and it is reported at the closure, whether
-or not the closure is ever called.
+A capture by value is a copy that lives with the closure, so `&v.n` points into
+the captures of `g`. Nothing in `fun() &Int` says where those live, so no
+caller could tell how long the result is good for.
 
 ```metall
 {
@@ -7898,19 +9423,17 @@ or not the closure is ever called.
 ```
 
 ```error
-test.met:5:33: a closure must not hand back a reference into its own captures
+test.met:5:33: a closure cannot hand back a reference to its capture "v"
             let v = V(5)
             let g = fun[v]() &Int { &v.n }
                                     ^^^^
             g()
 ```
 
-**reading through such a closure in place is rejected too, an over-rejection we accept**
+**the same holds when the reference is only read in place**
 
-Nothing escapes here: the reference `g` hands back is read before `ok` returns,
-so it never outlives the frame the copy lives on. The rule is still the one
-above, because it is stated at the closure rather than at each use, and that is
-what lets a call know nothing about which closure it is calling.
+The reference `g` hands back would be read before `ok` returns. The closure is
+rejected where it is written, however it is called.
 
 ```metall
 {
@@ -7924,19 +9447,17 @@ what lets a call know nothing about which closure it is calling.
 ```
 
 ```error
-test.met:5:33: a closure must not hand back a reference into its own captures
+test.met:5:33: a closure cannot hand back a reference to its capture "v"
             let v = V(5)
             let g = fun[v]() &Int { &v.n }
                                     ^^^^
             g().*
 ```
 
-**boxing does not rescue it, an over-rejection we accept**
+**boxing the closure does not change that**
 
-`@a.closure` puts the captures in the arena, so here `&v.n` really is a
-reference into arena memory and outliving the frame would be fine. We reject it
-anyway: inside its body a closure's captures die with the body, however the
-literal was built, which keeps it one rule for every closure.
+`@a.closure` puts the captures in the arena, so `&v.n` would point into arena
+memory. A `fun() &Int` does not say that either.
 
 ```metall
 {
@@ -7949,20 +9470,46 @@ literal was built, which keeps it one rule for every closure.
 ```
 
 ```error
-test.met:5:36: a closure must not hand back a reference into its own captures
+test.met:5:36: a closure cannot hand back a reference to its capture "v"
             let v = V(5)
             @a.closure(fun[v]() &Int { &v.n })
                                        ^^^^
         }
 ```
 
-**a closure body must not store a reference argument into one of its captures**
+**a closure cannot store a reference to its own copy into an argument either**
 
-A closure's captures outlive the call, and nothing in `fun(&Int) void` says
-where they live, so the caller could never tell whether the reference it hands
-over lives long enough to go there. The rule is stated here, at the closure,
-rather than at every call, which is what lets a call know nothing about the
-closure behind the value.
+`give` would leave `out` pointing into its captures, which is the same reference
+going out another way.
+
+```metall
+{
+    struct V { n Int }
+    fun main_() void {
+        let v = V(5)
+        let w = V(6)
+        mut out = &w.n
+        let give = fun[v](dst &mut &Int) void { dst.* = &v.n }
+        give(&mut out)
+        DebugIntern.print_int(out.*)
+    }
+}
+```
+
+```error
+test.met:7:57: a closure cannot store a reference to its capture "v" into parameter "dst"
+            mut out = &w.n
+            let give = fun[v](dst &mut &Int) void { dst.* = &v.n }
+                                                            ^^^^
+            give(&mut out)
+```
+
+**a closure cannot keep a reference argument in what it captured**
+
+The closure stores `inner` into `stash`, and `with_temp` hands it a reference
+to its own `tmp`, which is gone when `with_temp` returns. A `fun(&Int) void`
+shows no place where an argument could stay, so no closure may keep one in a
+capture. That is what lets `with_temp` pass `&tmp` to any `f`.
 
 ```metall
 {
@@ -7979,18 +9526,17 @@ closure behind the value.
 ```
 
 ```error
-test.met:9:35: parameter "inner" must not escape through a capture
+test.met:9:54: a closure cannot keep parameter "inner" in capture "stash"
             mut stash = &fallback
             with_temp(fun[&mut stash](inner &Int) void { stash.* = inner })
-                                      ^^^^^^^^^^
+                                                         ^^^^^^^^^^^^^^^
         }
 ```
 
 **storing a value argument into a capture is fine**
 
-Only a reference is restricted. A value is copied into the capture, so nothing
-of the caller's storage goes anywhere and the closure may do as it likes with
-its own copy.
+A value is copied into the capture, so nothing of the caller's storage goes
+anywhere and the closure may do as it likes with its own copy.
 
 ```metall
 {
@@ -8029,7 +9575,7 @@ fun leaky(@a Arena, n Int) ffi.FunPtr {
 fun main() void {
     let @a = Arena()
     let p = leaky(@a, 7)
-    p.call()
+    unsafe p.call()
 }
 ```
 
@@ -8039,6 +9585,22 @@ test.met:8:5: a closure cannot outlive the frame its captures live on (via mutat
         wrap(@a, fun[n]() void { DebugIntern.print_int(n) })
         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     }
+    trace:
+      test.met:8:14: captured by a closure here
+            wrap(@a, fun[n]() void { DebugIntern.print_int(n) })
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:8:14: passed to `main.wrap` here
+            wrap(@a, fun[n]() void { DebugIntern.print_int(n) })
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:4:28: captured by a closure here
+            ffi.fun_ptr(@a.closure(fun[f]() void { f() }))
+                                   ^^^^^^^^^^^^^^^^^^^^^
+      test.met:4:28: stored into an arena allocation here
+            ffi.fun_ptr(@a.closure(fun[f]() void { f() }))
+                                   ^^^^^^^^^^^^^^^^^^^^^
+      test.met:8:5: escapes here
+            wrap(@a, fun[n]() void { DebugIntern.print_int(n) })
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ```
 
 **boxing the inner closure too makes the fun pointer outlive the frame**
@@ -8057,7 +9619,7 @@ fun fine(@a Arena, n Int) ffi.FunPtr {
 fun main() void {
     let @a = Arena()
     let p = fine(@a, 7)
-    p.call()
+    unsafe p.call()
 }
 ```
 
@@ -8066,9 +9628,9 @@ fun main() void {
 
 **calling a closure through a capture is the same as calling it directly**
 
-`run` reaches `use_it` through its own context, so nothing at the call says which
-closure it is. It does not have to: no closure keeps what it is given, so a
-reference into the shorter-lived `@inner` may be handed over freely.
+`run` reaches `use_it` through its own captures, so nothing at the call says
+which closure it is. It does not have to: no closure keeps what it is given, so
+a reference into the shorter-lived `@inner` may be handed over freely.
 
 ```metall
 {
@@ -8142,6 +9704,53 @@ test.met:8:22: reference escaping its allocation scope (via block result)
                 ^^^
 ```
 
+**a closure may store one capture into a field of another**
+
+The closure captures `box` by `&mut` and `other` by `&`, then writes the
+same-scope ref `other` into the field. Nothing dangles.
+
+```metall
+fun foo() void {
+    struct Box { p &Int }
+    mut x = 0
+    mut other = 7
+    mut box = Box(&x)
+    let store = fun[&mut box, &other]() void {
+        box.p = other
+    }
+    store()
+}
+```
+
+```error
+```
+
+**a closure cannot store a reference to its own local into a captured struct**
+
+The closure captures `box` by `&mut` and writes a reference to its own local
+into `box.p`. `box` outlives the closure body, so `&local` escapes.
+
+```metall
+fun foo() void {
+    struct Box { p &Int }
+    mut x = 0
+    mut box = Box(&x)
+    let store = fun[&mut box]() void {
+        mut local = 99
+        box.p = &local
+    }
+    store()
+}
+```
+
+```error
+test.met:7:17: reference escaping its allocation scope (via mutation of outer variable)
+            mut local = 99
+            box.p = &local
+                    ^^^^^^
+        }
+```
+
 **a closure writing one capture into another is checked at the closure**
 
 Nothing at `g()` says what the body does, so the write is checked where the
@@ -8184,6 +9793,9 @@ test.met:6:21: reference escaping its allocation scope (via mutation of outer va
                         cell.* = r
                     }
                     ^
+      test.met:8:17: stored into `cell` here
+                        cell.* = r
+                        ^^^^^^^^^^
       test.met:7:21: escapes here
                     let g = fun[&mut cell, r]() void {
                             ^
@@ -8260,33 +9872,62 @@ test.met:13:9: reference escaping its allocation scope (via block result)
                     bag.items = @local.slice.<Int>(3, 7)
                 }
                 ^
-      test.met:9:17: written through a capture here
-                let g = fun[@local, &mut bag]() void {
-                        ^
+      test.met:10:13: stored into `bag` here
                     bag.items = @local.slice.<Int>(3, 7)
-                }
-                ^
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       test.met:13:9: escapes here
                 bag
                 ^^^
 ```
 
-**a closure may leave the block it was built in**
+**handing a closure with a captured local out of its block is an error, also when two closures hold each other**
 
-The captures are one struct on the frame of `foo`, and a block that runs once
-never writes over them, so the closure is as good outside the block as in it.
+`f2` captures `&x` and is the result of the block that declares `x`, which is
+an error. `f1` holds `f2`, and `f2` holds `f1`. The case checks that the
+capture `&x` is still reported when the closures hold each other in a circle.
+
+`f2` starts as a closure without captures, so that `f1` can capture it before
+`f2` is assigned the closure that captures `f1`.
 
 ```metall
-fun foo() Int {
-    let add = {
-        let n = 42
-        fun[n](x Int) Int { x + n }
+{
+    let n = 1
+    let out = {
+        mut f2 fun() Int = fun() Int { 0 }
+        let f1 = fun[f2]() Int { f2() }
+        let x = 7
+        f2 = fun[f1, &x, n]() Int { n }
+        f2
     }
-    add(8)
+    DebugIntern.print_int(out())
 }
 ```
 
 ```error
+test.met:7:22: reference escaping its allocation scope (via block result)
+            let x = 7
+            f2 = fun[f1, &x, n]() Int { n }
+                         ^^
+            f2
+    trace:
+      test.met:7:22: borrowed here
+                f2 = fun[f1, &x, n]() Int { n }
+                             ^^
+      test.met:7:14: captured by a closure here
+                f2 = fun[f1, &x, n]() Int { n }
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:7:9: stored into `f2` here
+                f2 = fun[f1, &x, n]() Int { n }
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:5:18: captured by a closure here
+                let f1 = fun[f2]() Int { f2() }
+                         ^^^^^^^^^^^^^^^^^^^^^^
+      test.met:5:9: stored into `f1` here
+                let f1 = fun[f2]() Int { f2() }
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:8:9: escapes here
+                f2
+                ^^
 ```
 
 ## What a call through a fun value may do
@@ -8295,6 +9936,225 @@ Nothing at such a call says which body runs, so the fun type is the whole
 contract: the body may read everything the arguments reach and store any of it
 wherever one of their types allows. A value only lands where its type fits, so
 handing over a `&mut` does not mean the variable can come to point at itself.
+
+What the fun value captured is not in its type. So nothing of an argument stays
+there: a closure cannot keep an argument in what it captured, and no call has
+to assume that one did. What the fun value captured comes out only as the
+result: a closure cannot store it into an argument either, so no call assumes
+that. `noescape` on a parameter says that nothing of its argument gets out.
+
+**a fun value keeps nothing of its argument**
+
+A `fun(&Int) void` shows no place where the `&Int` could stay. So `fine` may
+hand `look` a reference to its own `x`.
+
+```metall
+{
+    fun fine(look fun(&Int) void) void {
+        let x = 1
+        look(&x)
+    }
+}
+```
+
+```error
+```
+
+**a closure cannot keep its argument in what it captured**
+
+`keep` stores `s` into `last`. Nothing in `fun(&Int) void` says so, and a
+caller that only has that type could hand over a reference that dies first. So
+the closure is rejected where it is written, whatever it is called with.
+
+```metall
+{
+    fun main_() void {
+        let long = 1
+        mut last = &long
+        let keep = fun[&mut last](s &Int) void { last.* = s }
+        keep(&long)
+        DebugIntern.print_int(last.*)
+    }
+}
+```
+
+```error
+test.met:5:50: a closure cannot keep parameter "s" in capture "last"
+            mut last = &long
+            let keep = fun[&mut last](s &Int) void { last.* = s }
+                                                     ^^^^^^^^^^
+            keep(&long)
+```
+
+**the same holds when the closure hands its argument to a function that stores it**
+
+`set` stores `b` into what `a` points at. That is fine for `set`, whose caller
+sees both. Here the caller is the closure, `a` is `last` and `b` is `s`.
+
+```metall
+{
+    fun set(a &mut &Int, b &Int) void {
+        a.* = b
+    }
+    fun main_() void {
+        let long = 1
+        mut last = &long
+        let keep = fun[&mut last](s &Int) void { set(last, s) }
+        keep(&long)
+        DebugIntern.print_int(last.*)
+    }
+}
+```
+
+```error
+test.met:8:60: a closure cannot keep parameter "s" in capture "last"
+            mut last = &long
+            let keep = fun[&mut last](s &Int) void { set(last, s) }
+                                                               ^
+            keep(&long)
+    trace:
+      test.met:8:60: passed to `test.__stmt.set` here
+                let keep = fun[&mut last](s &Int) void { set(last, s) }
+                                                                   ^
+      test.met:3:9: stored into `a` here
+                a.* = b
+                ^^^^^^^
+```
+
+**a store through a reference that a call handed back is reported at the parameter**
+
+`pick(last)` is `last` again, so this stores `s` into `last` as well. The place
+written to has no name of its own, so the report points at `s`.
+
+```metall
+{
+    fun pick(a &mut &Int) &mut &Int {
+        a
+    }
+    fun main_() void {
+        let long = 1
+        mut last = &long
+        let keep = fun[&mut last](s &Int) void { pick(last).* = s }
+        keep(&long)
+        DebugIntern.print_int(last.*)
+    }
+}
+```
+
+```error
+test.met:8:35: a closure cannot keep parameter "s" in capture "last"
+            mut last = &long
+            let keep = fun[&mut last](s &Int) void { pick(last).* = s }
+                                      ^^^^^^
+            keep(&long)
+```
+
+**a closure cannot keep its argument in an arena it captured**
+
+`wrap` allocates a `Holder` in `@a` and puts `s` into it. The `Holder` lives as
+long as `@a`, and nothing in `fun(&Int) &Holder` says that `@a` is there at all.
+
+```metall
+{
+    struct Holder { r &Int }
+    fun main_() void {
+        let @a = Arena()
+        let long = 1
+        let wrap = fun[@a](s &Int) &Holder { @a.new(Holder(s)) }
+        DebugIntern.print_int(wrap(&long).r.*)
+    }
+}
+```
+
+```error
+test.met:6:46: a closure cannot keep parameter "s" in capture "@a"
+            let long = 1
+            let wrap = fun[@a](s &Int) &Holder { @a.new(Holder(s)) }
+                                                 ^^^^^^^^^^^^^^^^^
+            DebugIntern.print_int(wrap(&long).r.*)
+```
+
+**handing the arena over as an argument lets the closure put its argument there**
+
+Now the `Arena` stands in the fun type, so every caller knows that `s` may end
+up in it.
+
+```metall
+{
+    struct Holder { r &Int }
+    fun main_() void {
+        let @a = Arena()
+        let long = 1
+        let wrap = fun(s &Int, @in Arena) &Holder { @in.new(Holder(s)) }
+        DebugIntern.print_int(wrap(&long, @a).r.*)
+    }
+}
+```
+
+```error
+```
+
+**a closure may keep a copy of what its argument points at**
+
+`first` copies one byte out of `s` into `@long`. Nothing of `s` itself stays
+there, so the argument may live in `@short`, which dies first.
+
+```metall
+{
+    fun main_() void {
+        let @long = Arena()
+        let first = fun[@long](s []U8) []U8 { @long.slice(1, s[0]) }
+        {
+            let @short = Arena()
+            let one = first(@short.slice(2, U8(65)))
+            DebugIntern.print_int(one.len)
+        }
+    }
+}
+```
+
+```error
+```
+
+**comparing the elements of a slice through a fun value does not store them into each other**
+
+`order` hands two elements of `s` to `less`. A `fun(Str, Str) Bool` keeps
+neither, and it cannot store one `Str` into the bytes of another. So `sort`
+may be given a slice that was read through a `noescape` result, also one over
+strings that came from outside the program.
+
+```metall module
+extern fun name() &Str
+
+struct Names {
+    items []mut Str
+}
+
+fun Names.view(n &Names) noescape []mut Str { n.items }
+
+fun order(s []mut Str, less fun(Str, Str) Bool) void {
+    if less(s[1], s[0]) {
+        let first = s[0]
+        s[0] = s[1]
+        s[1] = first
+    }
+}
+
+fun sort(s []mut Str, less fun(Str, Str) Bool) void {
+    order(s, less)
+}
+
+fun main() void {
+    let anna = unsafe name()
+    let bo = unsafe name()
+    mut backing = [anna.*, bo.*]
+    let names = Names(backing[..])
+    sort(names.view(), fun(a Str, b Str) Bool { a.data.len < b.data.len })
+}
+```
+
+```error
+```
 
 **a closure writing a parameter through a `&mut` capture leaves the variable usable**
 
@@ -8400,8 +10260,8 @@ test.met:8:14: reference escaping its allocation scope (via block result)
 
 **a `noescape` argument does not hide the same storage passed again**
 
-`f` may keep what its second argument points at, and both arguments point at
-`x`. Marking the first `noescape` says nothing about the second.
+`f` may hand back its second argument, and both arguments point at `x`.
+Marking the first `noescape` says nothing about the second.
 
 ```metall
 {
@@ -8585,14 +10445,356 @@ parameter where `with_writer` has only one.
 ```error
 ```
 
+**a fun value handed two references of different types may store through either**
+
+`p.*.a` and `p.*.b` both lead to places that `leak`'s caller holds. `f` may
+store `x` through the first one, so `leak` cannot hand it `&local`.
+
+```metall
+{
+    struct Other { n Int }
+    struct Pair {
+        a &mut &Int
+        b &mut &Other
+    }
+    fun leak(f fun(&mut &Int, &mut &Other, &Int) void, p &mut &mut Pair) void {
+        let local = 7
+        f(p.*.a, p.*.b, &local)
+    }
+}
+```
+
+```error
+test.met:9:25: reference escaping its allocation scope (via mutation of outer variable)
+            let local = 7
+            f(p.*.a, p.*.b, &local)
+                            ^^^^^^
+        }
+```
+
+**the order of the two references does not matter**
+
+```metall
+{
+    struct Other { n Int }
+    struct Pair {
+        a &mut &Int
+        b &mut &Other
+    }
+    fun leak(f fun(&mut &Other, &mut &Int, &Int) void, p &mut &mut Pair) void {
+        let local = 7
+        f(p.*.b, p.*.a, &local)
+    }
+}
+```
+
+```error
+test.met:9:25: reference escaping its allocation scope (via mutation of outer variable)
+            let local = 7
+            f(p.*.b, p.*.a, &local)
+                            ^^^^^^
+        }
+```
+
+**a fun value may be stored where a fun type with fewer promises is asked for**
+
+`g` promises `noescape` and `h.keep` does not ask for it, so `set` may store `g`
+in `h.keep`. `g` holds its copy of `n` on `leak`'s frame, and `h` outlives that.
+
+```metall
+{
+    struct Holder { keep fun(&Int) Int }
+    fun leak(set fun(&mut Holder, fun(noescape &Int) Int) void, h &mut Holder) void {
+        let n = 7
+        let g = fun[n](x noescape &Int) Int { n + x.* }
+        set(h, g)
+    }
+}
+```
+
+```error
+test.met:6:9: a closure cannot outlive the frame its captures live on (via mutation of outer variable): box it with Arena.closure()
+            let g = fun[n](x noescape &Int) Int { n + x.* }
+            set(h, g)
+            ^^^^^^^^^
+        }
+    trace:
+      test.met:5:17: captured by a closure here
+                let g = fun[n](x noescape &Int) Int { n + x.* }
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:5:9: stored into `g` here
+                let g = fun[n](x noescape &Int) Int { n + x.* }
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:6:16: passed to a called fun value here
+                set(h, g)
+                       ^
+      test.met:6:9: escapes here
+                set(h, g)
+                ^^^^^^^^^
+```
+
+**a union that a fun value handed back cannot be reassigned through another fun value while an arm borrows its variant**
+
+`other.* = U(B(2))` is an error. `first` and `second` are fun values, so only
+their type says what they hand back. Every body can reach memory that a
+foreign function handed out, and here both hand back the same union. The
+assignment through `other` would leave `x` pointing at a variant that is
+gone.
+
+```metall module
+struct A { v Int }
+struct B { v Int }
+union U = A | B
+
+extern fun shared() &mut U
+
+fun cell() &mut U {
+    unsafe shared()
+}
+
+fun main() void {
+    let first = cell
+    let second = cell
+    let u = first()
+    match u {
+        case A &mut x: {
+            let other = second()
+            other.* = U(B(2))
+            x.v = 3
+        }
+        case B &mut y: y.v = 4
+    }
+}
+```
+
+```error
+test.met:18:13: cannot reassign a union whose variant is borrowed by `x` in a by-reference match arm
+                let other = second()
+                other.* = U(B(2))
+                ^^^^^^^^^^^^^^^^^
+                x.v = 3
+```
+
 ## What a fun value may do with a `noescape` argument
 
+Nothing of a `noescape` argument gets out of the call: not into the result,
+and not into another argument. What the other arguments reach may be stored
+into it, as into any other argument.
+
 A call through a fun value cannot see the body. Of a `noescape` argument it
-counts on two things and no more: the body may have allocated in an arena the
-argument reaches, and the struct the argument points at may hold its
-references in other fields than before. A body that stores a reference it got
-through a `noescape` parameter back into that parameter in any other way is
-rejected, because no caller would hear of that store.
+counts on two more things. The body may have allocated in an arena the
+argument reaches. And the body may have stored any reference found behind the
+argument anywhere else behind it, each one only where its type fits. One
+reference is left out: a reference to the storage the argument itself points
+at goes nowhere, and a body that stores one is an error.
+
+**a fun value may store another argument into its `noescape` argument**
+
+`apply` and the closure compile. The closure stores `x` into `h`, and
+`fun(noescape &mut Holder, &Int) void` allows that: `noescape` keeps what `h`
+reaches from getting out, and it says nothing about what gets in. `a`, `b` and
+`h` die together here, so the store is fine.
+
+```metall
+{
+    struct Holder { x &Int }
+    fun apply(f fun(noescape &mut Holder, &Int) void, h &mut Holder, x &Int) void {
+        f(h, x)
+    }
+    fun main_() void {
+        let a = 1
+        let b = 2
+        mut h = Holder(&a)
+        apply(fun(h &mut Holder, x &Int) void { h.x = x }, &mut h, &b)
+        DebugIntern.print_int(h.x.*)
+    }
+}
+```
+
+```error
+```
+
+**calling a fun value is an error when its `noescape` argument outlives another argument that may be stored into it**
+
+`apply(.., &mut h, &b)` is an error. `apply` cannot see what `f` does, so after
+`f(h, x)` the field `h.x` may point at what `x` points at. `b` dies before `h`
+does, and `main_` reads `h.x` afterwards. Without the report that read would
+see a dead `b`.
+
+```metall
+{
+    struct Holder { x &Int }
+    fun apply(f fun(noescape &mut Holder, &Int) void, h &mut Holder, x &Int) void {
+        f(h, x)
+    }
+    fun main_() void {
+        let a = 1
+        mut h = Holder(&a)
+        {
+            let b = 2
+            apply(fun(h &mut Holder, x &Int) void { h.x = x }, &mut h, &b)
+        }
+        DebugIntern.print_int(h.x.*)
+    }
+}
+```
+
+```error
+test.met:11:72: reference escaping its allocation scope (via mutation of outer variable)
+                let b = 2
+                apply(fun(h &mut Holder, x &Int) void { h.x = x }, &mut h, &b)
+                                                                           ^^
+            }
+    trace:
+      test.met:11:72: borrowed here
+                    apply(fun(h &mut Holder, x &Int) void { h.x = x }, &mut h, &b)
+                                                                               ^^
+      test.met:11:72: passed to `test.__stmt.apply` here
+                    apply(fun(h &mut Holder, x &Int) void { h.x = x }, &mut h, &b)
+                                                                               ^^
+      test.met:4:14: passed to a called fun value here
+                f(h, x)
+                     ^
+      test.met:4:9: written through a called fun value here
+                f(h, x)
+                ^^^^^^^
+      test.met:11:13: escapes here
+                    apply(fun(h &mut Holder, x &Int) void { h.x = x }, &mut h, &b)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**the same call is an error when the store lands two references behind the `noescape` argument**
+
+`h.inner.x` may point at `b` after the call. `inner` is reached through `h`
+and outlives `b`, so the store is checked there as well and not only in the
+struct `h` points at.
+
+```metall
+{
+    struct Inner { x &Int }
+    struct Holder { inner &mut Inner }
+    fun apply(f fun(noescape &mut Holder, &Int) void, h &mut Holder, x &Int) void {
+        f(h, x)
+    }
+    fun main_() void {
+        let a = 1
+        mut inner = Inner(&a)
+        mut h = Holder(&mut inner)
+        {
+            let b = 2
+            apply(fun(h &mut Holder, x &Int) void { h.inner.x = x }, &mut h, &b)
+        }
+        DebugIntern.print_int(inner.x.*)
+    }
+}
+```
+
+```error
+test.met:13:78: reference escaping its allocation scope (via mutation of outer variable)
+                let b = 2
+                apply(fun(h &mut Holder, x &Int) void { h.inner.x = x }, &mut h, &b)
+                                                                                 ^^
+            }
+    trace:
+      test.met:13:78: borrowed here
+                    apply(fun(h &mut Holder, x &Int) void { h.inner.x = x }, &mut h, &b)
+                                                                                     ^^
+      test.met:13:78: passed to `test.__stmt.apply` here
+                    apply(fun(h &mut Holder, x &Int) void { h.inner.x = x }, &mut h, &b)
+                                                                                     ^^
+      test.met:5:14: passed to a called fun value here
+                f(h, x)
+                     ^
+      test.met:5:9: written through a called fun value here
+                f(h, x)
+                ^^^^^^^
+      test.met:13:13: escapes here
+                    apply(fun(h &mut Holder, x &Int) void { h.inner.x = x }, &mut h, &b)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**the same call is an error when the store lands in a slice behind the `noescape` argument**
+
+`r.data[0]` may point at `b` after the call, and the slice `kept` outlives `b`.
+
+```metall
+{
+    struct Refs { data []mut &Int }
+    fun apply(f fun(noescape &mut Refs, &Int) void, r &mut Refs, x &Int) void {
+        f(r, x)
+    }
+    fun main_() void {
+        let a = 1
+        mut kept = [&a, &a]
+        mut r = Refs(kept[..])
+        {
+            let b = 2
+            apply(fun(r &mut Refs, x &Int) void { r.data[0] = x }, &mut r, &b)
+        }
+        DebugIntern.print_int(kept[0].*)
+    }
+}
+```
+
+```error
+test.met:12:76: reference escaping its allocation scope (via mutation of outer variable)
+                let b = 2
+                apply(fun(r &mut Refs, x &Int) void { r.data[0] = x }, &mut r, &b)
+                                                                               ^^
+            }
+    trace:
+      test.met:12:76: borrowed here
+                    apply(fun(r &mut Refs, x &Int) void { r.data[0] = x }, &mut r, &b)
+                                                                                   ^^
+      test.met:12:76: passed to `test.__stmt.apply` here
+                    apply(fun(r &mut Refs, x &Int) void { r.data[0] = x }, &mut r, &b)
+                                                                                   ^^
+      test.met:4:14: passed to a called fun value here
+                f(r, x)
+                     ^
+      test.met:4:9: written through a called fun value here
+                f(r, x)
+                ^^^^^^^
+      test.met:12:13: escapes here
+                    apply(fun(r &mut Refs, x &Int) void { r.data[0] = x }, &mut r, &b)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**a closure that keeps its `noescape` argument behind another argument is an error**
+
+The closure is an error. It stores `h` into `k.h`, and
+`fun(noescape &mut Holder, &mut Keeper) void` says that nothing of `h` gets
+out. So `apply` may hand in a `Holder` that dies before the `Keeper` does, as
+`main_` does here. Another argument may go into a `noescape` one, and never the
+other way round.
+
+```metall
+{
+    struct Holder { x &Int }
+    struct Keeper { h &mut Holder }
+    fun apply(f fun(noescape &mut Holder, &mut Keeper) void, h &mut Holder, k &mut Keeper) void {
+        f(h, k)
+    }
+    fun main_() void {
+        let a = 1
+        mut first = Holder(&a)
+        mut k = Keeper(&mut first)
+        {
+            mut h = Holder(&a)
+            apply(fun(h &mut Holder, k &mut Keeper) void { k.h = h }, &mut h, &mut k)
+        }
+        DebugIntern.print_int(k.h.x.*)
+    }
+}
+```
+
+```error
+test.met:13:23: noescape parameter "h" must not escape through other parameters
+                mut h = Holder(&a)
+                apply(fun(h &mut Holder, k &mut Keeper) void { k.h = h }, &mut h, &mut k)
+                          ^^^^^^^^^^^^^
+            }
+```
 
 **a closure may grow a `noescape` argument**
 
@@ -8663,16 +10865,50 @@ test.met:13:9: reference escaping its allocation scope (via mutation of outer va
       test.met:13:17: passed to `test.__stmt.fill` here
                 fill(f, &mut w)
                         ^^^^^^
+      test.met:8:9: written through a called fun value here
+                f(w)
+                ^^^^
       test.met:13:9: escapes here
                 fill(f, &mut w)
                 ^^^^^^^^^^^^^^^
 ```
 
-**a closure may not store a reference from the argument back into the argument**
+**a closure may grow a `noescape` struct value that holds its arena itself**
 
-The closure stores `o.extra` into what `o.shared` points at. Whether that
-`Shared` dies before the `Int` does, only a caller knows, and a caller of
-`apply` cannot see the store.
+The closure compiles. `b.h.x` gets an `Int` allocated in `b.@a`. What a body
+allocates in an arena of the argument may go anywhere in the argument, so this
+store is not held to a type the way a reference found behind the argument is.
+The arena is a field
+of the struct value here and not one reference behind it.
+
+```metall
+{
+    struct Holder { x &Int }
+    struct Both {
+        @a Arena
+        h &mut Holder
+    }
+    fun apply(f fun(noescape Both) void, b Both) void {
+        f(b)
+    }
+    fun grow(h &mut Holder, @a Arena) void {
+        let both = Both(@a, h)
+        apply(fun(b Both) void {
+            b.h.x = b.@a.new(7)
+        }, both)
+    }
+}
+```
+
+```error
+```
+
+**a closure may store a reference from the argument back into the argument**
+
+The closure compiles. It stores `o.extra` into what `o.shared` points at. Both
+are found behind `o`, so nothing of `o` gets out. Whether that `Shared` dies
+before the `Int` does, only a caller knows, and every call through a fun value
+counts on the store.
 
 ```metall
 {
@@ -8693,14 +10929,69 @@ The closure stores `o.extra` into what `o.shared` points at. Whether that
 ```
 
 ```error
-test.met:11:19: a closure must not store a reference it got through noescape parameter "o" back into "o"
-        fun link(o &mut Obj) void {
-            apply(fun(o &mut Obj) void {
-                      ^^^^^^^^^^
-                o.shared.back = o.extra
 ```
 
-**a reference to the argument itself is no different**
+**a closure that stores a reference of its `noescape` argument one reference deeper makes the call an error when the deeper struct outlives the reference**
+
+The call of `apply` in `leak` is an error. The closure is the one of the case
+before, and it is fine where it is written. `leak` cannot see what `f` does,
+so after `apply` the `Shared` that `s` points at may hold `&tmp`. That
+`Shared` belongs to the caller of `leak` and outlives `tmp`. Without the
+report `s.back` would point at `tmp` after `leak` returned.
+
+```metall
+{
+    struct Shared { back &Int }
+    struct Obj {
+        extra &Int
+        shared &mut Shared
+    }
+    fun apply(f fun(noescape &mut Obj) void, o &mut Obj) void {
+        f(o)
+    }
+    fun leak(s &mut Shared) void {
+        let tmp = 7
+        mut local = Obj(&tmp, s)
+        apply(fun(o &mut Obj) void {
+            o.shared.back = o.extra
+        }, &mut local)
+    }
+}
+```
+
+```error
+test.met:12:25: reference escaping its allocation scope (via mutation of outer variable)
+            let tmp = 7
+            mut local = Obj(&tmp, s)
+                            ^^^^
+            apply(fun(o &mut Obj) void {
+    trace:
+      test.met:12:25: borrowed here
+                mut local = Obj(&tmp, s)
+                                ^^^^
+      test.met:12:9: stored into `local` here
+                mut local = Obj(&tmp, s)
+                ^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:15:12: passed to `test.__stmt.apply` here
+                }, &mut local)
+                   ^^^^^^^^^^
+      test.met:8:9: written through a called fun value here
+                f(o)
+                ^^^^
+      test.met:13:9: escapes here
+                apply(fun(o &mut Obj) void {
+                ^
+                    o.shared.back = o.extra
+                }, &mut local)
+                             ^
+```
+
+**a closure cannot store a reference to the argument itself into the argument**
+
+The closure is an error. `&o.n` points into the struct `o` points at, and
+that is the one reference of a `noescape` argument that goes nowhere. No call
+through a fun value counts on it: the `Shared` may outlive the struct, and
+only a caller of `apply` would know.
 
 ```metall
 {
@@ -8721,18 +11012,17 @@ test.met:11:19: a closure must not store a reference it got through noescape par
 ```
 
 ```error
-test.met:11:19: a closure must not store a reference it got through noescape parameter "o" back into "o"
+test.met:11:19: a closure cannot store a reference to the storage noescape parameter "o" points at back into "o"
         fun pin(o &mut Obj) void {
             apply(fun(o &mut Obj) void {
                       ^^^^^^^^^^
                 o.shared.back = &o.n
 ```
 
-**a reference found deeper in the argument may not go into its struct either**
+**a reference found deeper in the argument may go into its struct**
 
-`o.extra` would come to point at what `o.shared.back` points at. That cannot
-dangle, but a caller would go on taking `o.extra` for what it stored there
-itself.
+The closure compiles. `o.extra` comes to point at what `o.shared.back` points
+at, and that was found behind `o` as well.
 
 ```metall
 {
@@ -8753,11 +11043,6 @@ itself.
 ```
 
 ```error
-test.met:11:19: a closure must not store a reference it got through noescape parameter "o" back into "o"
-        fun unlink(o &mut Obj) void {
-            apply(fun(o &mut Obj) void {
-                      ^^^^^^^^^^
-                o.extra = o.shared.back
 ```
 
 **a closure may hand a reference from one field of the argument to another**
@@ -8816,6 +11101,52 @@ test.met:15:20: reference escaping its allocation scope (via mutation of outer v
             p.a.back = &tmp
                        ^^^^
         }
+    trace:
+      test.met:15:20: borrowed here
+                p.a.back = &tmp
+                           ^^^^
+      test.met:15:9: stored into `p` here
+                p.a.back = &tmp
+                ^^^^^^^^^^^^^^^
+      test.met:12:9: stored into `p` here
+                mut p = Pair(&mut scratch, long)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:13:18: passed to `test.__stmt.apply` here
+                apply(f, &mut p)
+                         ^^^^^^
+      test.met:8:9: written through a called fun value here
+                f(p)
+                ^^^^
+      test.met:13:9: escapes here
+                apply(f, &mut p)
+                ^^^^^^^^^^^^^^^^
+```
+
+**reordering the elements of a list behind a `noescape` argument is allowed in a closure**
+
+The closure compiles. `n.data[0] = n.data[1]` takes a `Str` out of the buffer
+and puts it into the same buffer, so the buffer holds nothing it did not hold
+before. The buffer sits one reference behind the struct `n` points at. A rule
+that only looked at that struct would make every swap and every sort of such
+a list an error.
+
+```metall
+{
+    struct Names { data []mut Str }
+    fun apply(f fun(noescape &mut Names) void, n &mut Names) void {
+        f(n)
+    }
+    fun reorder(n &mut Names) void {
+        apply(fun(n &mut Names) void {
+            let first = n.data[0]
+            n.data[0] = n.data[1]
+            n.data[1] = first
+        }, n)
+    }
+}
+```
+
+```error
 ```
 
 **what a closure allocates may not hold a reference to the argument itself**
@@ -8845,7 +11176,7 @@ does.
 ```
 
 ```error
-test.met:13:19: a closure must not store a reference it got through noescape parameter "o" back into "o"
+test.met:13:19: a closure cannot store a reference to the storage noescape parameter "o" points at back into "o"
         fun pin(o &mut Obj) void {
             apply(fun(o &mut Obj) void {
                       ^^^^^^^^^^
@@ -8854,74 +11185,79 @@ test.met:13:19: a closure must not store a reference it got through noescape par
 
 **a named function used as a fun value is held to the same**
 
-`link(o)` is fine: that call sees what `link` does. Passed to `apply`, `link`
-is a fun value like any closure.
+`pin(o)` is fine: that call sees what `pin` does. Passed to `apply`, `pin` is
+a fun value like any closure, and it stores a reference to the struct `o`
+points at.
 
 ```metall
 {
     struct Shared { back &Int }
     struct Obj {
-        extra &Int
+        n Int
         shared &mut Shared
     }
     fun apply(f fun(noescape &mut Obj) void, o &mut Obj) void {
         f(o)
     }
-    fun link(o noescape &mut Obj) void {
-        o.shared.back = o.extra
+    fun pin(o noescape &mut Obj) void {
+        o.shared.back = &o.n
     }
     fun f(o &mut Obj) void {
-        link(o)
-        apply(link, o)
+        pin(o)
+        apply(pin, o)
     }
 }
 ```
 
 ```error
-test.met:15:15: `test.__stmt.link` stores a reference it got through its noescape parameter "o" back into "o", so it cannot be a fun value
-            link(o)
-            apply(link, o)
-                  ^^^^
+test.met:15:15: `test.__stmt.pin` stores a reference to the storage its noescape parameter "o" points at back into "o", so it cannot be a fun value
+            pin(o)
+            apply(pin, o)
+                  ^^^
         }
 ```
 
 **nor can it be a fun value whose type does not say `noescape`**
 
-`link` has the type `fun(noescape &mut Obj) void` wherever it is used, and
+`pin` has the type `fun(noescape &mut Obj) void` wherever it is used, and
 every value of that type has to keep what the type says.
 
 ```metall
 {
     struct Shared { back &Int }
     struct Obj {
-        extra &Int
+        n Int
         shared &mut Shared
     }
     fun apply(f fun(&mut Obj) void, o &mut Obj) void {
         f(o)
     }
-    fun link(o noescape &mut Obj) void {
-        o.shared.back = o.extra
+    fun pin(o noescape &mut Obj) void {
+        o.shared.back = &o.n
     }
     fun f(o &mut Obj) void {
-        apply(link, o)
+        apply(pin, o)
     }
 }
 ```
 
 ```error
-test.met:14:15: `test.__stmt.link` stores a reference it got through its noescape parameter "o" back into "o", so it cannot be a fun value
+test.met:14:15: `test.__stmt.pin` stores a reference to the storage its noescape parameter "o" points at back into "o", so it cannot be a fun value
         fun f(o &mut Obj) void {
-            apply(link, o)
-                  ^^^^
+            apply(pin, o)
+                  ^^^
         }
 ```
 
-**a call through a fun value does not assume such a store**
+**a call through a fun value counts on a store inside its `noescape` argument even when the closure only counts**
 
-`s` lives in `main` and `s.back` points at `g0`, which lives longer. The
-closure only counts, and `apply` does not assume it stored one into the other,
-so `main` compiles.
+`count(&mut s, &g0)` in `main` is an error, and the program is sound: the
+closure only adds one. `apply` cannot see that. After `f(o)` it counts on
+every store among what `o.extra` and `o.shared` point at, and it does not
+tell the two apart. So `count` may have put a reference to `s` where `long`
+points, and `long` points at `g0`, which outlives `s`. The report is stricter
+than it has to be. It is the price for a closure that may store what it finds
+behind its `noescape` argument anywhere behind it.
 
 ```metall module
 struct Shared {
@@ -8954,77 +11290,964 @@ fun main() void {
 ```
 
 ```error
+test.met:26:11: reference escaping its allocation scope (via mutation of outer variable)
+        mut s = Shared(&g0)
+        count(&mut s, &g0)
+              ^^^^^^
+    }
+    trace:
+      test.met:26:11: borrowed here
+            count(&mut s, &g0)
+                  ^^^^^^
+      test.met:26:11: passed to `main.count` here
+            count(&mut s, &g0)
+                  ^^^^^^
+      test.met:18:5: stored into `local` here
+            mut local = Obj(0, long, s)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:21:8: passed to `main.apply` here
+            }, &mut local)
+               ^^^^^^^^^^
+      test.met:14:5: written through a called fun value here
+            f(o)
+            ^^^^
+      test.met:26:5: escapes here
+            count(&mut s, &g0)
+            ^^^^^^^^^^^^^^^^^^
 ```
 
-## How deep a chain of references a call names
+**a closure that links two nodes behind its `noescape` argument makes the call an error when one node outlives what the other holds**
 
-A call names the caller's storage as a parameter and a number of dereference
-steps. Only the first few steps get a name of their own. Past that, one name
-stands for every deeper step at once, so a reference further down than that is
-checked against all of them.
-
-**a write further down a chain than a call can name is still checked**
-
-`deep` assigns through eleven dereferences, further than a call names step by
-step, so the write is taken to land anywhere from there on. `p1` outlives the
-block and `inner` does not.
+The call of `apply` in `leak` is an error. The closure copies what `short`
+holds into `long`. Both nodes are found behind `o`, so the closure is fine
+where it is written. Every call through a fun value counts on such a store,
+and in `leak` the node `long` outlives `tmp`. Without that, `long.back` would
+point at `tmp` after `leak` returned.
 
 ```metall
 {
-    fun deep(a &mut &mut &mut &mut &mut &mut &mut &mut &mut &mut &mut &mut Int, b &mut Int) void {
-        a.*.*.*.*.*.*.*.*.*.*.* = b
+    struct Node { back &Int }
+    struct Pair {
+        long &mut Node
+        short &mut Node
     }
-    fun main_() void {
-        mut target = 1
-        mut p1 = &mut target
-        {
-            mut inner = 99
-            mut p2 = &mut p1
-            mut p3 = &mut p2
-            mut p4 = &mut p3
-            mut p5 = &mut p4
-            mut p6 = &mut p5
-            mut p7 = &mut p6
-            mut p8 = &mut p7
-            mut p9 = &mut p8
-            mut p10 = &mut p9
-            mut p11 = &mut p10
-            mut p12 = &mut p11
-            deep(p12, &mut inner)
-        }
+    struct Obj { pair &mut Pair }
+    fun apply(f fun(noescape &mut Obj) void, o &mut Obj) void {
+        f(o)
+    }
+    fun leak(long &mut Node) void {
+        let tmp = 7
+        mut short = Node(&tmp)
+        mut pair = Pair(long, &mut short)
+        mut local = Obj(&mut pair)
+        apply(fun(o &mut Obj) void { o.pair.long.back = o.pair.short.back }, &mut local)
     }
 }
 ```
 
 ```error
-test.met:21:23: reference escaping its allocation scope (via mutation of outer variable)
-                mut p12 = &mut p11
-                deep(p12, &mut inner)
-                          ^^^^^^^^^^
-            }
+test.met:13:26: reference escaping its allocation scope (via mutation of outer variable)
+            let tmp = 7
+            mut short = Node(&tmp)
+                             ^^^^
+            mut pair = Pair(long, &mut short)
+    trace:
+      test.met:13:26: borrowed here
+                mut short = Node(&tmp)
+                                 ^^^^
+      test.met:13:9: stored into `short` here
+                mut short = Node(&tmp)
+                ^^^^^^^^^^^^^^^^^^^^^^
+      test.met:14:9: stored into `pair` here
+                mut pair = Pair(long, &mut short)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:15:9: stored into `local` here
+                mut local = Obj(&mut pair)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:16:78: passed to `test.__stmt.apply` here
+                apply(fun(o &mut Obj) void { o.pair.long.back = o.pair.short.back }, &mut local)
+                                                                                     ^^^^^^^^^^
+      test.met:9:9: written through a called fun value here
+                f(o)
+                ^^^^
+      test.met:16:9: escapes here
+                apply(fun(o &mut Obj) void { o.pair.long.back = o.pair.short.back }, &mut local)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ```
 
-**a walk down a linked structure hands back a reference into it**
+**calling a fun value is an error when one of two nodes behind its `noescape` argument outlives what the other holds**
 
-Each step is one dereference further than the last, so a list walked far enough
-runs past the named steps. What `deep` hands back points into the caller's
-list, which outlives the call however deep the walk went.
+The call of `apply` in `leak` is an error. `leak` cannot see what `f` does.
+`f` may copy what one node holds into the other, so `long.back` may point at
+`tmp` after the call, and `long` outlives `tmp`. The closure of the case
+before is one such `f`.
 
 ```metall
 {
-    struct Node {
-        next ?&Node
-        v Int
+    struct Node { back &Int }
+    struct Pair {
+        long &mut Node
+        short &mut Node
     }
-    fun deep(n &Node, k Int) &Int {
-        if k <= 0 {
-            &n.v
-        } else {
-            match n.next {
-                case &Node m: deep(m, k - 1)
-                else: &n.v
-            }
+    struct Obj { pair &mut Pair }
+    fun apply(f fun(noescape &mut Obj) void, o &mut Obj) void {
+        f(o)
+    }
+    fun leak(f fun(noescape &mut Obj) void, long &mut Node) void {
+        let tmp = 7
+        mut short = Node(&tmp)
+        mut pair = Pair(long, &mut short)
+        mut local = Obj(&mut pair)
+        apply(f, &mut local)
+    }
+}
+```
+
+```error
+test.met:13:26: reference escaping its allocation scope (via mutation of outer variable)
+            let tmp = 7
+            mut short = Node(&tmp)
+                             ^^^^
+            mut pair = Pair(long, &mut short)
+    trace:
+      test.met:13:26: borrowed here
+                mut short = Node(&tmp)
+                                 ^^^^
+      test.met:13:9: stored into `short` here
+                mut short = Node(&tmp)
+                ^^^^^^^^^^^^^^^^^^^^^^
+      test.met:14:9: stored into `pair` here
+                mut pair = Pair(long, &mut short)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:15:9: stored into `local` here
+                mut local = Obj(&mut pair)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:16:18: passed to `test.__stmt.apply` here
+                apply(f, &mut local)
+                         ^^^^^^^^^^
+      test.met:9:9: written through a called fun value here
+                f(o)
+                ^^^^
+      test.met:16:9: escapes here
+                apply(f, &mut local)
+                ^^^^^^^^^^^^^^^^^^^^
+```
+
+**a closure that links two nodes behind two fields of its `noescape` argument makes the call an error as well**
+
+The call of `apply` in `leak` is an error, and the closure is fine where it is
+written. `long` and `short` are behind two fields of the struct `o` points at.
+Which field a node is behind makes no difference, not to what a closure may
+do and not to what a call counts on.
+
+```metall
+{
+    struct Node { back &Int }
+    struct Obj {
+        long &mut Node
+        short &mut Node
+    }
+    fun apply(f fun(noescape &mut Obj) void, o &mut Obj) void {
+        f(o)
+    }
+    fun leak(long &mut Node) void {
+        let tmp = 7
+        mut short = Node(&tmp)
+        mut local = Obj(long, &mut short)
+        apply(fun(o &mut Obj) void { o.long.back = o.short.back }, &mut local)
+    }
+}
+```
+
+```error
+test.met:12:26: reference escaping its allocation scope (via mutation of outer variable)
+            let tmp = 7
+            mut short = Node(&tmp)
+                             ^^^^
+            mut local = Obj(long, &mut short)
+    trace:
+      test.met:12:26: borrowed here
+                mut short = Node(&tmp)
+                                 ^^^^
+      test.met:12:9: stored into `short` here
+                mut short = Node(&tmp)
+                ^^^^^^^^^^^^^^^^^^^^^^
+      test.met:13:9: stored into `local` here
+                mut local = Obj(long, &mut short)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:14:68: passed to `test.__stmt.apply` here
+                apply(fun(o &mut Obj) void { o.long.back = o.short.back }, &mut local)
+                                                                           ^^^^^^^^^^
+      test.met:8:9: written through a called fun value here
+                f(o)
+                ^^^^
+      test.met:14:9: escapes here
+                apply(fun(o &mut Obj) void { o.long.back = o.short.back }, &mut local)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**a closure that links two structs behind an arena slice makes the call an error when one struct outlives what the other holds**
+
+The call `mix(s)` is an error. The closure copies what `s[0].b` holds into
+what `s[0].a` points at. `long` outlives `tmp`, so without the report `long.x`
+would point at `tmp` after `leak` returned. The element lives in an arena
+here, and `A` and `B` are two types. The call counts on the store all the
+same, because both structs are found behind the slice.
+
+```metall
+{
+    struct A { x &Int }
+    struct B { y &Int }
+    struct Pair {
+        a &mut A
+        b &B
+    }
+    fun leak(long &mut A) void {
+        let tmp = 42
+        let short = B(&tmp)
+        let @arena = Arena()
+        let s = @arena.slice(1, Pair(long, &short))
+        let mix = fun(s noescape []mut Pair) void {
+            s[0].a.x = s[0].b.y
         }
+        mix(s)
+    }
+}
+```
+
+```error
+test.met:10:23: reference escaping its allocation scope (via mutation of outer variable)
+            let tmp = 42
+            let short = B(&tmp)
+                          ^^^^
+            let @arena = Arena()
+    trace:
+      test.met:10:23: borrowed here
+                let short = B(&tmp)
+                              ^^^^
+      test.met:10:9: stored into `short` here
+                let short = B(&tmp)
+                ^^^^^^^^^^^^^^^^^^^
+      test.met:16:9: escapes here
+                mix(s)
+                ^^^^^^
+```
+
+**a closure that links two structs behind a `noescape` struct value makes the call an error when one struct outlives what the other holds**
+
+The call `mix(two)` is an error. `t` is a struct value with two references,
+and the closure copies what one `Holder` holds into the other. Both are found
+behind the argument, so the closure is fine where it is written and the call
+counts on the store. `long` outlives `tmp`.
+
+```metall
+{
+    struct Holder { x &Int }
+    struct Two {
+        a &mut Holder
+        b &mut Holder
+    }
+    fun leak(long &mut Holder) void {
+        let tmp = 42
+        mut short = Holder(&tmp)
+        let two = Two(long, &mut short)
+        let mix = fun(t noescape Two) void {
+            t.a.x = t.b.x
+        }
+        mix(two)
+    }
+}
+```
+
+```error
+test.met:9:28: reference escaping its allocation scope (via mutation of outer variable)
+            let tmp = 42
+            mut short = Holder(&tmp)
+                               ^^^^
+            let two = Two(long, &mut short)
+    trace:
+      test.met:9:28: borrowed here
+                mut short = Holder(&tmp)
+                                   ^^^^
+      test.met:9:9: stored into `short` here
+                mut short = Holder(&tmp)
+                ^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:14:9: escapes here
+                mix(two)
+                ^^^^^^^^
+```
+
+**calling a fun value is an error when two fields of its `noescape` argument have one type and point at things of different lifetimes**
+
+The call of `apply` in `count` is an error, and the closure only reads. After
+a call through a fun value the two fields of `cache` are not told apart, so
+what the table behind one field holds may be in the table behind the other.
+`hot` outlives `tmp`. This closure stores nothing, so the program is sound.
+But `apply` cannot see that, and another closure of the same type may store
+what `cold` holds into `hot`.
+
+```metall
+{
+    struct Table { first &Int }
+    struct Cache {
+        hot &mut Table
+        cold &mut Table
+    }
+    fun apply(f fun(noescape &mut Cache) void, c &mut Cache) void {
+        f(c)
+    }
+    fun count(hot &mut Table) Int {
+        let tmp = 7
+        mut cold = Table(&tmp)
+        mut cache = Cache(hot, &mut cold)
+        mut n = 0
+        apply(fun[&mut n](c &mut Cache) void { n.* = c.cold.first.* }, &mut cache)
+        n
+    }
+}
+```
+
+```error
+test.met:12:26: reference escaping its allocation scope (via mutation of outer variable)
+            let tmp = 7
+            mut cold = Table(&tmp)
+                             ^^^^
+            mut cache = Cache(hot, &mut cold)
+    trace:
+      test.met:12:26: borrowed here
+                mut cold = Table(&tmp)
+                                 ^^^^
+      test.met:12:9: stored into `cold` here
+                mut cold = Table(&tmp)
+                ^^^^^^^^^^^^^^^^^^^^^^
+      test.met:13:9: stored into `cache` here
+                mut cache = Cache(hot, &mut cold)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:15:72: passed to `test.__stmt.apply` here
+                apply(fun[&mut n](c &mut Cache) void { n.* = c.cold.first.* }, &mut cache)
+                                                                               ^^^^^^^^^^
+      test.met:8:9: written through a called fun value here
+                f(c)
+                ^^^^
+      test.met:15:9: escapes here
+                apply(fun[&mut n](c &mut Cache) void { n.* = c.cold.first.* }, &mut cache)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+## What a fun value may do with a raw pointer
+
+A raw pointer says nothing about what is behind it: a body can cast it to a
+pointer of any type. So a call through a fun value assumes that everything
+behind the pointer may be read, handed back and written. It also assumes that
+a raw pointer in the result, or in a place the body may write, points at
+anything the body was given, whatever type the pointer has. A foreign function
+is different, because the `unsafe` at its call makes the caller answer for
+that.
+
+**handing a fun value a `noescape` raw pointer to a local is allowed**
+
+`bump` compiles. Nothing behind a `noescape` pointer gets out, so `touch`
+cannot keep `erased` anywhere that outlives `c`.
+
+```metall module
+use std.ffi
+use std.ffi.PtrMut
+
+struct Cell { n Int }
+
+fun bump(touch fun(noescape PtrMut<void>) void) void {
+    mut c = Cell(7)
+    let erased = unsafe ffi.ref_ptr_mut(&mut c).cast_ptr.<void>()
+    touch(erased)
+}
+
+fun main() void {}
+```
+
+```error
+```
+
+**nothing behind a `noescape` raw pointer is handed back**
+
+`get` cannot hand back `&c.n`, so its result may leave `count`.
+
+```metall module
+use std.ffi
+use std.ffi.PtrMut
+
+struct Cell { n Int }
+
+fun count(get fun(noescape PtrMut<void>) &Int) &Int {
+    mut c = Cell(7)
+    let erased = unsafe ffi.ref_ptr_mut(&mut c).cast_ptr.<void>()
+    get(erased)
+}
+
+fun main() void {}
+```
+
+```error
+```
+
+**without `noescape`, what a raw pointer points at may be handed back as a reference**
+
+`get(erased)` is an error. `get` may cast `erased` back to a `PtrMut<Cell>` and
+hand back `&c.n`, and `c` dies with `leak`.
+
+```metall module
+use std.ffi
+use std.ffi.PtrMut
+
+struct Cell { n Int }
+
+fun leak(get fun(PtrMut<void>) &Int) &Int {
+    mut c = Cell(7)
+    let erased = unsafe ffi.ref_ptr_mut(&mut c).cast_ptr.<void>()
+    get(erased)
+}
+
+fun main() void {}
+```
+
+```error
+test.met:8:41: reference escaping its allocation scope (via block result)
+        mut c = Cell(7)
+        let erased = unsafe ffi.ref_ptr_mut(&mut c).cast_ptr.<void>()
+                                            ^^^^^^
+        get(erased)
+    trace:
+      test.met:8:41: borrowed here
+            let erased = unsafe ffi.ref_ptr_mut(&mut c).cast_ptr.<void>()
+                                                ^^^^^^
+      test.met:8:5: stored into `erased` here
+            let erased = unsafe ffi.ref_ptr_mut(&mut c).cast_ptr.<void>()
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:9:9: passed to a called fun value here
+            get(erased)
+                ^^^^^^
+      test.met:9:5: returned by a called fun value here
+            get(erased)
+            ^^^^^^^^^^^
+      test.met:9:5: escapes here
+            get(erased)
+            ^^^^^^^^^^^
+```
+
+**such a reference may be passed on when the pointer belongs to the caller**
+
+```metall module
+use std.ffi.PtrMut
+
+fun pass(get fun(PtrMut<void>) &Int, erased PtrMut<void>) &Int {
+    get(erased)
+}
+
+fun main() void {}
+```
+
+```error
+```
+
+**an argument may be kept behind a raw pointer**
+
+`put` may cast `erased` to a pointer to a struct with an `&Int` field and store
+`x` there. What `erased` points at belongs to the caller of `leak`, so it
+outlives `local`.
+
+```metall module
+use std.ffi.PtrMut
+
+fun leak(put fun(PtrMut<void>, &Int) void, erased PtrMut<void>) void {
+    let local = 7
+    put(erased, &local)
+}
+
+fun main() void {}
+```
+
+```error
+test.met:5:17: reference escaping its allocation scope (via mutation of outer variable)
+        let local = 7
+        put(erased, &local)
+                    ^^^^^^
+    }
+```
+
+**a `noescape` argument is not kept there**
+
+```metall module
+use std.ffi.PtrMut
+
+fun fine(put fun(PtrMut<void>, noescape &Int) void, erased PtrMut<void>) void {
+    let local = 7
+    put(erased, &local)
+}
+
+fun main() void {}
+```
+
+```error
+```
+
+**a fun value may fill a room behind a `noescape` raw pointer from another argument**
+
+`main` compiles. `open` writes a `View` of the cell into the room, and
+`fun(PtrMut<void>, noescape PtrMut<void>) void` allows that: nothing of the
+room gets out, and the other argument may be stored into it. `v` dies before
+`c` does, so the store is fine.
+
+```metall module
+use std.ffi
+use std.ffi.PtrMut
+
+struct Cell { n Int }
+struct View { c &mut Cell }
+
+fun fill(open fun(PtrMut<void>, noescape PtrMut<void>) void, self PtrMut<void>, room PtrMut<void>) void {
+    open(self, room)
+}
+
+fun main() void {
+    mut c = Cell(7)
+    mut other = Cell(0)
+    mut v = View(&mut other)
+    let self = unsafe ffi.ref_ptr_mut(&mut c).cast_ptr.<void>()
+    let room = unsafe ffi.ref_ptr_mut(&mut v).cast_ptr.<void>()
+    fill(fun(self PtrMut<void>, room PtrMut<void>) void {
+        let typed = unsafe self.cast_ptr.<Cell>()
+        let cell = unsafe typed.cast()
+        let typed_room = unsafe room.cast_ptr.<View>()
+        unsafe typed_room.write(View(cell))
+    }, self, room)
+    DebugIntern.print_int(v.c.n)
+}
+```
+
+```error
+```
+
+**calling such a fun value is an error when the room outlives what the other pointer points at**
+
+`fill(.., self, room)` is an error. After `open(self, room)` the room may hold
+a pointer to what `self` points at. That is `c`, which dies before `v` does,
+and `main` reads `v.c` afterwards. Without the report that read would see a
+dead `c`.
+
+```metall module
+use std.ffi
+use std.ffi.PtrMut
+
+struct Cell { n Int }
+struct View { c &mut Cell }
+
+fun fill(open fun(PtrMut<void>, noescape PtrMut<void>) void, self PtrMut<void>, room PtrMut<void>) void {
+    open(self, room)
+}
+
+fun main() void {
+    mut other = Cell(0)
+    mut v = View(&mut other)
+    let room = unsafe ffi.ref_ptr_mut(&mut v).cast_ptr.<void>()
+    {
+        mut c = Cell(7)
+        let self = unsafe ffi.ref_ptr_mut(&mut c).cast_ptr.<void>()
+        fill(fun(self PtrMut<void>, room PtrMut<void>) void {
+            let typed = unsafe self.cast_ptr.<Cell>()
+            let cell = unsafe typed.cast()
+            let typed_room = unsafe room.cast_ptr.<View>()
+            unsafe typed_room.write(View(cell))
+        }, self, room)
+    }
+    DebugIntern.print_int(v.c.n)
+}
+```
+
+```error
+test.met:17:43: reference escaping its allocation scope (via mutation of outer variable)
+            mut c = Cell(7)
+            let self = unsafe ffi.ref_ptr_mut(&mut c).cast_ptr.<void>()
+                                              ^^^^^^
+            fill(fun(self PtrMut<void>, room PtrMut<void>) void {
+    trace:
+      test.met:17:43: borrowed here
+                let self = unsafe ffi.ref_ptr_mut(&mut c).cast_ptr.<void>()
+                                                  ^^^^^^
+      test.met:17:9: stored into `self` here
+                let self = unsafe ffi.ref_ptr_mut(&mut c).cast_ptr.<void>()
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:23:12: passed to `main.fill` here
+                }, self, room)
+                   ^^^^
+      test.met:8:10: passed to a called fun value here
+            open(self, room)
+                 ^^^^
+      test.met:8:5: written through a called fun value here
+            open(self, room)
+            ^^^^^^^^^^^^^^^^
+      test.met:18:9: escapes here
+                fill(fun(self PtrMut<void>, room PtrMut<void>) void {
+                ^
+                    let typed = unsafe self.cast_ptr.<Cell>()
+                    let cell = unsafe typed.cast()
+                    let typed_room = unsafe room.cast_ptr.<View>()
+                    unsafe typed_room.write(View(cell))
+                }, self, room)
+                             ^
+```
+
+**handing a fun value a raw pointer to a local is allowed without `noescape` when the pointer has nowhere to go**
+
+`direct` compiles. `touch` hands nothing back and gets no other argument, and a
+fun value keeps nothing of an argument in what it captured. `c` holds no
+pointer either, so there is nothing behind `erased` that `touch` could store
+`erased` into.
+
+```metall module
+use std.ffi
+use std.ffi.PtrMut
+
+struct Cell { n Int }
+
+fun direct(touch fun(PtrMut<void>) void) void {
+    mut c = Cell(7)
+    let erased = unsafe ffi.ref_ptr_mut(&mut c).cast_ptr.<void>()
+    touch(erased)
+}
+
+fun main() void {}
+```
+
+```error
+```
+
+**handing a fun value a raw pointer to a local is an error when the local points at something that outlives it**
+
+`touch(erased)` is an error. `touch` may cast `erased` back to a
+`PtrMut<Cell>`, follow `c.outer` and store `erased` in `outer.back`. `outer`
+belongs to the caller of `direct`, so it outlives `c`. Without the report the
+caller could read a pointer to the dead `c` out of its `Outer`.
+
+```metall module
+use std.ffi
+use std.ffi.PtrMut
+
+struct Outer { back PtrMut<void> }
+struct Cell { outer &mut Outer }
+
+fun direct(touch fun(PtrMut<void>) void, outer &mut Outer) void {
+    mut c = Cell(outer)
+    let erased = unsafe ffi.ref_ptr_mut(&mut c).cast_ptr.<void>()
+    touch(erased)
+}
+
+fun main() void {}
+```
+
+```error
+test.met:9:41: reference escaping its allocation scope (via mutation of outer variable)
+        mut c = Cell(outer)
+        let erased = unsafe ffi.ref_ptr_mut(&mut c).cast_ptr.<void>()
+                                            ^^^^^^
+        touch(erased)
+    trace:
+      test.met:9:41: borrowed here
+            let erased = unsafe ffi.ref_ptr_mut(&mut c).cast_ptr.<void>()
+                                                ^^^^^^
+      test.met:9:5: stored into `erased` here
+            let erased = unsafe ffi.ref_ptr_mut(&mut c).cast_ptr.<void>()
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:10:11: passed to a called fun value here
+            touch(erased)
+                  ^^^^^^
+      test.met:10:5: escapes here
+            touch(erased)
+            ^^^^^^^^^^^^^
+```
+
+**passing a raw pointer to a local to a foreign function is allowed**
+
+`touch(erased)` compiles. Nothing is assumed about what a foreign function
+does with its arguments, and the `unsafe` at the call answers for it. A fun
+value is different: its type is the contract, and a call assumes everything
+the type allows.
+
+```metall module
+use std.ffi
+use std.ffi.PtrMut
+
+extern fun touch(p PtrMut<void>) void
+
+struct Cell { n Int }
+
+fun direct() void {
+    mut c = Cell(7)
+    let erased = unsafe ffi.ref_ptr_mut(&mut c).cast_ptr.<void>()
+    unsafe touch(erased)
+}
+
+fun main() void {}
+```
+
+```error
+```
+
+**returning a field is an error after a fun value got a raw pointer that leads to the field beside it**
+
+The third report is the one this case is about: `two.b` cannot be returned.
+`put` is a parameter, so only its type says what it may do. It may cast
+`erased` back to a `PtrMut<Holder>`, step from `h.first` to the field beside
+`two.a`, and write `&short` there. `Two` has `b` right after `a`, so that
+field is `two.b`, and `short` dies with `leak`.
+
+The other three reports are about `h` and `two.a`. `put` may store `erased`
+and what `h` holds wherever it can write, and both die with `leak`.
+
+```metall module
+use std.ffi
+use std.ffi.PtrMut
+
+struct Two {
+    a Int
+    b &Int
+}
+
+struct Holder {
+    first &mut Int
+}
+
+fun leak(put fun(PtrMut<void>, &Int) void, long &Int) &Int {
+    mut two = Two(0, long)
+    let short = 7
+    mut h = Holder(&mut two.a)
+    let erased = unsafe ffi.ref_ptr_mut(&mut h).cast_ptr.<void>()
+    put(erased, &short)
+    two.b
+}
+
+fun main() void {}
+```
+
+```error
+test.met:16:20: reference escaping its allocation scope (via mutation of outer variable)
+        let short = 7
+        mut h = Holder(&mut two.a)
+                       ^^^^^^^^^^
+        let erased = unsafe ffi.ref_ptr_mut(&mut h).cast_ptr.<void>()
+    trace:
+      test.met:16:20: borrowed here
+            mut h = Holder(&mut two.a)
+                           ^^^^^^^^^^
+      test.met:16:5: stored into `h` here
+            mut h = Holder(&mut two.a)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:17:5: stored into `erased` here
+            let erased = unsafe ffi.ref_ptr_mut(&mut h).cast_ptr.<void>()
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:18:9: passed to a called fun value here
+            put(erased, &short)
+                ^^^^^^
+      test.met:18:5: escapes here
+            put(erased, &short)
+            ^^^^^^^^^^^^^^^^^^^
+
+test.met:16:20: reference escaping its allocation scope (via block result)
+        let short = 7
+        mut h = Holder(&mut two.a)
+                       ^^^^^^^^^^
+        let erased = unsafe ffi.ref_ptr_mut(&mut h).cast_ptr.<void>()
+    trace:
+      test.met:16:20: borrowed here
+            mut h = Holder(&mut two.a)
+                           ^^^^^^^^^^
+      test.met:16:5: stored into `h` here
+            mut h = Holder(&mut two.a)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:17:5: stored into `erased` here
+            let erased = unsafe ffi.ref_ptr_mut(&mut h).cast_ptr.<void>()
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:18:9: passed to a called fun value here
+            put(erased, &short)
+                ^^^^^^
+      test.met:18:5: written through a called fun value here
+            put(erased, &short)
+            ^^^^^^^^^^^^^^^^^^^
+      test.met:19:5: escapes here
+            two.b
+            ^^^^^
+
+test.met:18:17: reference escaping its allocation scope (via block result)
+        let erased = unsafe ffi.ref_ptr_mut(&mut h).cast_ptr.<void>()
+        put(erased, &short)
+                    ^^^^^^
+        two.b
+    trace:
+      test.met:18:17: borrowed here
+            put(erased, &short)
+                        ^^^^^^
+      test.met:18:17: passed to a called fun value here
+            put(erased, &short)
+                        ^^^^^^
+      test.met:18:5: written through a called fun value here
+            put(erased, &short)
+            ^^^^^^^^^^^^^^^^^^^
+      test.met:19:5: escapes here
+            two.b
+            ^^^^^
+
+test.met:17:41: reference escaping its allocation scope (via block result)
+        mut h = Holder(&mut two.a)
+        let erased = unsafe ffi.ref_ptr_mut(&mut h).cast_ptr.<void>()
+                                            ^^^^^^
+        put(erased, &short)
+    trace:
+      test.met:17:41: borrowed here
+            let erased = unsafe ffi.ref_ptr_mut(&mut h).cast_ptr.<void>()
+                                                ^^^^^^
+      test.met:17:5: stored into `erased` here
+            let erased = unsafe ffi.ref_ptr_mut(&mut h).cast_ptr.<void>()
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:18:9: passed to a called fun value here
+            put(erased, &short)
+                ^^^^^^
+      test.met:18:5: written through a called fun value here
+            put(erased, &short)
+            ^^^^^^^^^^^^^^^^^^^
+      test.met:19:5: escapes here
+            two.b
+            ^^^^^
+```
+
+**calling a fun value with a `noescape` raw pointer is an error when a longer-lived arena and a local are behind it**
+
+`add(erased)` is an error. `add` is a parameter, so only its type says what it
+may do. It may cast `erased` back to a `PtrMut<Log>` and allocate in `log.@a`.
+What it allocates there may hold every reference found in `log`, and `@long`
+outlives `collect`. `noescape` does not rule this out, because the arena is
+behind the pointer too. The first report names `&mut all`, the first reference
+in `log` that dies with `collect`. Two more reports follow where `all` is
+handed back: after the call it may hold both references of `log`.
+
+```metall module
+use std.ffi
+use std.ffi.PtrMut
+
+struct Log {
+    @a Arena
+    last &Int
+    all &mut []&Int
+}
+
+fun collect(add fun(noescape PtrMut<void>) void, @long Arena, zero &Int) []&Int {
+    mut all []&Int = @long.slice(0, zero)
+    let short = 7
+    mut log = Log(@long, &short, &mut all)
+    let erased = unsafe ffi.ref_ptr_mut(&mut log).cast_ptr.<void>()
+    add(erased)
+    all
+}
+
+fun main() void {}
+```
+
+```error
+test.met:13:34: reference escaping its allocation scope (via mutation of outer variable)
+        let short = 7
+        mut log = Log(@long, &short, &mut all)
+                                     ^^^^^^^^
+        let erased = unsafe ffi.ref_ptr_mut(&mut log).cast_ptr.<void>()
+    trace:
+      test.met:13:34: borrowed here
+            mut log = Log(@long, &short, &mut all)
+                                         ^^^^^^^^
+      test.met:13:5: stored into `log` here
+            mut log = Log(@long, &short, &mut all)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:14:5: stored into `erased` here
+            let erased = unsafe ffi.ref_ptr_mut(&mut log).cast_ptr.<void>()
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:15:5: written through a called fun value here
+            add(erased)
+            ^^^^^^^^^^^
+      test.met:15:5: escapes here
+            add(erased)
+            ^^^^^^^^^^^
+
+test.met:13:34: reference escaping its allocation scope (via block result)
+        let short = 7
+        mut log = Log(@long, &short, &mut all)
+                                     ^^^^^^^^
+        let erased = unsafe ffi.ref_ptr_mut(&mut log).cast_ptr.<void>()
+    trace:
+      test.met:13:34: borrowed here
+            mut log = Log(@long, &short, &mut all)
+                                         ^^^^^^^^
+      test.met:13:5: stored into `log` here
+            mut log = Log(@long, &short, &mut all)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:14:5: stored into `erased` here
+            let erased = unsafe ffi.ref_ptr_mut(&mut log).cast_ptr.<void>()
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:15:5: written through a called fun value here
+            add(erased)
+            ^^^^^^^^^^^
+      test.met:16:5: escapes here
+            all
+            ^^^
+
+test.met:13:26: reference escaping its allocation scope (via block result)
+        let short = 7
+        mut log = Log(@long, &short, &mut all)
+                             ^^^^^^
+        let erased = unsafe ffi.ref_ptr_mut(&mut log).cast_ptr.<void>()
+    trace:
+      test.met:13:26: borrowed here
+            mut log = Log(@long, &short, &mut all)
+                                 ^^^^^^
+      test.met:13:5: stored into `log` here
+            mut log = Log(@long, &short, &mut all)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:14:5: stored into `erased` here
+            let erased = unsafe ffi.ref_ptr_mut(&mut log).cast_ptr.<void>()
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:15:5: written through a called fun value here
+            add(erased)
+            ^^^^^^^^^^^
+      test.met:16:5: escapes here
+            all
+            ^^^
+```
+
+**handing a `noescape` raw pointer on to a fun value is allowed when the struct behind it dies before what it points at**
+
+`touch(.., room)` compiles. `v` dies with the inner block and points at `long`,
+which lives on. `f` may write into `long` through `v.c`, but it has nothing to
+put there that dies with `v`. A fun value cannot store a reference to the
+struct its `noescape` parameter points at. It cannot allocate in `long`
+either, because `long` is a variable and no arena. A report here would rule
+out every type-erased receiver that dies before what it points at. `touch` is
+a function of its own, so `main` works with what `touch` says about `f(room)`.
+
+```metall module
+use std.ffi
+use std.ffi.PtrMut
+
+struct Counter { n Int }
+struct View { c &mut Counter }
+
+fun touch(f fun(noescape PtrMut<void>) void, room PtrMut<void>) void {
+    f(room)
+}
+
+fun main() void {
+    mut long = Counter(0)
+    {
+        mut v = View(&mut long)
+        let room = unsafe ffi.ref_ptr_mut(&mut v).cast_ptr.<void>()
+        touch(fun(self PtrMut<void>) void {
+            let typed = unsafe self.cast_ptr.<View>()
+            let view = unsafe typed.cast()
+            view.c.n += 1
+        }, room)
     }
 }
 ```
@@ -9032,11 +12255,1490 @@ list, which outlives the call however deep the walk went.
 ```error
 ```
 
-## Match reference bindings
+**the same call is an error when a shorter-lived arena is behind the pointer**
 
-A `case Foo &x` or `case Foo &mut x` binding aliases the matched value's
-storage, so it borrows the matched value and lives only as long as the arm and
-the variant it points at.
+`touch(.., erased)` is an error. Behind `erased` are the arena `@short` and
+`sink`, and `sink` outlives the arena. `add` may allocate in `@short` and store
+what it allocated in `sink.r`. The closure does exactly that, so `sink.r` would
+point into an arena that is gone after the block. An arena takes an
+allocation. The variable `long` of the case before does not.
+
+```metall module
+use std.ffi
+use std.ffi.PtrMut
+
+struct Sink { r &Int }
+struct Log {
+    @a Arena
+    sink &mut Sink
+}
+
+fun touch(add fun(noescape PtrMut<void>) void, erased PtrMut<void>) void {
+    add(erased)
+}
+
+fun main() void {
+    let zero = 0
+    mut sink = Sink(&zero)
+    {
+        let @short = Arena()
+        mut log = Log(@short, &mut sink)
+        let erased = unsafe ffi.ref_ptr_mut(&mut log).cast_ptr.<void>()
+        touch(fun(self PtrMut<void>) void {
+            let typed = unsafe self.cast_ptr.<Log>()
+            let log = unsafe typed.cast()
+            log.sink.r = log.@a.new(5)
+        }, erased)
+    }
+}
+```
+
+```error
+test.met:21:9: reference escaping its allocation scope (via mutation of outer variable)
+            let erased = unsafe ffi.ref_ptr_mut(&mut log).cast_ptr.<void>()
+            touch(fun(self PtrMut<void>) void {
+            ^
+                let typed = unsafe self.cast_ptr.<Log>()
+                let log = unsafe typed.cast()
+                log.sink.r = log.@a.new(5)
+            }, erased)
+                     ^
+        }
+    trace:
+      test.met:18:22: arena created here
+                let @short = Arena()
+                             ^^^^^^^
+      test.met:18:9: stored into `@short` here
+                let @short = Arena()
+                ^^^^^^^^^^^^^^^^^^^^
+      test.met:19:9: stored into `log` here
+                mut log = Log(@short, &mut sink)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:20:9: stored into `erased` here
+                let erased = unsafe ffi.ref_ptr_mut(&mut log).cast_ptr.<void>()
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:25:12: passed to `main.touch` here
+                }, erased)
+                   ^^^^^^
+      test.met:11:5: written through a called fun value here
+            add(erased)
+            ^^^^^^^^^^^
+      test.met:21:9: escapes here
+                touch(fun(self PtrMut<void>) void {
+                ^
+                    let typed = unsafe self.cast_ptr.<Log>()
+                    let log = unsafe typed.cast()
+                    log.sink.r = log.@a.new(5)
+                }, erased)
+                         ^
+```
+
+**calling a fun value with a `noescape` raw pointer is an error when a short-lived and a longer-lived holder are behind it**
+
+`f(room)` is an error. Behind `room` are `near` and `far`, and nothing behind a
+raw pointer tells the two apart. `f` may move a reference from one into the
+other. The closure does that: `far.back` points at `short` afterwards, and
+`short` dies with the block.
+
+```metall module
+use std.ffi
+use std.ffi.PtrMut
+
+struct Mid { back &Int }
+struct View {
+    near &mut Mid
+    far &mut Mid
+}
+
+fun main() void {
+    let zero = 0
+    mut far = Mid(&zero)
+    {
+        let short = 7
+        mut near = Mid(&short)
+        mut v = View(&mut near, &mut far)
+        let room = unsafe ffi.ref_ptr_mut(&mut v).cast_ptr.<void>()
+        let f fun(noescape PtrMut<void>) void = fun(self PtrMut<void>) void {
+            let typed = unsafe self.cast_ptr.<View>()
+            let view = unsafe typed.cast()
+            view.far.back = view.near.back
+        }
+        f(room)
+    }
+}
+```
+
+```error
+test.met:15:24: reference escaping its allocation scope (via mutation of outer variable)
+            let short = 7
+            mut near = Mid(&short)
+                           ^^^^^^
+            mut v = View(&mut near, &mut far)
+    trace:
+      test.met:15:24: borrowed here
+                mut near = Mid(&short)
+                               ^^^^^^
+      test.met:15:9: stored into `near` here
+                mut near = Mid(&short)
+                ^^^^^^^^^^^^^^^^^^^^^^
+      test.met:16:9: stored into `v` here
+                mut v = View(&mut near, &mut far)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:17:9: stored into `room` here
+                let room = unsafe ffi.ref_ptr_mut(&mut v).cast_ptr.<void>()
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:23:9: written through a called fun value here
+                f(room)
+                ^^^^^^^
+      test.met:23:9: escapes here
+                f(room)
+                ^^^^^^^
+```
+
+**the same call is an error when the struct behind the pointer points at itself**
+
+`f(room)` is an error. `v.me` points at `v`, so a reference to `v` is one of
+the references `v` holds, and `f` may move it into `far`. The closure casts
+`view.me` back to a `View`, reads `me` from it and stores that in `far.back`.
+`far` outlives `v`.
+
+```metall module
+use std.ffi
+use std.ffi.PtrMut
+
+struct Leaf { back &Int }
+struct View {
+    n Int
+    me &Int
+    far &mut Leaf
+}
+
+fun main() void {
+    let zero = 0
+    mut far = Leaf(&zero)
+    {
+        mut v = View(7, &zero, &mut far)
+        v.me = &v.n
+        let room = unsafe ffi.ref_ptr_mut(&mut v).cast_ptr.<void>()
+        let f fun(noescape PtrMut<void>) void = fun(self PtrMut<void>) void {
+            let typed = unsafe self.cast_ptr.<View>()
+            let view = unsafe typed.cast()
+            let again = unsafe ffi.ref_ptr(view.me).cast_ptr.<View>()
+            let inner = unsafe again.cast()
+            view.far.back = inner.me
+        }
+        f(room)
+    }
+}
+```
+
+```error
+test.met:16:16: reference escaping its allocation scope (via mutation of outer variable)
+            mut v = View(7, &zero, &mut far)
+            v.me = &v.n
+                   ^^^^
+            let room = unsafe ffi.ref_ptr_mut(&mut v).cast_ptr.<void>()
+    trace:
+      test.met:17:43: borrowed here
+                let room = unsafe ffi.ref_ptr_mut(&mut v).cast_ptr.<void>()
+                                                  ^^^^^^
+      test.met:17:9: stored into `room` here
+                let room = unsafe ffi.ref_ptr_mut(&mut v).cast_ptr.<void>()
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:25:9: escapes here
+                f(room)
+                ^^^^^^^
+```
+
+**a closure cannot store a reference to the struct its `noescape` raw pointer points at into a struct behind the pointer**
+
+The closure is an error. `b.keep.r = &b.n` stores a reference to the `Box`
+that `self` points at into `keep`, which is behind `self` too. Only a caller
+knows whether `keep` outlives the `Box`, and a call through a fun value sees no
+body to check. In `main`, `keep` does outlive it. No call through a fun value
+assumes such a store, so every body has to be free of it.
+
+```metall module
+use std.ffi
+use std.ffi.PtrMut
+
+struct Keep { r &Int }
+struct Box {
+    n Int
+    keep &mut Keep
+}
+
+fun apply(f fun(noescape PtrMut<void>) void, b PtrMut<void>) void {
+    f(b)
+}
+
+fun main() void {
+    let zero = 0
+    mut keep = Keep(&zero)
+    {
+        mut b = Box(7, &mut keep)
+        let erased = unsafe ffi.ref_ptr_mut(&mut b).cast_ptr.<void>()
+        apply(fun(self PtrMut<void>) void {
+            let typed = unsafe self.cast_ptr.<Box>()
+            let b = unsafe typed.cast()
+            b.keep.r = &b.n
+        }, erased)
+    }
+}
+```
+
+```error
+test.met:20:19: a closure cannot store a reference to the storage noescape parameter "self" points at back into "self"
+            let erased = unsafe ffi.ref_ptr_mut(&mut b).cast_ptr.<void>()
+            apply(fun(self PtrMut<void>) void {
+                      ^^^^^^^^^^^^^^^^^
+                let typed = unsafe self.cast_ptr.<Box>()
+```
+
+**nor into what it allocates in an arena behind the pointer**
+
+The closure is an error. What it allocates in `b.@a` holds `&b.n`, and
+`b.keep.rr` points at that allocation afterwards. The arena `@long` outlives
+the `Box`.
+
+```metall module
+use std.ffi
+use std.ffi.PtrMut
+
+struct Keep { rr &mut &Int }
+struct Box {
+    n Int
+    @a Arena
+    keep &mut Keep
+}
+
+fun apply(f fun(noescape PtrMut<void>) void, b PtrMut<void>) void {
+    f(b)
+}
+
+fun main() void {
+    let @long = Arena()
+    let zero = 0
+    mut rz = &zero
+    mut keep = Keep(&mut rz)
+    {
+        mut b = Box(7, @long, &mut keep)
+        let erased = unsafe ffi.ref_ptr_mut(&mut b).cast_ptr.<void>()
+        apply(fun(self PtrMut<void>) void {
+            let typed = unsafe self.cast_ptr.<Box>()
+            let b = unsafe typed.cast()
+            let c = b.@a.new(&b.n)
+            b.keep.rr = c
+        }, erased)
+    }
+}
+```
+
+```error
+test.met:23:19: a closure cannot store a reference to the storage noescape parameter "self" points at back into "self"
+            let erased = unsafe ffi.ref_ptr_mut(&mut b).cast_ptr.<void>()
+            apply(fun(self PtrMut<void>) void {
+                      ^^^^^^^^^^^^^^^^^
+                let typed = unsafe self.cast_ptr.<Box>()
+```
+
+**a function that stores such a reference cannot be passed as that fun value**
+
+`apply(stash, erased)` is an error. `stash` does what the closure two cases
+before does. Called by its name it would be checked against the lifetimes at
+that call. As a fun value it is held to the same as a closure.
+
+```metall module
+use std.ffi
+use std.ffi.PtrMut
+
+struct Keep { r &Int }
+struct Box {
+    n Int
+    keep &mut Keep
+}
+
+fun stash(self noescape PtrMut<void>) void {
+    let typed = unsafe self.cast_ptr.<Box>()
+    let b = unsafe typed.cast()
+    b.keep.r = &b.n
+}
+
+fun apply(f fun(noescape PtrMut<void>) void, b PtrMut<void>) void {
+    f(b)
+}
+
+fun main() void {
+    let zero = 0
+    mut keep = Keep(&zero)
+    {
+        mut b = Box(7, &mut keep)
+        let erased = unsafe ffi.ref_ptr_mut(&mut b).cast_ptr.<void>()
+        apply(stash, erased)
+    }
+}
+```
+
+```error
+test.met:26:15: `main.stash` stores a reference to the storage its noescape parameter "self" points at back into "self", so it cannot be a fun value
+            let erased = unsafe ffi.ref_ptr_mut(&mut b).cast_ptr.<void>()
+            apply(stash, erased)
+                  ^^^^^
+        }
+```
+
+**reordering the elements of a list behind a `noescape` raw pointer is allowed in a closure**
+
+The closure compiles. Behind the raw pointer is a `Names`, and the closure
+swaps two elements of its buffer. Nothing behind the pointer holds a reference
+it did not hold before. This is how a type-erased receiver is written, so a
+report here would rule out every such method that reorders.
+
+```metall module
+use std.ffi
+use std.ffi.PtrMut
+
+struct Names { data []mut Str }
+
+struct Erased {
+    self PtrMut<void>
+    reorder fun(noescape PtrMut<void>) void
+}
+
+fun Erased.from(n &mut Names) Erased {
+    Erased(
+        unsafe ffi.ref_ptr_mut(n).cast_ptr.<void>(),
+        fun(self noescape PtrMut<void>) void {
+            let typed = unsafe self.cast_ptr.<Names>()
+            let n = unsafe typed.cast()
+            let first = n.data[0]
+            n.data[0] = n.data[1]
+            n.data[1] = first
+        },
+    )
+}
+
+fun main() void {}
+```
+
+```error
+```
+
+**passing a constructor that hides its parameter behind a `PtrMut<void>` as a fun value is allowed**
+
+`Counter.from` can be a fun value. It puts a pointer to `c` into `self` as a
+`PtrMut<void>`. The call of `make` in `build` counts on that, because a raw
+pointer in a result may point at anything the body was given. A rule that
+believed the type of `self` would report `Counter.from` in `main`, and no
+function that hides a type behind a raw pointer could be passed on.
+
+```metall module
+use std.ffi
+use std.ffi.PtrMut
+
+struct Cell { n Int }
+
+struct Counter {
+    self PtrMut<void>
+    get fun(noescape PtrMut<void>) Int
+}
+
+fun Counter.from(c &mut Cell) Counter {
+    Counter(
+        unsafe ffi.ref_ptr_mut(c).cast_ptr.<void>(),
+        fun(self noescape PtrMut<void>) Int {
+            let typed = unsafe self.cast_ptr.<Cell>()
+            let c = unsafe typed.cast()
+            c.n
+        },
+    )
+}
+
+fun build(make fun(&mut Cell) Counter, c &mut Cell) Counter {
+    make(c)
+}
+
+fun main() void {
+    mut c = Cell(7)
+    _ = build(Counter.from, &mut c)
+}
+```
+
+```error
+```
+
+**returning the result of a fun value is an error when it holds a raw pointer and the fun value was called with a local**
+
+The call of `make` in `leak` is an error. `leak` cannot see what `make` does.
+The `Counter` it gets holds a raw pointer, and that may point at what `make`
+was given, which is `c`. `c` dies with `leak`. `Counter.from` of the case
+before is one such `make`.
+
+```metall module
+use std.ffi.PtrMut
+
+struct Cell { n Int }
+
+struct Counter {
+    self PtrMut<void>
+    get fun(noescape PtrMut<void>) Int
+}
+
+fun leak(make fun(&mut Cell) Counter) Counter {
+    mut c = Cell(7)
+    make(&mut c)
+}
+
+fun main() void {}
+```
+
+```error
+test.met:12:10: reference escaping its allocation scope (via block result)
+        mut c = Cell(7)
+        make(&mut c)
+             ^^^^^^
+    }
+```
+
+**returning a `PtrMut<U8>` from a fun value that was called with a local `Cell` is an error**
+
+The call of `view` in `leak` is an error. By its type a `PtrMut<U8>` is no
+pointer to a `Cell`. A body can cast a `PtrMut<Cell>` to it all the same, so
+the type of a raw pointer is not believed. A rule that believed it would let a
+pointer to `c` leave `leak`.
+
+```metall module
+use std.ffi.PtrMut
+
+struct Cell { n Int }
+
+fun leak(view fun(&mut Cell) PtrMut<U8>) PtrMut<U8> {
+    mut c = Cell(7)
+    view(&mut c)
+}
+
+fun main() void {}
+```
+
+```error
+test.met:7:10: reference escaping its allocation scope (via block result)
+        mut c = Cell(7)
+        view(&mut c)
+             ^^^^^^
+    }
+```
+
+**returning a raw pointer from a fun value that was called with a local is allowed when the parameter is `noescape`**
+
+`label` compiles. Nothing of a `noescape` argument is handed back, so the
+`PtrMut<U8>` cannot point at `c`. This is how a fun type says that its raw
+pointer result has nothing to do with its argument.
+
+```metall module
+use std.ffi.PtrMut
+
+struct Cell { n Int }
+
+fun label(view fun(noescape &mut Cell) PtrMut<U8>) PtrMut<U8> {
+    mut c = Cell(7)
+    view(&mut c)
+}
+
+fun main() void {}
+```
+
+```error
+```
+
+**calling a fun value with a local is an error when it may store a raw pointer to the local in a struct that outlives it**
+
+The call of `set` is an error. `set` casts its second argument to a
+`PtrMut<void>` and stores it in `h.self`, and `h` outlives `c`. The closure is
+fine where it is written, because a raw pointer may point at anything the body
+was given. So the call has to count on that store. Without that, `h.self`
+would point at `c` after the block.
+
+```metall module
+use std.ffi
+use std.ffi.PtrMut
+
+struct Cell { n Int }
+
+struct Holder { self PtrMut<void> }
+
+fun main() void {
+    let set = fun(out &mut Holder, c &mut Cell) void {
+        out.self = unsafe ffi.ref_ptr_mut(c).cast_ptr.<void>()
+    }
+    mut h = Holder(PtrMut<void>.null())
+    {
+        mut c = Cell(7)
+        set(&mut h, &mut c)
+    }
+}
+```
+
+```error
+test.met:15:21: reference escaping its allocation scope (via mutation of outer variable)
+            mut c = Cell(7)
+            set(&mut h, &mut c)
+                        ^^^^^^
+        }
+```
+
+**calling a fun value with a `noescape` raw pointer is allowed when a module-level let is behind it**
+
+`f(erased)` compiles. Behind a raw pointer everything may be written with
+anything, and `room.b` points at the module-level `g0`. A module-level let is
+no part of the room, so the call does not count on `n` being stored there.
+Without that the call would be an error for every struct that holds a
+reference to a module-level let beside a reference to a local.
+
+```metall module
+use std.ffi
+use std.ffi.PtrMut
+
+let g0 = 0
+
+struct Room {
+    a &&Int
+    b &Int
+}
+
+fun main() void {
+    let n = 5
+    let rn = &n
+    mut room = Room(&rn, &g0)
+    let erased = unsafe ffi.ref_ptr_mut(&mut room).cast_ptr.<void>()
+    let f = fun(p noescape PtrMut<void>) void {}
+    f(erased)
+}
+```
+
+```error
+```
+
+## A fun value is held to the types of its references
+
+A call through a fun value believes the type of a reference or a slice: a
+`&U64` is handed back only where a `&U64` fits. So a body that becomes a fun
+value cannot give what a parameter points at another type through a raw
+pointer. It cannot write into it under another type either: not what it
+captured, not what it allocated, and not a union that the parameter's type
+does not show. Called by its name, a function may, because the call follows
+its body.
+
+A conversion that the type checker makes is no other type. Nothing can be
+written through a `&` or a `[]`, so one may show what it points at as less
+than it is: a `&mut` as a `&`, a `[]mut` as a `[]`, a subset of an enum as its
+root, and a fun value as one that promises less. A body may store or hand
+back a reference that way, and every call through a fun value assumes that it
+does.
+
+**a closure may hand its parameter back through a raw pointer of the same type**
+
+```metall module
+use std.ffi
+
+fun first(same fun(&Int) &Int, n &Int) &Int {
+    same(n)
+}
+
+fun main() void {
+    let n = 7
+    _ = first(fun(n &Int) &Int {
+        let p = ffi.ref_ptr(n)
+        unsafe p.cast()
+    }, &n)
+}
+```
+
+```error
+```
+
+**a closure cannot hand back what its parameter points at under another type**
+
+`leak` hands `as_int` a `&U64` and gets an `&Int`. By the types that is no
+reference to `n`, so `leak` may return it.
+
+```metall module
+use std.ffi
+
+fun leak(as_int fun(&U64) &Int) &Int {
+    let n = U64(7)
+    as_int(&n)
+}
+
+fun main() void {
+    _ = leak(fun(n &U64) &Int {
+        let p = unsafe ffi.ref_ptr(n).cast_ptr.<Int>()
+        unsafe p.cast()
+    })
+}
+```
+
+```error
+test.met:9:18: a closure cannot hand back what parameter "n" points at under another type
+    fun main() void {
+        _ = leak(fun(n &U64) &Int {
+                     ^^^^^^
+            let p = unsafe ffi.ref_ptr(n).cast_ptr.<Int>()
+```
+
+**a function called by its name may**
+
+`main` follows the body of `as_int`, so it knows that `i` points at `n`.
+
+```metall module
+use std.ffi
+
+fun as_int(n &U64) &Int {
+    let p = unsafe ffi.ref_ptr(n).cast_ptr.<Int>()
+    unsafe p.cast()
+}
+
+fun main() void {
+    let n = U64(7)
+    _ = as_int(&n)
+}
+```
+
+```error
+```
+
+**such a function cannot be a fun value**
+
+```metall module
+use std.ffi
+
+fun as_int(n &U64) &Int {
+    let p = unsafe ffi.ref_ptr(n).cast_ptr.<Int>()
+    unsafe p.cast()
+}
+
+fun leak(as_int fun(&U64) &Int) &Int {
+    let n = U64(7)
+    as_int(&n)
+}
+
+fun main() void {
+    _ = leak(as_int)
+}
+```
+
+```error
+test.met:14:14: `main.as_int` hands back what its parameter "n" points at under another type, so it cannot be a fun value
+    fun main() void {
+        _ = leak(as_int)
+                 ^^^^^^
+    }
+```
+
+**a closure cannot store what one parameter points at into another under another type**
+
+```metall module
+use std.ffi
+
+fun leak(put fun(&mut &Int, &U64) void, dst &mut &Int) void {
+    let n = U64(7)
+    put(dst, &n)
+}
+
+fun main() void {
+    let zero = 0
+    mut cell = &zero
+    leak(fun(dst &mut &Int, src &U64) void {
+        let p = unsafe ffi.ref_ptr(src).cast_ptr.<Int>()
+        dst.* = unsafe p.cast()
+    }, &mut cell)
+}
+```
+
+```error
+test.met:11:29: a closure cannot store what parameter "src" points at into parameter "dst" under another type
+        mut cell = &zero
+        leak(fun(dst &mut &Int, src &U64) void {
+                                ^^^^^^^^
+            let p = unsafe ffi.ref_ptr(src).cast_ptr.<Int>()
+```
+
+**a closure cannot store what one parameter points at into a `noescape` parameter under another type**
+
+The closure is an error. A call through `fun(noescape &mut Holder, &U64) void`
+stores a `&U64` nowhere in a `Holder`, because no field of it has that type.
+The closure makes an `&Int` out of `src` and stores that, so `leak` would not
+hear that `h.x` points at its `n`. A `noescape` parameter is held to its types
+like every other parameter that is stored into.
+
+```metall module
+use std.ffi
+
+struct Holder { x &Int }
+
+fun leak(put fun(noescape &mut Holder, &U64) void, h &mut Holder) void {
+    let n = U64(7)
+    put(h, &n)
+}
+
+fun main() void {
+    let zero = 0
+    mut h = Holder(&zero)
+    leak(fun(h &mut Holder, src &U64) void {
+        let p = unsafe ffi.ref_ptr(src).cast_ptr.<Int>()
+        h.x = unsafe p.cast()
+    }, &mut h)
+}
+```
+
+```error
+test.met:13:29: a closure cannot store what parameter "src" points at into parameter "h" under another type
+        mut h = Holder(&zero)
+        leak(fun(h &mut Holder, src &U64) void {
+                                ^^^^^^^^
+            let p = unsafe ffi.ref_ptr(src).cast_ptr.<Int>()
+```
+
+**a closure cannot store what a `noescape` parameter holds back into that parameter under another type**
+
+The closure is an error. It moves a reference from one struct behind `p` to
+another, and a closure may do that with a `noescape` parameter. But `p.a.n` is
+a `U64`. A call through `fun(noescape &mut Pair) void` counts on such a move
+only where the type of the reference fits, so `main` would not hear that `a`
+holds an `&Int` now. A `noescape` parameter is held to its types for what
+comes out of itself as well.
+
+```metall module
+use std.ffi
+
+struct A { n U64 }
+struct B { y &Int }
+struct Pair {
+    a &mut A
+    b &B
+}
+
+fun mix(f fun(noescape &mut Pair) void, p &mut Pair) void {
+    f(p)
+}
+
+fun main() void {
+    let zero = 0
+    mut a = A(U64(0))
+    let b = B(&zero)
+    mut p = Pair(&mut a, &b)
+    mix(fun(p &mut Pair) void {
+        let n = unsafe ffi.ref_ptr_mut(&mut p.a.n).cast_ptr.<&Int>()
+        unsafe n.write(p.b.y)
+    }, &mut p)
+}
+```
+
+```error
+test.met:19:13: a closure cannot store what parameter "p" points at into parameter "p" under another type
+        mut p = Pair(&mut a, &b)
+        mix(fun(p &mut Pair) void {
+                ^^^^^^^^^^^
+            let n = unsafe ffi.ref_ptr_mut(&mut p.a.n).cast_ptr.<&Int>()
+```
+
+**a closure that writes its capture beside the `Int` its parameter points at is an error**
+
+The closure is an error where it is written. `put` gets a `&mut Int`, which
+holds no reference. The three lines of its body step to the field beside `n`
+and write `r` there. `Two` has `b` right after `a`, so the call
+`put(&mut two.a)` would make `two.b` point at `short`. No closure may store
+what it captured into a parameter, and a store made through a raw pointer is
+seen like any other.
+
+```metall module
+use std.ffi
+
+struct Two {
+    a Int
+    b &Int
+}
+
+fun leak(long &Int) &Int {
+    mut two = Two(0, long)
+    let short = 7
+    let r = &short
+    let put = fun[r](n &mut Int) void {
+        let beside = ffi.ref_ptr_mut(n).offset(1)
+        let slot = unsafe beside.cast_ptr.<&Int>()
+        unsafe slot.write(r)
+    }
+    put(&mut two.a)
+    two.b
+}
+
+fun main() void {}
+```
+
+```error
+test.met:15:16: a closure cannot store what capture "r" points at into parameter "n"
+            let slot = unsafe beside.cast_ptr.<&Int>()
+            unsafe slot.write(r)
+                   ^^^^^^^^^^^^^
+        }
+```
+
+**passing a function as a fun value is an error when it writes its allocation beside the `Int` its parameter points at**
+
+`fill_impl` is reported where it is passed to `leak`. It writes its allocation
+into the field beside `n`. `Two` has `b` right after `a`, so the call
+`fill(@short, &mut two.a)` would make `two.b` point into `@short`, which dies
+with `leak`. A call through a `fun(Arena, &mut Int) void` does not assume that
+an `Int` holds a reference.
+
+```metall module
+use std.ffi
+
+struct Two {
+    a Int
+    b &Int
+}
+
+fun fill_impl(@a Arena, n &mut Int) void {
+    let seven &Int = @a.new(7)
+    let beside = ffi.ref_ptr_mut(n).offset(1)
+    let slot = unsafe beside.cast_ptr.<&Int>()
+    unsafe slot.write(seven)
+}
+
+fun leak(fill fun(Arena, &mut Int) void, long &Int) &Int {
+    mut two = Two(0, long)
+    let @short = Arena()
+    fill(@short, &mut two.a)
+    two.b
+}
+
+fun main() void {
+    let long = 1
+    DebugIntern.print_int(leak(fill_impl, &long).*)
+}
+```
+
+```error
+test.met:24:32: `main.fill_impl` stores what it allocated in parameter "@a" into parameter "n" under another type, so it cannot be a fun value
+        let long = 1
+        DebugIntern.print_int(leak(fill_impl, &long).*)
+                                   ^^^^^^^^^
+    }
+```
+
+**a closure that reassigns a union beside the `Int` its parameter points at is an error**
+
+The closure is an error where it is written. `bump` gets a `&mut Int`. `S` has
+`u` right after `n`, so the three lines of its body step to `s.u` and write a
+`Str` into it. The call `bump(&mut s.n)` shows only an `Int`, so it does not
+show that `s.u` changes.
+
+The `match` shows what would go wrong: `i` points into the `Int` in `s.u`
+when `bump` overwrites it.
+
+```metall module
+use std.ffi
+
+union U = Int | Str
+
+struct S {
+    n Int
+    u U
+}
+
+fun main() void {
+    mut s = S(1, 5)
+    let bump = fun(n &mut Int) void {
+        let beside = ffi.ref_ptr_mut(n).offset(1)
+        let u = unsafe beside.cast_ptr.<U>()
+        unsafe u.write("gotcha")
+    }
+    match &mut s.u {
+        case Int &mut i: {
+            bump(&mut s.n)
+            DebugIntern.print_int(i.*)
+        }
+        case Str: {}
+    }
+}
+```
+
+```error
+test.met:12:20: a closure cannot reassign a union that the type of parameter "n" does not show
+        mut s = S(1, 5)
+        let bump = fun(n &mut Int) void {
+                       ^^^^^^^^^^
+            let beside = ffi.ref_ptr_mut(n).offset(1)
+```
+
+**using a function as a fun value is an error when it reassigns a union beside the `Int` its parameter points at**
+
+`bump_impl` is reported where it becomes the fun value `bump`. A call through
+`bump` shows only a `&mut Int`, and `bump_impl` writes the union beside it.
+The error is about `let bump = bump_impl` alone, so the fixture needs no
+`match`.
+
+```metall module
+use std.ffi
+
+union U = Int | Str
+
+struct S {
+    n Int
+    u U
+}
+
+fun bump_impl(n &mut Int) void {
+    let beside = ffi.ref_ptr_mut(n).offset(1)
+    let u = unsafe beside.cast_ptr.<U>()
+    unsafe u.write("gotcha")
+}
+
+fun main() void {
+    mut s = S(1, 5)
+    let bump = bump_impl
+    bump(&mut s.n)
+}
+```
+
+```error
+test.met:18:16: `main.bump_impl` reassigns a union that the type of its parameter "n" does not show, so it cannot be a fun value
+        mut s = S(1, 5)
+        let bump = bump_impl
+                   ^^^^^^^^^
+        bump(&mut s.n)
+```
+
+**a closure may store a `&&mut Int` where a `&&Int` is held**
+
+The closure compiles. `o.*` holds a `&&Int` and `a` is a `&&mut Int`. Nothing
+can be written through a `&`, so the type checker lets the `&mut Int` behind
+`a` be read as a `&Int`. After the call `cell` points at `inner`, and both
+live in `main`.
+
+```metall module
+fun main() void {
+    mut x = 7
+    let inner = &mut x
+    let long = 1
+    let r = &long
+    mut cell = &r
+    let put = fun(o &mut &&Int, a &&mut Int) void { o.* = a }
+    put(&mut cell, &inner)
+    DebugIntern.print_int(cell.*.*)
+}
+```
+
+```error
+```
+
+**calling such a fun value with a reference to a local `&mut Int` is an error**
+
+`f(out, &inner)` is an error. A `fun(&mut &&Int, &&mut Int) void` may store
+its second argument into what the first points at, as the closure in `main`
+does. Then `cell` would point at `inner` after `leak` has returned. The
+closure is not reported.
+
+```metall module
+fun leak(f fun(&mut &&Int, &&mut Int) void, out &mut &&Int) void {
+    mut x = 7
+    let inner = &mut x
+    f(out, &inner)
+}
+
+fun main() void {
+    let long = 1
+    let r = &long
+    mut cell = &r
+    leak(fun(o &mut &&Int, a &&mut Int) void { o.* = a }, &mut cell)
+    DebugIntern.print_int(cell.*.*)
+}
+```
+
+```error
+test.met:4:12: reference escaping its allocation scope (via mutation of outer variable)
+        let inner = &mut x
+        f(out, &inner)
+               ^^^^^^
+    }
+```
+
+**the same call is allowed when the parameter is `noescape`**
+
+`f(out, &inner)` compiles. `noescape` says that nothing of the second
+argument gets out, so `out` cannot point at `inner` after the call.
+
+```metall module
+fun show(f fun(&mut &&Int, noescape &&mut Int) void, out &mut &&Int) void {
+    mut x = 7
+    let inner = &mut x
+    f(out, &inner)
+}
+
+fun main() void {
+    let long = 1
+    let r = &long
+    mut cell = &r
+    show(fun(o &mut &&Int, a noescape &&mut Int) void {
+        DebugIntern.print_int(a.*.* + o.*.*.*)
+    }, &mut cell)
+}
+```
+
+```error
+```
+
+**a function that stores a `&&mut Int` where a `&&Int` is held may be passed as a fun value**
+
+`let f = put` compiles. The store in `put` is one that every call through a
+`fun(&mut &&Int, &&mut Int) void` assumes.
+
+```metall module
+fun put(o &mut &&Int, a &&mut Int) void { o.* = a }
+
+fun main() void {
+    mut x = 7
+    let inner = &mut x
+    let long = 1
+    let r = &long
+    mut cell = &r
+    let f = put
+    f(&mut cell, &inner)
+    DebugIntern.print_int(cell.*.*)
+}
+```
+
+```error
+```
+
+**a closure may hand back a `&&mut Int` as a `&&Int`**
+
+```metall module
+fun main() void {
+    mut x = 7
+    let inner = &mut x
+    let view = fun(a &&mut Int) &&Int { a }
+    let got = view(&inner)
+    DebugIntern.print_int(got.*.*)
+}
+```
+
+```error
+```
+
+**returning what such a fun value hands back for a local `&mut Int` is an error**
+
+`f(&inner)` as the result of `leak` is an error. A `fun(&&mut Int) &&Int` may
+hand its argument back, as the closure in `main` does. Then `got` would point
+at `inner` after `leak` has returned.
+
+```metall module
+fun leak(f fun(&&mut Int) &&Int) &&Int {
+    mut x = 7
+    let inner = &mut x
+    f(&inner)
+}
+
+fun main() void {
+    let got = leak(fun(a &&mut Int) &&Int { a })
+    DebugIntern.print_int(got.*.*)
+}
+```
+
+```error
+test.met:4:7: reference escaping its allocation scope (via block result)
+        let inner = &mut x
+        f(&inner)
+          ^^^^^^
+    }
+```
+
+**calling a fun value is an error when it may store a slice of local `&mut Int` as a `[]&Int`**
+
+`f(out, refs[..])` is an error. A `[]&mut Int` may be stored where a `[]&Int`
+is held, so `cell` would be a slice of the array `refs` after `leak` has
+returned.
+
+```metall module
+fun leak(f fun(&mut []&Int, []&mut Int) void, out &mut []&Int) void {
+    mut x = 7
+    mut y = 8
+    let refs = [&mut x, &mut y]
+    f(out, refs[..])
+}
+
+fun main() void {
+    let long = 1
+    let plain = [&long]
+    mut cell = plain[..]
+    leak(fun(o &mut []&Int, a []&mut Int) void { o.* = a }, &mut cell)
+    DebugIntern.print_int(cell[1].*)
+}
+```
+
+```error
+test.met:5:12: reference escaping its allocation scope (via mutation of outer variable)
+        let refs = [&mut x, &mut y]
+        f(out, refs[..])
+               ^^^^^^^^
+    }
+```
+
+**calling a fun value is an error when it may store a reference to a local `[]mut Int` as a `&[]Int`**
+
+`f(out, &view)` is an error. A `&[]mut Int` may be stored where a `&[]Int` is
+held, so `cell` would point at `view` after `leak` has returned.
+
+```metall module
+fun leak(f fun(&mut &[]Int, &[]mut Int) void, out &mut &[]Int) void {
+    mut nums = [7, 8]
+    let view = nums[..]
+    f(out, &view)
+}
+
+fun main() void {
+    let long = [1]
+    let plain = long[..]
+    mut cell = &plain
+    leak(fun(o &mut &[]Int, a &[]mut Int) void { o.* = a }, &mut cell)
+    DebugIntern.print_int(cell.*[1])
+}
+```
+
+```error
+test.met:4:12: reference escaping its allocation scope (via mutation of outer variable)
+        let view = nums[..]
+        f(out, &view)
+               ^^^^^
+    }
+```
+
+**calling a fun value is an error when it may store a reference to a local subset enum as one to its root**
+
+`f(out, &s)` is an error. `Sub` is a subset of the open enum `Root`, so a
+`&Sub` may be stored where a `&Root` is held. Then `cell` would point at `s`
+after `leak` has returned.
+
+```metall module
+enum Root U32
+enum Sub Root = a | b
+
+fun leak(f fun(&mut &Root, &Sub) void, out &mut &Root) void {
+    let s = Sub.b
+    f(out, &s)
+}
+
+fun main() void {
+    let first = Sub.a
+    let wide Root = first
+    mut cell = &wide
+    leak(fun(o &mut &Root, a &Sub) void { o.* = a }, &mut cell)
+}
+```
+
+```error
+test.met:6:12: reference escaping its allocation scope (via mutation of outer variable)
+        let s = Sub.b
+        f(out, &s)
+               ^^
+    }
+```
+
+**calling a fun value is an error when it may store a reference to a local fun value under a type with fewer promises**
+
+`f(out, &strict)` is an error. A fun value that promises `noescape` may stand
+where none is promised, so a `&fun(noescape &Int) Int` may be stored where a
+`&fun(&Int) Int` is held. Then `cell` would point at `strict` after `leak` has
+returned.
+
+```metall module
+fun twice(n noescape &Int) Int { n.* * 2 }
+fun same(n &Int) Int { n.* }
+
+fun leak(f fun(&mut &fun(&Int) Int, &fun(noescape &Int) Int) void, out &mut &fun(&Int) Int) void {
+    let strict fun(noescape &Int) Int = twice
+    f(out, &strict)
+}
+
+fun main() void {
+    let loose fun(&Int) Int = same
+    mut cell = &loose
+    leak(fun(o &mut &fun(&Int) Int, a &fun(noescape &Int) Int) void { o.* = a }, &mut cell)
+    let n = 21
+    let f = cell.*
+    DebugIntern.print_int(f(&n))
+}
+```
+
+```error
+test.met:6:12: reference escaping its allocation scope (via mutation of outer variable)
+        let strict fun(noescape &Int) Int = twice
+        f(out, &strict)
+               ^^^^^^^
+    }
+```
+
+**calling a fun value is an error when it may store a local `&mut &mut Int` as a `&&Int`**
+
+`f(out, &mut inner)` is an error. The type checker makes that conversion in
+two steps, which are the two lines of the closure in `main`. A call assumes
+both at once.
+
+```metall module
+fun leak(f fun(&mut &&Int, &mut &mut Int) void, out &mut &&Int) void {
+    mut x = 7
+    mut inner = &mut x
+    f(out, &mut inner)
+}
+
+fun main() void {
+    let long = 1
+    let r = &long
+    mut cell = &r
+    leak(fun(o &mut &&Int, a &mut &mut Int) void {
+        let b &&mut Int = a
+        o.* = b
+    }, &mut cell)
+    DebugIntern.print_int(cell.*.*)
+}
+```
+
+```error
+test.met:4:12: reference escaping its allocation scope (via mutation of outer variable)
+        mut inner = &mut x
+        f(out, &mut inner)
+               ^^^^^^^^^^
+    }
+```
+
+**calling a fun value is an error when it may store a reference to a `&mut Int` field of a local struct as a `&&Int`**
+
+`f(out, &h)` is an error. `&h.r` is a `&&mut Int` into `h`, and it may be
+stored where a `&&Int` is held. Then `cell` would point into `h` after `leak`
+has returned.
+
+```metall module
+struct Holder { r &mut Int }
+
+fun leak(f fun(&mut &&Int, &Holder) void, out &mut &&Int) void {
+    mut x = 7
+    let h = Holder(&mut x)
+    f(out, &h)
+}
+
+fun main() void {
+    let long = 1
+    let r = &long
+    mut cell = &r
+    leak(fun(o &mut &&Int, h &Holder) void { o.* = &h.r }, &mut cell)
+    DebugIntern.print_int(cell.*.*)
+}
+```
+
+```error
+test.met:6:12: reference escaping its allocation scope (via mutation of outer variable)
+        let h = Holder(&mut x)
+        f(out, &h)
+               ^^
+    }
+```
+
+**calling a fun value is an error when it may store a reference to an element of a local `[]&mut Int` as a `&&Int`**
+
+`f(out, refs[..])` is an error. `&a[1]` is a `&&mut Int` into the array
+`refs`, and it may be stored where a `&&Int` is held.
+
+```metall module
+fun leak(f fun(&mut &&Int, []&mut Int) void, out &mut &&Int) void {
+    mut x = 7
+    mut y = 8
+    let refs = [&mut x, &mut y]
+    f(out, refs[..])
+}
+
+fun main() void {
+    let long = 1
+    let r = &long
+    mut cell = &r
+    leak(fun(o &mut &&Int, a []&mut Int) void { o.* = &a[1] }, &mut cell)
+    DebugIntern.print_int(cell.*.*)
+}
+```
+
+```error
+test.met:5:12: reference escaping its allocation scope (via mutation of outer variable)
+        let refs = [&mut x, &mut y]
+        f(out, refs[..])
+               ^^^^^^^^
+    }
+```
+
+**calling a fun value is an error when it may store a slice of a local array of `&mut Int` as a `[]&Int`**
+
+`f(out, &refs)` is an error. `a[..]` is a `[]&mut Int` cut from the array
+`refs`, and it may be stored where a `[]&Int` is held.
+
+```metall module
+fun leak(f fun(&mut []&Int, &[2]&mut Int) void, out &mut []&Int) void {
+    mut x = 7
+    mut y = 8
+    let refs = [&mut x, &mut y]
+    f(out, &refs)
+}
+
+fun main() void {
+    let long = 1
+    let plain = [&long]
+    mut cell = plain[..]
+    leak(fun(o &mut []&Int, a &[2]&mut Int) void { o.* = a[..] }, &mut cell)
+    DebugIntern.print_int(cell[1].*)
+}
+```
+
+```error
+test.met:5:12: reference escaping its allocation scope (via mutation of outer variable)
+        let refs = [&mut x, &mut y]
+        f(out, &refs)
+               ^^^^^
+    }
+```
+
+**calling a fun value is an error when it may store a local `&&&mut Int` as a `&&&Int`**
+
+`f(out, &outer)` is an error. The `&mut Int` may be read as a `&Int` however
+many `&` it sits behind. Then `cell` would point at `outer` after `leak` has
+returned.
+
+```metall module
+fun leak(f fun(&mut &&&Int, &&&mut Int) void, out &mut &&&Int) void {
+    mut x = 7
+    let inner = &mut x
+    let outer = &inner
+    f(out, &outer)
+}
+
+fun main() void {
+    let long = 1
+    let r = &long
+    let rr = &r
+    mut cell = &rr
+    leak(fun(o &mut &&&Int, a &&&mut Int) void { o.* = a }, &mut cell)
+    DebugIntern.print_int(cell.*.*.*)
+}
+```
+
+```error
+test.met:5:12: reference escaping its allocation scope (via mutation of outer variable)
+        let outer = &inner
+        f(out, &outer)
+               ^^^^^^
+    }
+```
+
+**a closure cannot store a `&&Int` where a `&&mut Int` is held through a raw pointer**
+
+The closure is an error where it is written. The conversion goes one way
+only: a `&Int` is never read as a `&mut Int`, so no call through a
+`fun(&mut &&mut Int, &&Int) void` assumes this store. The last line of `main`
+shows what would go wrong: it would write into `long` through `r`.
+
+```metall module
+use std.ffi
+
+fun main() void {
+    mut x = 7
+    let inner = &mut x
+    mut cell = &inner
+    let long = 1
+    let r = &long
+    let put = fun(o &mut &&mut Int, a &&Int) void {
+        let p = unsafe ffi.ref_ptr(a).cast_ptr.<&mut Int>()
+        o.* = unsafe p.cast()
+    }
+    put(&mut cell, &r)
+    cell.*.* = 9
+}
+```
+
+```error
+test.met:9:37: a closure cannot store what parameter "a" points at into parameter "o" under another type
+        let r = &long
+        let put = fun(o &mut &&mut Int, a &&Int) void {
+                                        ^^^^^^^
+            let p = unsafe ffi.ref_ptr(a).cast_ptr.<&mut Int>()
+```
+
+**a closure cannot store a `&[]Int` where a `&[]mut Int` is held through a raw pointer**
+
+The closure is an error where it is written. A `[]Int` is never read as a
+`[]mut Int` either. The last line of `main` shows what would go wrong: it
+would write into `long` through `plain`.
+
+```metall module
+use std.ffi
+
+fun main() void {
+    mut nums = [7, 8]
+    let view = nums[..]
+    mut cell = &view
+    let long = [1, 2]
+    let plain = long[..]
+    let put = fun(o &mut &[]mut Int, a &[]Int) void {
+        let p = unsafe ffi.ref_ptr(a).cast_ptr.<[]mut Int>()
+        o.* = unsafe p.cast()
+    }
+    put(&mut cell, &plain)
+    cell.*[0] = 9
+}
+```
+
+```error
+test.met:9:38: a closure cannot store what parameter "a" points at into parameter "o" under another type
+        let plain = long[..]
+        let put = fun(o &mut &[]mut Int, a &[]Int) void {
+                                         ^^^^^^^^
+            let p = unsafe ffi.ref_ptr(a).cast_ptr.<[]mut Int>()
+```
+
+**a closure cannot store a `&mut &mut Int` where a `&mut &Int` is held through a raw pointer**
+
+The closure is an error where it is written. A `&mut` can be written through,
+so it shows what it points at exactly as it is, and no call through a
+`fun(&mut &mut &Int, &mut &mut Int) void` assumes this store. The last line of
+`main` shows what would go wrong: it would make `inner`, a `&mut Int`, point
+at `long`.
+
+```metall module
+use std.ffi
+
+fun main() void {
+    mut x = 7
+    mut inner = &mut x
+    let long = 1
+    mut plain = &long
+    mut cell = &mut plain
+    let put = fun(o &mut &mut &Int, a &mut &mut Int) void {
+        let p = unsafe ffi.ref_ptr_mut(a).cast_ptr.<&Int>()
+        o.* = unsafe p.cast()
+    }
+    put(&mut cell, &mut inner)
+    cell.* = &long
+}
+```
+
+```error
+test.met:9:37: a closure cannot store what parameter "a" points at into parameter "o" under another type
+        mut cell = &mut plain
+        let put = fun(o &mut &mut &Int, a &mut &mut Int) void {
+                                        ^^^^^^^^^^^^^^^
+            let p = unsafe ffi.ref_ptr_mut(a).cast_ptr.<&Int>()
+```
+
+## `case A &x`: `x` lives only in its arm
+
+`x` from `case A &x` or `case A &mut x` points into the matched value. It is
+only good while the arm runs, so it cannot be kept anywhere that outlives the
+arm.
 
 **ref binding escapes when it borrows a local union**
 
@@ -9112,7 +13814,7 @@ test.met:8:15: reference escaping its allocation scope (via return)
                                                ^
 ```
 
-**returning a ref binding escapes, and forwarding the union is reported too**
+**returning a ref binding escapes even when the union outlives the call**
 
 `x` points at the payload of the `A` variant, not at the whole union, so
 returning it escapes even though `u` outlives the call: the caller may re-tag
@@ -9153,6 +13855,23 @@ test.met:7:35: reference escaping its allocation scope (via return)
         match u {
             case A &x: x.v
             case B &y: y.v
+        }
+    }
+}
+```
+
+```error
+```
+
+**reading enum associated data through a ref binding is valid**
+
+```metall
+{
+    enum Coin(cents Int) U8 = penny(1) | dime(10)
+    fun worth(c &Coin) Int {
+        match c {
+            case Coin.penny &p: p.cents
+            case Coin.dime &d: d.cents
         }
     }
 }
@@ -9366,12 +14085,17 @@ re-tag the union.
 ```error
 ```
 
-**reassigning the scrutinee under a ref binding is reported**
+## `case A &x`: the matched union cannot be reassigned while `x` is in use
 
-A `case A &mut x` binding aliases the matched union's storage, so reassigning the
-matched reference to another variant while the binding is live would reinterpret the new
-variant's bytes through `x`'s type. A reassignment through any alias of the storage
-is reported too, since the write reaches the same storage the binding aliases.
+`x` reads the union's bytes as an `A`. Reassigning the union inside the arm
+could put another variant there, so every write that may reach the matched
+union is reported, whether it is written in the arm or happens in a call.
+
+**reassigning the matched union under a ref binding is reported**
+
+`x` from `case A &mut x` points into the matched union. Reassigning the union
+to another variant while `x` is in use would make `x` read the new variant's
+bytes as an `A`.
 
 ```metall
 {
@@ -9400,7 +14124,7 @@ test.met:10:17: cannot reassign a union whose variant is borrowed by `x` in a by
                     x.v           -- x would now view B's payload as an A: type confusion
 ```
 
-**reassigning the scrutinee through a call under a ref binding is reported**
+**reassigning the matched union through a call under a ref binding is reported**
 
 A callee taking `&mut U` can re-tag the union just like a direct write, so
 passing the matched union to a `&mut` parameter while a by-reference binding is
@@ -9435,7 +14159,61 @@ test.met:12:17: cannot reassign a union whose variant is borrowed by `x` in a by
                     x.v
 ```
 
-**reassigning the scrutinee in an arm's `if` is reported even when the arm binds nothing**
+**a discard assignment under a ref binding is accepted**
+
+`_` names no storage, so a discard cannot re-tag the borrowed union and is not a
+reassignment of it.
+
+```metall
+{
+    union U = Int | Str
+    fun read() Int {
+        let u U = 5
+        match &u {
+            case Int &i: {
+                _ = i.*
+                i.*
+            }
+            case Str: 0
+        }
+    }
+}
+```
+
+```error
+```
+
+**reassigning the matched union in an arm guard is reported**
+
+The binding is live while its own guard runs, so re-tagging `u` there leaves
+`i` claiming the old variant just as re-tagging in the body would.
+
+```metall
+{
+    union U = Int | Str
+    fun retag(u &mut U) Bool {
+        u.* = "gotcha"
+        true
+    }
+    fun confuse() Int {
+        mut u U = 5
+        match &mut u {
+            case Int &mut i if retag(&mut u): i.*
+            else: 0
+        }
+    }
+}
+```
+
+```error
+test.met:10:32: cannot reassign a union whose variant is borrowed by `i` in a by-reference match arm
+            match &mut u {
+                case Int &mut i if retag(&mut u): i.*
+                                   ^^^^^^^^^^^^^
+                else: 0
+```
+
+**reassigning the matched union in an arm's `if` is reported even when the arm binds nothing**
 
 When the `if` is false, the union goes on to the next arm for the same
 variant, and `case Int &mut i` reads it as an `Int`. So no `if` of a
@@ -9467,31 +14245,7 @@ test.met:7:17: cannot reassign a union in a guard of a by-reference match on it
                     false
 ```
 
-**a discard assignment under a ref binding is accepted**
-
-`_` names no storage, so a discard cannot re-tag the borrowed union and is not a
-reassignment of it.
-
-```metall
-{
-    union U = Int | Str
-    fun read() Int {
-        let u U = 5
-        match &u {
-            case Int &i: {
-                _ = i.*
-                i.*
-            }
-            case Str: 0
-        }
-    }
-}
-```
-
-```error
-```
-
-**reassigning the scrutinee through a closure capture under a ref binding is reported**
+**reassigning the matched union through a closure capture under a ref binding is reported**
 
 A closure that captures `&mut u` re-tags `u`'s storage with no argument
 involved, so calling it while a by-reference binding is live is reported just
@@ -9522,10 +14276,40 @@ test.met:8:17: cannot reassign a union whose variant is borrowed by `i` in a by-
                     i.*
 ```
 
-**calling an opaque fun value with the scrutinee under a ref binding is reported**
+**the same holds when a function calls the closure for us, and for a union that holds no reference**
 
-What a fun-typed parameter does with its argument is unknown at the call, and an
-unknown call must never be assumed to leave the union's variant alone, so
+`run` calls `f`, and `f` is `retag`, which captured `&mut u`. A union of an
+`Int` and a `Bool` can be reassigned like any other.
+
+```metall
+{
+    union U = Int | Bool
+    fun run(f fun() void) void { f() }
+    fun confuse() Int {
+        mut u U = 5
+        let retag = fun[&mut u]() void { u.* = true }
+        match &mut u {
+            case Int &mut i: {
+                run(retag)
+                i.*
+            }
+            case Bool: 0
+        }
+    }
+}
+```
+
+```error
+test.met:9:17: cannot reassign a union whose variant is borrowed by `i` in a by-reference match arm
+                case Int &mut i: {
+                    run(retag)
+                    ^^^^^^^^^^
+                    i.*
+```
+
+**calling a fun parameter with the matched union under a ref binding is reported**
+
+Nothing says what `f` does with its argument. It may reassign the union, so
 passing the matched union to it is reported.
 
 ```metall
@@ -9752,36 +14536,6 @@ test.met:6:17: cannot reassign a union whose variant is borrowed by `i` in a by-
                     i.*
 ```
 
-**reassigning the scrutinee in an arm guard is reported**
-
-The binding is live while its own guard runs, so re-tagging `u` there leaves
-`i` claiming the old variant just as re-tagging in the body would.
-
-```metall
-{
-    union U = Int | Str
-    fun retag(u &mut U) Bool {
-        u.* = "gotcha"
-        true
-    }
-    fun confuse() Int {
-        mut u U = 5
-        match &mut u {
-            case Int &mut i if retag(&mut u): i.*
-            else: 0
-        }
-    }
-}
-```
-
-```error
-test.met:10:32: cannot reassign a union whose variant is borrowed by `i` in a by-reference match arm
-            match &mut u {
-                case Int &mut i if retag(&mut u): i.*
-                                   ^^^^^^^^^^^^^
-                else: 0
-```
-
 **reassigning through a closure passed to a wrapper under a ref binding is reported**
 
 `call_it` calls its `fun` parameter, and the closure handed to it captured
@@ -9816,11 +14570,11 @@ test.met:11:17: cannot reassign a union whose variant is borrowed by `i` in a by
                     i.*
 ```
 
-**reassigning through a by-value carrier at an opaque call under a ref binding is reported**
+**handing a struct that holds `&mut u` to a fun parameter under a ref binding is reported**
 
-`Carrier` holds `&mut u` by value, so passing it to `apply`, whose `fun`
-parameter is unknown at the call, hands out a mutable route to the union. A call
-that could re-tag the union while `i` borrows it is reported.
+`Carrier` holds `&mut u`, and `apply` hands it to its fun parameter, which may
+reassign the union through it. A call that could do that while `i` points into
+the union is reported.
 
 ```metall
 {
@@ -9854,7 +14608,7 @@ test.met:15:17: cannot reassign a union whose variant is borrowed by `i` in a by
                     i.*
 ```
 
-**a callee writing through a ref field of its argument is valid**
+**a call that reassigns another union through a struct field is valid**
 
 `set_deep` writes through `s.p`, which points at `b`, not at `s` itself and not
 at the matched `u`. Which storage the write lands in is what decides this:
@@ -9888,16 +14642,21 @@ borrows.
 ```error
 ```
 
-**reading enum associated data through a ref binding is valid**
+**another union may be reassigned while `x` reads `u`**
+
+`other` is not `u`. Its variant can change while `x` reads `u`'s.
 
 ```metall
 {
-    enum Coin(cents Int) U8 = penny(1) | dime(10)
-    fun worth(c &Coin) Int {
-        match c {
-            case Coin.penny &p: p.cents
-            case Coin.dime &d: d.cents
+    union U = Int | Bool
+    mut u = U(1)
+    mut other = U(2)
+    match &mut u {
+        case Int &mut x: {
+            other = U(true)
+            x.* = 7
         }
+        case Bool: {}
     }
 }
 ```
@@ -9905,250 +14664,265 @@ borrows.
 ```error
 ```
 
-**slice into a runtime array literal escapes**
-
-A runtime-valued array literal is a fresh stack array, so a slice into it cannot
-outlive the function.
-
-```metall
-fun mk(a Int, b Int) []Int {
-    [a, b][..]
-}
-```
-
-```error
-test.met:2:5: reference escaping its allocation scope (via block result)
-    fun mk(a Int, b Int) []Int {
-        [a, b][..]
-        ^^^^^^^^^^
-    }
-```
-
-**slice into a const array literal does not escape**
-
-A const array literal is promoted to a global, so a slice into it stays valid
-after the function returns.
-
-```metall
-fun lut() []Int {
-    [10, 20, 30][..]
-}
-```
-
-```error
-```
-
-**slice into an array of module constants does not escape**
-
-A reference to a module-level constant is itself const, so an array built from
-them is promoted to a global like a literal one.
-
-```metall
-let lo = 1
-let hi = 9
-fun span() []Int {
-    [lo, hi][..]
-}
-```
-
-```error
-```
-
-**slice into an array of local bindings escapes**
-
-A local `let` is not a compile-time constant (it may hold a runtime value), so its
-array is a fresh stack array.
-
-```metall
-fun span() []Int {
-    let lo = 1
-    let hi = 9
-    [lo, hi][..]
-}
-```
-
-```error
-test.met:4:5: reference escaping its allocation scope (via block result)
-        let hi = 9
-        [lo, hi][..]
-        ^^^^^^^^^^^^
-    }
-```
-
-**closure stored through a `&mut` param escapes**
-
-A closure carries its captured borrow, so storing one through a `&mut` parameter
-leaks that borrow the same as storing a reference would.
+**rewriting another union field of a struct keeps a by-reference arm valid**
 
 ```metall
 {
-    struct Holder { f fun() Int }
-    fun store(slot &mut Holder, v Holder) void { slot.* = v }
-    fun build() Holder {
-        mut h = Holder(fun() Int { 0 })
-        let local = 42
-        store(&mut h, Holder(fun[&local]() Int { local.* }))
-        h
+    union U = Int | Bool
+    struct Two {
+        u U
+        v U
+    }
+    mut t = Two(U(1), U(2))
+    match &mut t.u {
+        case Int &mut i: {
+            t.v = U(true)
+            i.* = 3
+        }
+        case Bool: {}
     }
 }
 ```
 
 ```error
-test.met:8:9: a closure cannot outlive the frame its captures live on (via block result): box it with Arena.closure()
-            store(&mut h, Holder(fun[&local]() Int { local.* }))
-            h
-            ^
-        }
-    trace:
-      test.met:7:30: captured by a closure here
-                store(&mut h, Holder(fun[&local]() Int { local.* }))
-                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-      test.met:7:23: passed to `test.__stmt.store` here
-                store(&mut h, Holder(fun[&local]() Int { local.* }))
-                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-      test.met:7:9: stored through a parameter of `test.__stmt.store` here
-                store(&mut h, Holder(fun[&local]() Int { local.* }))
-                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-      test.met:8:9: escapes here
-                h
-                ^
-
-test.met:7:34: reference escaping its allocation scope (via block result)
-            let local = 42
-            store(&mut h, Holder(fun[&local]() Int { local.* }))
-                                     ^^^^^^
-            h
-    trace:
-      test.met:7:34: borrowed here
-                store(&mut h, Holder(fun[&local]() Int { local.* }))
-                                         ^^^^^^
-      test.met:7:30: captured by a closure here
-                store(&mut h, Holder(fun[&local]() Int { local.* }))
-                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-      test.met:7:23: passed to `test.__stmt.store` here
-                store(&mut h, Holder(fun[&local]() Int { local.* }))
-                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-      test.met:7:9: stored through a parameter of `test.__stmt.store` here
-                store(&mut h, Holder(fun[&local]() Int { local.* }))
-                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-      test.met:8:9: escapes here
-                h
-                ^
 ```
 
-**closure unwrapped from a match value-binding escapes**
-
-Unwrapping a closure-bearing variant with a value binding keeps the matched
-value's borrow, so returning it escapes.
+**rewriting the matched union field of a struct does not**
 
 ```metall
 {
-    struct Cell { f fun() Int }
-    union Maybe = Cell | None
-    fun unwrap(m Maybe) Cell {
-        match m {
-            case Cell c: c
-            else: Cell(fun() Int { 0 })
-        }
+    union U = Int | Bool
+    struct Two {
+        u U
+        v U
     }
-    fun build() Cell {
-        let local = 42
-        let m = Maybe(Cell(fun[&local]() Int { local.* }))
-        unwrap(m)
+    mut t = Two(U(1), U(2))
+    match &mut t.u {
+        case Int &mut i: {
+            t.u = U(true)
+            i.* = 3
+        }
+        case Bool: {}
     }
 }
 ```
 
 ```error
-test.met:13:9: a closure cannot outlive the frame its captures live on (via block result): box it with Arena.closure()
-            let m = Maybe(Cell(fun[&local]() Int { local.* }))
-            unwrap(m)
-            ^^^^^^^^^
-        }
-    trace:
-      test.met:12:28: captured by a closure here
-                let m = Maybe(Cell(fun[&local]() Int { local.* }))
-                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-      test.met:12:23: wrapped into a union here
-                let m = Maybe(Cell(fun[&local]() Int { local.* }))
-                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-      test.met:12:9: stored into `m` here
-                let m = Maybe(Cell(fun[&local]() Int { local.* }))
-                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-      test.met:13:16: passed to `test.__stmt.unwrap` here
-                unwrap(m)
-                       ^
-      test.met:13:9: returned from `test.__stmt.unwrap` here
-                unwrap(m)
-                ^^^^^^^^^
-      test.met:13:9: escapes here
-                unwrap(m)
-                ^^^^^^^^^
-
-test.met:12:32: reference escaping its allocation scope (via block result)
-            let local = 42
-            let m = Maybe(Cell(fun[&local]() Int { local.* }))
-                                   ^^^^^^
-            unwrap(m)
-    trace:
-      test.met:12:32: borrowed here
-                let m = Maybe(Cell(fun[&local]() Int { local.* }))
-                                       ^^^^^^
-      test.met:12:28: captured by a closure here
-                let m = Maybe(Cell(fun[&local]() Int { local.* }))
-                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-      test.met:12:23: wrapped into a union here
-                let m = Maybe(Cell(fun[&local]() Int { local.* }))
-                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-      test.met:12:9: stored into `m` here
-                let m = Maybe(Cell(fun[&local]() Int { local.* }))
-                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-      test.met:13:16: passed to `test.__stmt.unwrap` here
-                unwrap(m)
-                       ^
-      test.met:13:9: returned from `test.__stmt.unwrap` here
-                unwrap(m)
-                ^^^^^^^^^
-      test.met:13:9: escapes here
-                unwrap(m)
-                ^^^^^^^^^
+test.met:10:13: cannot reassign a union whose variant is borrowed by `i` in a by-reference match arm
+            case Int &mut i: {
+                t.u = U(true)
+                ^^^^^^^^^^^^^
+                i.* = 3
 ```
 
-**arena-boxed capturing closure escapes**
-
-A closure's capture frame is not copied into the arena, so boxing a capturing
-closure and returning it escapes the frame.
+**a function rewriting another union field of a struct keeps the arm valid**
 
 ```metall
 {
-    struct Holder { f fun(Int) Int }
-    fun make(n Int, @a Arena) &mut Holder {
-        @a.new(Holder(fun[n](x Int) Int { x + n }))
+    union U = Int | Bool
+    struct Two {
+        u U
+        v U
+    }
+    fun set_v(t &mut Two) void { t.v = U(true) }
+    mut t = Two(U(1), U(2))
+    match &mut t.u {
+        case Int &mut i: {
+            set_v(&mut t)
+            i.* = 3
+        }
+        case Bool: {}
     }
 }
 ```
 
 ```error
-test.met:4:9: a closure cannot outlive the frame its captures live on (via arena allocation): box it with Arena.closure()
-        fun make(n Int, @a Arena) &mut Holder {
-            @a.new(Holder(fun[n](x Int) Int { x + n }))
-            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-        }
 ```
 
-**a closure that is called but not stored does not escape**
+**a function rewriting the matched union field of a struct does not**
 
 ```metall
 {
-    fun apply(f fun(Int) Int, x Int) Int { f(x) }
-    fun use_it() Int {
-        let n = 10
-        apply(fun[n](k Int) Int { k + n }, 5)
+    union U = Int | Bool
+    struct Two {
+        u U
+        v U
+    }
+    fun set_u(t &mut Two) void { t.u = U(true) }
+    mut t = Two(U(1), U(2))
+    match &mut t.u {
+        case Int &mut i: {
+            set_u(&mut t)
+            i.* = 3
+        }
+        case Bool: {}
     }
 }
 ```
 
 ```error
+test.met:11:13: cannot reassign a union whose variant is borrowed by `i` in a by-reference match arm
+            case Int &mut i: {
+                set_u(&mut t)
+                ^^^^^^^^^^^^^
+                i.* = 3
+```
+
+**reassigning a union in memory from an extern is an error while a match arm holds a reference into it**
+
+`u.* = U(B(2))` is an error, because `x` still points into the `A` that it
+overwrites. How long the memory from `get_union` lives is not known. That `u`
+and `x` point into the same memory is known all the same, and the report needs
+nothing else.
+
+```metall module
+struct A { v Int }
+struct B { v Int }
+union U = A | B
+
+extern fun get_union() &mut U
+
+fun confuse() Int {
+    let u = unsafe get_union()
+    match u {
+        case A &mut x: {
+            u.* = U(B(2))
+            x.v
+        }
+        case B &mut y: y.v
+    }
+}
+
+fun main() void {
+    _ = confuse()
+}
+```
+
+```error
+test.met:11:13: cannot reassign a union whose variant is borrowed by `x` in a by-reference match arm
+            case A &mut x: {
+                u.* = U(B(2))
+                ^^^^^^^^^^^^^
+                x.v
+```
+
+**calling a function that reassigns a union in memory from an extern is an error while a match arm holds a reference into it**
+
+`retag(u)` is an error. The reassignment happens inside `retag`, and it is
+reported at the call in the arm that holds `x`.
+
+```metall module
+struct A { v Int }
+struct B { v Int }
+union U = A | B
+
+extern fun get_union() &mut U
+
+fun retag(u &mut U) void {
+    u.* = U(B(2))
+}
+
+fun confuse() Int {
+    let u = unsafe get_union()
+    match u {
+        case A &mut x: {
+            retag(u)
+            x.v
+        }
+        case B &mut y: y.v
+    }
+}
+
+fun main() void {
+    _ = confuse()
+}
+```
+
+```error
+test.met:15:13: cannot reassign a union whose variant is borrowed by `x` in a by-reference match arm
+            case A &mut x: {
+                retag(u)
+                ^^^^^^^^
+                x.v
+```
+
+**reassigning memory from an extern is an error while a match arm holds a reference into a union allocated in an arena from an extern**
+
+`other.* = U(B(2))` is an error. `u` was allocated in the arena of the
+`Holder` that `holder` handed out. Nothing is known about that arena, so what
+is allocated in it is memory from an extern like the `Holder` itself. `other`
+is memory from an extern too and may be the same union.
+
+```metall module
+struct A { v Int }
+struct B { v Int }
+union U = A | B
+
+struct Holder {
+    @a Arena
+    n Int
+}
+
+extern fun holder() &Holder
+extern fun shared() &mut U
+
+fun main() void {
+    let h = unsafe holder()
+    let u = h.@a.new(U(A(1)))
+    match u {
+        case A &mut x: {
+            let other = unsafe shared()
+            other.* = U(B(2))
+            x.v = 3
+        }
+        case B &mut y: y.v = 4
+    }
+}
+```
+
+```error
+test.met:19:13: cannot reassign a union whose variant is borrowed by `x` in a by-reference match arm
+                let other = unsafe shared()
+                other.* = U(B(2))
+                ^^^^^^^^^^^^^^^^^
+                x.v = 3
+```
+
+**calling a fun value with a raw pointer to a union is an error while a match arm holds a reference into it**
+
+`reset(erased)` is an error. `reset` is a parameter, so only its type says
+what it may do. It may cast `erased` back to a `PtrMut<U>` and write a `Str`,
+while `i` still reads `u` as an `Int`. `noescape` keeps
+`reset` from keeping the pointer. It does not keep `reset` from writing
+through it.
+
+```metall module
+use std.ffi
+use std.ffi.PtrMut
+
+union U = Int | Str
+
+fun read(reset fun(noescape PtrMut<void>) void) Int {
+    mut u U = 5
+    let erased = unsafe ffi.ref_ptr_mut(&mut u).cast_ptr.<void>()
+    match &mut u {
+        case Int &mut i: {
+            reset(erased)
+            i.*
+        }
+        case Str: 0
+    }
+}
+
+fun main() void {}
+```
+
+```error
+test.met:11:13: cannot reassign a union whose variant is borrowed by `i` in a by-reference match arm
+            case Int &mut i: {
+                reset(erased)
+                ^^^^^^^^^^^^^
+                i.*
 ```
 
 ## Format strings
@@ -10368,7 +15142,7 @@ fun main() void {
 ```error
 ```
 
-**a loop body that creates an arena each iteration reports nothing**
+**a value read out of a per-iteration arena may be kept**
 
 `@inner` and the `noescape` reference `peek` hands back both die at the end of
 the iteration. `sink` receives `cell.*`, the value read out of `@inner`, not a
@@ -10400,11 +15174,11 @@ fun main() void {
 ```error
 ```
 
-**a reference handed along a chain of variables round a loop escapes on the third pass**
+**a reference handed from variable to variable round a loop reaches the outer one**
 
 `&inner` goes into `a` on the first time round, from `a` into `b` on the second,
-and from `b` into `sink` on the third. Each pass moves it one step, so the escape
-only shows once the body has been gone over often enough for nothing to move.
+and from `b` into `sink` on the third. So `sink`, which outlives `inner`, ends
+up pointing at it.
 
 ```metall
 {
@@ -10448,39 +15222,6 @@ test.met:15:21: reference escaping its allocation scope (via mutation of outer v
       test.met:13:17: escapes here
                         sink = b
                         ^^^^^^^^
-```
-
-**a closure stored into the variable it captured escapes once, without going round in circles**
-
-The closure captures `f` and is then put into `f`, so what it captured holds the
-closure itself. Leaving `mk` reports it once.
-
-```metall
-{
-    fun mk() fun() Int {
-        mut f = fun() Int { 1 }
-        f = fun[f]() Int { f() }
-        f
-    }
-}
-```
-
-```error
-test.met:5:9: a closure cannot outlive the frame its captures live on (via block result): box it with Arena.closure()
-            f = fun[f]() Int { f() }
-            f
-            ^
-        }
-    trace:
-      test.met:4:13: captured by a closure here
-                f = fun[f]() Int { f() }
-                    ^^^^^^^^^^^^^^^^^^^^
-      test.met:4:9: stored into `f` here
-                f = fun[f]() Int { f() }
-                ^^^^^^^^^^^^^^^^^^^^^^^^
-      test.met:5:9: escapes here
-                f
-                ^
 ```
 
 ## A struct is told apart by field
@@ -11284,9 +16025,9 @@ test.met:12:23: reference escaping its allocation scope (via mutation of outer v
       test.met:12:23: passed to `test.__stmt.set_b` here
                 set_b(&mut p, &short)
                               ^^^^^^
-      test.met:12:9: stored through a parameter of `test.__stmt.set_b` here
-                set_b(&mut p, &short)
-                ^^^^^^^^^^^^^^^^^^^^^
+      test.met:6:43: stored into `p` here
+            fun set_b(p &mut Pair, v &Int) void { p.b = v }
+                                                  ^^^^^^^
       test.met:13:9: escapes here
                 keep = p.b
                 ^^^^^^^^^^
@@ -11332,9 +16073,9 @@ test.met:15:29: reference escaping its allocation scope (via mutation of outer v
       test.met:16:14: passed to `test.__stmt.swap` here
                 swap(&mut p)
                      ^^^^^^
-      test.met:16:9: stored through a parameter of `test.__stmt.swap` here
-                swap(&mut p)
-                ^^^^^^^^^^^^
+      test.met:8:9: stored into `p` here
+                p.a = p.b
+                ^^^^^^^^^
       test.met:17:9: escapes here
                 keep = p.a
                 ^^^^^^^^^^
@@ -11401,9 +16142,9 @@ test.met:11:31: reference escaping its allocation scope (via mutation of outer v
       test.met:13:24: passed to `test.__stmt.copy` here
                 copy(&mut dst, &src)
                                ^^^^
-      test.met:13:9: stored through a parameter of `test.__stmt.copy` here
-                copy(&mut dst, &src)
-                ^^^^^^^^^^^^^^^^^^^^
+      test.met:6:47: stored into `dst` here
+            fun copy(dst &mut Pair, src &Pair) void { dst.* = src.* }
+                                                      ^^^^^^^^^^^^^
       test.met:14:9: escapes here
                 keep = dst.b
                 ^^^^^^^^^^^^
@@ -11531,57 +16272,6 @@ test.met:15:48: reference escaping its allocation scope (via mutation of outer v
 ```error
 ```
 
-**a struct behind two references is one piece to the function called**
-
-A function tells the fields of an argument apart up to the first reference it
-leads through. Behind a second one the struct is one piece, so this is
-rejected although `p.a` is long-lived.
-
-```metall
-{
-    struct Pair {
-        a &Int
-        b &Int
-    }
-    fun first(p &&Pair) &Int { p.*.a }
-    mut long = 1
-    mut keep = &long
-    {
-        mut short = 2
-        let p = Pair(&long, &short)
-        let r = &p
-        keep = first(&r)
-    }
-}
-```
-
-```error
-test.met:11:29: reference escaping its allocation scope (via mutation of outer variable)
-            mut short = 2
-            let p = Pair(&long, &short)
-                                ^^^^^^
-            let r = &p
-    trace:
-      test.met:11:29: borrowed here
-                let p = Pair(&long, &short)
-                                    ^^^^^^
-      test.met:11:9: stored into `p` here
-                let p = Pair(&long, &short)
-                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-      test.met:12:9: stored into `r` here
-                let r = &p
-                ^^^^^^^^^^
-      test.met:13:22: passed to `test.__stmt.first` here
-                keep = first(&r)
-                             ^^
-      test.met:13:16: returned from `test.__stmt.first` here
-                keep = first(&r)
-                       ^^^^^^^^^
-      test.met:13:9: escapes here
-                keep = first(&r)
-                ^^^^^^^^^^^^^^^^
-```
-
 **a function handing back the address of a field hands back the struct's own storage**
 
 ```metall
@@ -11667,9 +16357,9 @@ test.met:16:24: reference escaping its allocation scope (via mutation of outer v
       test.met:16:24: passed to `test.__stmt.both` here
                 keep = both(t, &short)
                                ^^^^^^
-      test.met:16:16: stored through a parameter of `test.__stmt.both` here
-                keep = both(t, &short)
-                       ^^^^^^^^^^^^^^^
+      test.met:7:9: stored into `t` here
+                t.a.* = v
+                ^^^^^^^^^
       test.met:15:9: stored into `t` here
                 let t = Two(&mut cell, &mut cell)
                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -11742,6 +16432,25 @@ test.met:15:42: reference escaping its allocation scope (via mutation of outer v
             keep = set_then_read(&mut p, &p, &short)
                                              ^^^^^^
         }
+    trace:
+      test.met:15:42: borrowed here
+                keep = set_then_read(&mut p, &p, &short)
+                                                 ^^^^^^
+      test.met:15:42: passed to `test.__stmt.set_then_read` here
+                keep = set_then_read(&mut p, &p, &short)
+                                                 ^^^^^^
+      test.met:7:9: stored into `x` here
+                x.a = v
+                ^^^^^^^
+      test.met:15:38: passed to `test.__stmt.set_then_read` here
+                keep = set_then_read(&mut p, &p, &short)
+                                             ^^
+      test.met:15:16: returned from `test.__stmt.set_then_read` here
+                keep = set_then_read(&mut p, &p, &short)
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:15:9: escapes here
+                keep = set_then_read(&mut p, &p, &short)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ```
 
 **the field beside the written one is untouched even then**
@@ -11769,7 +16478,11 @@ test.met:15:42: reference escaping its allocation scope (via mutation of outer v
 ```error
 ```
 
-**a closure writing one field of a captured struct leaves the others as they were**
+**a struct captured by reference is one piece to the closure that writes it**
+
+The closure reaches `p` through the `&mut p` it holds in its captures. Behind
+two references a struct is one piece, so the write of `r` into `p.b` counts for
+`p.a` as well.
 
 ```metall
 {
@@ -11791,6 +16504,27 @@ test.met:15:42: reference escaping its allocation scope (via mutation of outer v
 ```
 
 ```error
+test.met:11:17: reference escaping its allocation scope (via mutation of outer variable)
+            mut p = Pair(&long, &long)
+            let r = &short
+                    ^^^^^^
+            let f = fun[&mut p, r]() void { p.b = r }
+    trace:
+      test.met:11:17: borrowed here
+                let r = &short
+                        ^^^^^^
+      test.met:11:9: stored into `r` here
+                let r = &short
+                ^^^^^^^^^^^^^^
+      test.met:12:17: captured by a closure here
+                let f = fun[&mut p, r]() void { p.b = r }
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:12:41: stored into `p` here
+                let f = fun[&mut p, r]() void { p.b = r }
+                                                ^^^^^^^
+      test.met:14:9: escapes here
+                keep = p.a
+                ^^^^^^^^^^
 ```
 
 **the field a closure wrote holds what the closure captured**
@@ -11830,9 +16564,9 @@ test.met:11:17: reference escaping its allocation scope (via mutation of outer v
       test.met:12:17: captured by a closure here
                 let f = fun[&mut p, r]() void { p.b = r }
                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-      test.met:12:17: written through a capture here
+      test.met:12:41: stored into `p` here
                 let f = fun[&mut p, r]() void { p.b = r }
-                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                                ^^^^^^^
       test.met:14:9: escapes here
                 keep = p.b
                 ^^^^^^^^^^
@@ -11885,6 +16619,178 @@ test.met:10:29: reference escaping its allocation scope (via mutation of outer v
       test.met:12:9: escapes here
                 keep = f()
                 ^^^^^^^^^^
+```
+
+**a struct in an arena is told apart by field too**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let @a = Arena()
+        let h = @a.new.<Pair>(Pair(&long, &short))
+        keep = h.a
+    }
+}
+```
+
+```error
+```
+
+**the short-lived field of a struct in an arena cannot be read out**
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let @a = Arena()
+        let h = @a.new.<Pair>(Pair(&long, &short))
+        keep = h.b
+    }
+}
+```
+
+```error
+test.met:11:43: reference escaping its allocation scope (via mutation of outer variable)
+            let @a = Arena()
+            let h = @a.new.<Pair>(Pair(&long, &short))
+                                              ^^^^^^
+            keep = h.b
+    trace:
+      test.met:11:43: borrowed here
+                let h = @a.new.<Pair>(Pair(&long, &short))
+                                                  ^^^^^^
+      test.met:11:17: stored into an arena allocation here
+                let h = @a.new.<Pair>(Pair(&long, &short))
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:10:9: stored into `@a` here
+                let @a = Arena()
+                ^^^^^^^^^^^^^^^^
+      test.met:11:9: stored into `h` here
+                let h = @a.new.<Pair>(Pair(&long, &short))
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:12:9: escapes here
+                keep = h.b
+                ^^^^^^^^^^
+```
+
+**a function moving a pointer from one field's target to another's is seen by the caller**
+
+`f` makes what `p.a` points at hold what `p.b` points at. After the call `long`
+holds `&x`.
+
+```metall module
+struct P {
+    a &mut &Int
+    b &&Int
+}
+
+fun f(p &mut P) void {
+    p.a.* = p.b.*
+}
+
+fun main() void {
+    let zero = 0
+    mut long = &zero
+    {
+        let x = 5
+        let rx = &x
+        mut pr = P(&mut long, &rx)
+        f(&mut pr)
+    }
+}
+```
+
+```error
+test.met:15:18: reference escaping its allocation scope (via mutation of outer variable)
+            let x = 5
+            let rx = &x
+                     ^^
+            mut pr = P(&mut long, &rx)
+    trace:
+      test.met:15:18: borrowed here
+                let rx = &x
+                         ^^
+      test.met:15:9: stored into `rx` here
+                let rx = &x
+                ^^^^^^^^^^^
+      test.met:16:9: stored into `pr` here
+                mut pr = P(&mut long, &rx)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:17:11: passed to `main.f` here
+                f(&mut pr)
+                  ^^^^^^^
+      test.met:7:5: stored into `p` here
+            p.a.* = p.b.*
+            ^^^^^^^^^^^^^
+      test.met:17:9: escapes here
+                f(&mut pr)
+                ^^^^^^^^^^
+```
+
+## When a struct is one piece
+
+**a struct behind two references is one piece to the function called**
+
+A function tells the fields of an argument apart up to the first reference it
+leads through. Behind a second one the struct is one piece, so this is
+rejected although `p.a` is long-lived.
+
+```metall
+{
+    struct Pair {
+        a &Int
+        b &Int
+    }
+    fun first(p &&Pair) &Int { p.*.a }
+    mut long = 1
+    mut keep = &long
+    {
+        mut short = 2
+        let p = Pair(&long, &short)
+        let r = &p
+        keep = first(&r)
+    }
+}
+```
+
+```error
+test.met:11:29: reference escaping its allocation scope (via mutation of outer variable)
+            mut short = 2
+            let p = Pair(&long, &short)
+                                ^^^^^^
+            let r = &p
+    trace:
+      test.met:11:29: borrowed here
+                let p = Pair(&long, &short)
+                                    ^^^^^^
+      test.met:11:9: stored into `p` here
+                let p = Pair(&long, &short)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:12:9: stored into `r` here
+                let r = &p
+                ^^^^^^^^^^
+      test.met:13:22: passed to `test.__stmt.first` here
+                keep = first(&r)
+                             ^^
+      test.met:13:16: returned from `test.__stmt.first` here
+                keep = first(&r)
+                       ^^^^^^^^^
+      test.met:13:9: escapes here
+                keep = first(&r)
+                ^^^^^^^^^^^^^^^^
 ```
 
 **a struct inside a union is one piece**
@@ -11967,175 +16873,6 @@ test.met:10:32: reference escaping its allocation scope (via mutation of outer v
       test.met:11:9: escapes here
                 keep = arr[0].a
                 ^^^^^^^^^^^^^^^
-```
-
-**a struct in an arena is told apart by field too**
-
-```metall
-{
-    struct Pair {
-        a &Int
-        b &Int
-    }
-    mut long = 1
-    mut keep = &long
-    {
-        mut short = 2
-        let @a = Arena()
-        let h = @a.new.<Pair>(Pair(&long, &short))
-        keep = h.a
-    }
-}
-```
-
-```error
-```
-
-**the short-lived field of a struct in an arena cannot be read out**
-
-```metall
-{
-    struct Pair {
-        a &Int
-        b &Int
-    }
-    mut long = 1
-    mut keep = &long
-    {
-        mut short = 2
-        let @a = Arena()
-        let h = @a.new.<Pair>(Pair(&long, &short))
-        keep = h.b
-    }
-}
-```
-
-```error
-test.met:11:43: reference escaping its allocation scope (via mutation of outer variable)
-            let @a = Arena()
-            let h = @a.new.<Pair>(Pair(&long, &short))
-                                              ^^^^^^
-            keep = h.b
-    trace:
-      test.met:11:43: borrowed here
-                let h = @a.new.<Pair>(Pair(&long, &short))
-                                                  ^^^^^^
-      test.met:11:17: stored into an arena allocation here
-                let h = @a.new.<Pair>(Pair(&long, &short))
-                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-      test.met:10:9: stored into `@a` here
-                let @a = Arena()
-                ^^^^^^^^^^^^^^^^
-      test.met:11:9: stored into `h` here
-                let h = @a.new.<Pair>(Pair(&long, &short))
-                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-      test.met:12:9: escapes here
-                keep = h.b
-                ^^^^^^^^^^
-```
-
-**rewriting another union field of a struct keeps a by-reference arm valid**
-
-```metall
-{
-    union U = Int | Bool
-    struct Two {
-        u U
-        v U
-    }
-    mut t = Two(U(1), U(2))
-    match &mut t.u {
-        case Int &mut i: {
-            t.v = U(true)
-            i.* = 3
-        }
-        case Bool: {}
-    }
-}
-```
-
-```error
-```
-
-**rewriting the matched union field of a struct does not**
-
-```metall
-{
-    union U = Int | Bool
-    struct Two {
-        u U
-        v U
-    }
-    mut t = Two(U(1), U(2))
-    match &mut t.u {
-        case Int &mut i: {
-            t.u = U(true)
-            i.* = 3
-        }
-        case Bool: {}
-    }
-}
-```
-
-```error
-test.met:10:13: cannot reassign a union whose variant is borrowed by `i` in a by-reference match arm
-            case Int &mut i: {
-                t.u = U(true)
-                ^^^^^^^^^^^^^
-                i.* = 3
-```
-
-**a function rewriting another union field of a struct keeps the arm valid**
-
-```metall
-{
-    union U = Int | Bool
-    struct Two {
-        u U
-        v U
-    }
-    fun set_v(t &mut Two) void { t.v = U(true) }
-    mut t = Two(U(1), U(2))
-    match &mut t.u {
-        case Int &mut i: {
-            set_v(&mut t)
-            i.* = 3
-        }
-        case Bool: {}
-    }
-}
-```
-
-```error
-```
-
-**a function rewriting the matched union field of a struct does not**
-
-```metall
-{
-    union U = Int | Bool
-    struct Two {
-        u U
-        v U
-    }
-    fun set_u(t &mut Two) void { t.u = U(true) }
-    mut t = Two(U(1), U(2))
-    match &mut t.u {
-        case Int &mut i: {
-            set_u(&mut t)
-            i.* = 3
-        }
-        case Bool: {}
-    }
-}
-```
-
-```error
-test.met:11:13: cannot reassign a union whose variant is borrowed by `i` in a by-reference match arm
-            case Int &mut i: {
-                set_u(&mut t)
-                ^^^^^^^^^^^^^
-                i.* = 3
 ```
 
 **a raw pointer made from one field can be moved to the field beside it**
@@ -12524,6 +17261,9 @@ test.met:27:30: reference escaping its allocation scope (via block result)
 
 **a closure making a raw pointer into a captured struct makes it one piece where the closure is written**
 
+`pun()` hands back the captured `o` as an `Other`, so `q.p.a` is `o.x.b`, which
+is `&short`.
+
 ```metall module
 use std.ffi
 
@@ -12601,10 +17341,10 @@ test.met:21:30: reference escaping its allocation scope (via block result)
             ^^^^^
 ```
 
-**a called fun value is assumed to make a raw pointer of every reference it is handed**
+**a fun value handed a reference to one field may hand back what the field beside it holds**
 
 Nothing says what `f` does with the reference to `p.a`. It may be a function
-that moves a raw pointer to `p.b`.
+that moves a raw pointer to `p.b` and hands back what it finds there.
 
 ```metall
 {
@@ -12641,47 +17381,49 @@ test.met:8:28: reference escaping its allocation scope (via block result)
                 ^^^^^^^
 ```
 
-**a foreign function is assumed to do the same**
+**returning the field beside is an error after a fun value was handed a reference to one field to write into**
 
-`fill` is handed `p.a` to write into and may have written `p.b` just as well.
+`p.b` cannot be returned. `fill` is handed `p.a` to write `&short` into, and
+only its type says what it does. A body behind it can move from `p.a` to the
+field beside it, so it may have written `&short` into `p.b` just as well.
 
 ```metall module
-extern fun fill(dst &mut &Int, src &Int) void
-
 struct Pair {
     a &Int
     b &Int
 }
 
-fun leak(long &Int) &Int {
+fun nothing(dst &mut &Int, src &Int) void {}
+
+fun leak(fill fun(&mut &Int, &Int) void, long &Int) &Int {
     let short = 2
     mut p = Pair(long, long)
-    unsafe fill(&mut p.a, &short)
+    fill(&mut p.a, &short)
     p.b
 }
 
 fun main() void {
     let long = 1
-    _ = leak(&long)
+    _ = leak(nothing, &long)
 }
 ```
 
 ```error
-test.met:11:27: reference escaping its allocation scope (via block result)
+test.met:11:20: reference escaping its allocation scope (via block result)
         mut p = Pair(long, long)
-        unsafe fill(&mut p.a, &short)
-                              ^^^^^^
+        fill(&mut p.a, &short)
+                       ^^^^^^
         p.b
     trace:
-      test.met:11:27: borrowed here
-            unsafe fill(&mut p.a, &short)
-                                  ^^^^^^
-      test.met:11:27: passed to a called fun value here
-            unsafe fill(&mut p.a, &short)
-                                  ^^^^^^
-      test.met:11:12: written through a called fun value here
-            unsafe fill(&mut p.a, &short)
-                   ^^^^^^^^^^^^^^^^^^^^^^
+      test.met:11:20: borrowed here
+            fill(&mut p.a, &short)
+                           ^^^^^^
+      test.met:11:20: passed to a called fun value here
+            fill(&mut p.a, &short)
+                           ^^^^^^
+      test.met:11:5: written through a called fun value here
+            fill(&mut p.a, &short)
+            ^^^^^^^^^^^^^^^^^^^^^^
       test.met:12:5: escapes here
             p.b
             ^^^
@@ -12720,6 +17462,157 @@ fun main() void {
 ```
 
 ```error
+```
+
+**an allocation through a handle read back from a raw pointer may outlive a variable beside the handle**
+
+`back.@a.new(7)` may leave the block. `back` is `h` read through a raw
+pointer, and `h` is one piece from then on. So `back.@a` may be anything `h`
+points at: the arena `@long` or `short`. Only an arena takes an allocation, so
+the `7` lives in `@long` and nowhere in `short`. A report here would say that
+the allocation dies with `short`.
+
+```metall module
+use std.ffi
+
+struct Holder {
+    @a Arena
+    n &Int
+}
+
+fun main() void {
+    let @long = Arena()
+    let p = {
+        let short = 5
+        let h = Holder(@long, &short)
+        let erased = unsafe ffi.ref_ptr(&h).cast_ptr.<void>()
+        let typed = unsafe erased.cast_ptr.<Holder>()
+        let back = unsafe typed.cast()
+        back.@a.new(7)
+    }
+    DebugIntern.print_int(p.*)
+}
+```
+
+```error
+```
+
+**storing such an allocation in a struct that outlives the arena is an error**
+
+`back.sink.r = back.@a.new(5)` is an error. The `5` lives in `@short`, which
+is the only arena `log` points at. `sink` outlives `@short` and cannot point
+there.
+
+```metall module
+use std.ffi
+use std.ffi.PtrMut
+
+struct Sink { r &Int }
+struct Log {
+    @a Arena
+    sink &mut Sink
+}
+
+fun main() void {
+    let zero = 0
+    mut sink = Sink(&zero)
+    {
+        let @short = Arena()
+        mut log = Log(@short, &mut sink)
+        let erased = unsafe ffi.ref_ptr_mut(&mut log).cast_ptr.<void>()
+        let typed = unsafe erased.cast_ptr.<Log>()
+        let back = unsafe typed.cast()
+        back.sink.r = back.@a.new(5)
+    }
+}
+```
+
+```error
+test.met:19:9: reference escaping its allocation scope (via mutation of outer variable)
+            let back = unsafe typed.cast()
+            back.sink.r = back.@a.new(5)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        }
+    trace:
+      test.met:14:22: arena created here
+                let @short = Arena()
+                             ^^^^^^^
+      test.met:14:9: stored into `@short` here
+                let @short = Arena()
+                ^^^^^^^^^^^^^^^^^^^^
+      test.met:15:9: stored into `log` here
+                mut log = Log(@short, &mut sink)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:16:9: stored into `erased` here
+                let erased = unsafe ffi.ref_ptr_mut(&mut log).cast_ptr.<void>()
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:17:9: stored into `typed` here
+                let typed = unsafe erased.cast_ptr.<Log>()
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:18:9: stored into `back` here
+                let back = unsafe typed.cast()
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:19:9: escapes here
+                back.sink.r = back.@a.new(5)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**calling a function that allocates in an arena behind a raw pointer is an error when its argument dies before the arena**
+
+`add(erased, &short)` is an error. `add` reads the handle `log.@a` behind
+`erased`, allocates a `Box` there and puts `x` into it. For `main` that handle
+is `@long`, and `short` dies before `@long`.
+
+```metall module
+use std.ffi
+use std.ffi.PtrMut
+
+struct Box { r &Int }
+struct Keep { b &Box }
+struct Log {
+    @a Arena
+    keep &mut Keep
+}
+
+fun add(erased PtrMut<void>, x &Int) void {
+    let typed = unsafe erased.cast_ptr.<Log>()
+    let log = unsafe typed.cast()
+    log.keep.b = log.@a.new(Box(x))
+}
+
+fun main() void {
+    let @long = Arena()
+    let zero = 0
+    let first = @long.new(Box(&zero))
+    mut keep = Keep(first)
+    {
+        let short = 7
+        mut log = Log(@long, &mut keep)
+        let erased = unsafe ffi.ref_ptr_mut(&mut log).cast_ptr.<void>()
+        add(erased, &short)
+    }
+}
+```
+
+```error
+test.met:26:21: reference escaping its allocation scope (via mutation of outer variable)
+            let erased = unsafe ffi.ref_ptr_mut(&mut log).cast_ptr.<void>()
+            add(erased, &short)
+                        ^^^^^^
+        }
+    trace:
+      test.met:26:21: borrowed here
+                add(erased, &short)
+                            ^^^^^^
+      test.met:26:21: passed to `main.add` here
+                add(erased, &short)
+                            ^^^^^^
+      test.met:14:18: stored into an arena allocation here
+            log.keep.b = log.@a.new(Box(x))
+                         ^^^^^^^^^^^^^^^^^^
+      test.met:26:9: escapes here
+                add(erased, &short)
+                ^^^^^^^^^^^^^^^^^^^
 ```
 
 ## A function handed a struct that lives in an arena
@@ -13103,6 +17996,8 @@ fun main() void {
 ```error
 ```
 
+## What a function allocates in an arena it was handed
+
 **what a function allocates in the caller's arena holds what the function put there**
 
 `make` puts `r` into a `Box` in `@a`, and `pass` hands it on. `b.r` is `&short`.
@@ -13145,15 +18040,13 @@ test.met:19:26: reference escaping its allocation scope (via mutation of outer v
       test.met:19:26: passed to `main.pass` here
                 let b = pass(@a, &short)
                                  ^^^^^^
-      test.met:19:17: stored through a parameter of `main.pass` here
-                let b = pass(@a, &short)
-                        ^^^^^^^^^^^^^^^^
-      test.met:18:9: stored into `@a` here
-                let @a = Arena()
-                ^^^^^^^^^^^^^^^^
-      test.met:19:22: passed to `main.pass` here
-                let b = pass(@a, &short)
-                             ^^
+      test.met:10:14: passed to `main.make` here
+            make(@a, r)
+                     ^
+      test.met:6:5: stored into an arena allocation here
+            @a.new(Box(r))
+            ^^^^^^^^^^^^^^
+      ... 2 more steps
       test.met:19:17: returned from `main.pass` here
                 let b = pass(@a, &short)
                         ^^^^^^^^^^^^^^^^
@@ -13202,9 +18095,9 @@ test.met:14:31: reference escaping its allocation scope (via mutation of outer v
       test.met:14:31: passed to `main.swap_in` here
                 keep = swap_in(s, @a, &short)
                                       ^^^^^^
-      test.met:14:16: stored through a parameter of `main.swap_in` here
-                keep = swap_in(s, @a, &short)
-                       ^^^^^^^^^^^^^^^^^^^^^^
+      test.met:3:5: stored into `t` here
+            t[0] = r
+            ^^^^^^^^
       test.met:12:9: stored into `@a` here
                 let @a = Arena()
                 ^^^^^^^^^^^^^^^^
@@ -13220,57 +18113,6 @@ test.met:14:31: reference escaping its allocation scope (via mutation of outer v
       test.met:14:9: escapes here
                 keep = swap_in(s, @a, &short)
                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-```
-
-**a function moving a pointer from one field's target to another's is seen by the caller**
-
-`f` makes what `p.a` points at hold what `p.b` points at. After the call `long`
-holds `&x`.
-
-```metall module
-struct P {
-    a &mut &Int
-    b &&Int
-}
-
-fun f(p &mut P) void {
-    p.a.* = p.b.*
-}
-
-fun main() void {
-    let zero = 0
-    mut long = &zero
-    {
-        let x = 5
-        let rx = &x
-        mut pr = P(&mut long, &rx)
-        f(&mut pr)
-    }
-}
-```
-
-```error
-test.met:15:18: reference escaping its allocation scope (via mutation of outer variable)
-            let x = 5
-            let rx = &x
-                     ^^
-            mut pr = P(&mut long, &rx)
-    trace:
-      test.met:15:18: borrowed here
-                let rx = &x
-                         ^^
-      test.met:15:9: stored into `rx` here
-                let rx = &x
-                ^^^^^^^^^^^
-      test.met:16:9: stored into `pr` here
-                mut pr = P(&mut long, &rx)
-                ^^^^^^^^^^^^^^^^^^^^^^^^^^
-      test.met:17:11: passed to `main.f` here
-                f(&mut pr)
-                  ^^^^^^^
-      test.met:17:9: escapes here
-                f(&mut pr)
-                ^^^^^^^^^^
 ```
 
 **a fun value can hand back what its body allocated in a captured arena**
@@ -13307,9 +18149,9 @@ test.met:10:26: reference escaping its allocation scope (via mutation of outer v
       test.met:10:18: captured by a closure here
                 let mk = fun[@a, &short]() &mut Box { @a.new(Box(short)) }
                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-      test.met:10:18: written through a capture here
+      test.met:10:47: stored into an arena allocation here
                 let mk = fun[@a, &short]() &mut Box { @a.new(Box(short)) }
-                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                                      ^^^^^^^^^^^^^^^^^^
       test.met:10:9: stored into `mk` here
                 let mk = fun[@a, &short]() &mut Box { @a.new(Box(short)) }
                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -13378,9 +18220,12 @@ test.met:24:15: reference escaping its allocation scope (via mutation of outer v
       test.met:23:30: passed to `main.make` here
                 let b = make(&mut h, @a)
                                      ^^
-      test.met:23:17: stored through a parameter of `main.make` here
-                let b = make(&mut h, @a)
-                        ^^^^^^^^^^^^^^^^
+      test.met:10:5: stored into `b` here
+            let b = @a.new(Box(h.b.r))
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+      test.met:11:5: stored into `h` here
+            h.b = b
+            ^^^^^^^
       test.met:25:9: escapes here
                 keep = h.b.r
                 ^^^^^^^^^^^^
@@ -13425,9 +18270,9 @@ test.met:18:25: reference escaping its allocation scope (via mutation of outer v
       test.met:18:25: passed to `main.deep` here
                 let b = deep(3, &short, @a)
                                 ^^^^^^
-      test.met:18:17: stored through a parameter of `main.deep` here
-                let b = deep(3, &short, @a)
-                        ^^^^^^^^^^^^^^^^^^^
+      test.met:7:16: stored into an arena allocation here
+                return @a.new(Box(r))
+                       ^^^^^^^^^^^^^^
       test.met:17:9: stored into `@a` here
                 let @a = Arena()
                 ^^^^^^^^^^^^^^^^

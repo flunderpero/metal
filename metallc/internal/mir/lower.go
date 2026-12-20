@@ -370,7 +370,8 @@ type mirLowerer struct {
 	env     *closureEnv
 	// deferScopes holds the armed cleanups per enclosing block scope, in
 	// arming order: user defer bodies, and the destroy of every arena
-	// constructed in the scope (an arena destroy IS a synthesized defer).
+	// constructed in the scope. An exit runs the defers of a scope before it
+	// destroys the scope's arenas.
 	// Defer does not exist in MIR: every exit an armed cleanup covers
 	// duplicates it (block fall-through, and via exitDefers for
 	// break/continue/return). loopBases records the deferScopes depth at each
@@ -700,7 +701,7 @@ func (lw *mirLowerer) buildConstInit(origin base.Origin) *Fun {
 	}
 	f := &Fun{
 		Name: "__const_init", Params: nil, Return: lw.reg.Void, Locals: nil,
-		Body: &Block{node: newNode(lw.reg.Void, origin), Exprs: nil, Scope: false},
+		Body: &Block{node: newNode(lw.reg.Void, origin), Exprs: nil, Scope: true},
 		Main: false, Runtime: false, Extern: false, Variadic: nil, Closure: false,
 		Noescape: nil, NoescapeReturn: false, TailReturn: TailReturn{Origin: origin, Propagates: false}, Origin: origin,
 	}
@@ -975,9 +976,7 @@ func (lw *mirLowerer) lowerBlock(b *hir.Block) *Block {
 			result = &LocalPlace{newNode(local.Type, last.Origin()), local}
 			out.Exprs[len(out.Exprs)-1] = &Store{node: newNode(lw.reg.Void, last.Origin()), Place: result, Value: last}
 		}
-		for i := len(armed) - 1; i >= 0; i-- {
-			out.Exprs = append(out.Exprs, lw.lowerCleanup(armed[i]))
-		}
+		out.Exprs = append(out.Exprs, lw.lowerScopeCleanups(armed)...)
 		if result != nil {
 			out.Exprs = append(out.Exprs, &Load{newNode(result.Type(), result.Origin()), result})
 		}
@@ -988,14 +987,38 @@ func (lw *mirLowerer) lowerBlock(b *hir.Block) *Block {
 }
 
 // exitDefers lowers every armed cleanup an exit duplicates, down to scope
-// depth base: innermost scope first, last armed first within a scope. A
-// return passes 0 (every scope of the function), break and continue pass
-// their loop's recorded depth (only the scopes inside the loop).
+// depth base, innermost scope first. A return passes 0 (every scope of the
+// function), break and continue pass their loop's recorded depth (only the
+// scopes inside the loop).
 func (lw *mirLowerer) exitDefers(base int) []Expr {
 	var out []Expr
 	for i := len(lw.deferScopes) - 1; i >= base; i-- {
-		for j := len(lw.deferScopes[i]) - 1; j >= 0; j-- {
-			out = append(out, lw.lowerCleanup(lw.deferScopes[i][j]))
+		out = append(out, lw.lowerScopeCleanups(lw.deferScopes[i])...)
+	}
+	return out
+}
+
+// lowerScopeCleanups lowers the armed cleanups of one scope for one exit:
+// every defer body, last armed first, and then every arena destroy, last
+// constructed first.
+//
+// An arena is always destroyed last. A defer can then read what any arena of
+// its scope holds, also one that was constructed after the defer was written.
+//
+//	mut p = &zero
+//	defer { print(p.*) }
+//	let @a = Arena()
+//	p = @a.new(5)          -- the defer prints 5, then `@a` is destroyed
+func (lw *mirLowerer) lowerScopeCleanups(armed []deferItem) []Expr {
+	var out []Expr
+	for i := len(armed) - 1; i >= 0; i-- {
+		if armed[i].body != nil {
+			out = append(out, lw.lowerCleanup(armed[i]))
+		}
+	}
+	for i := len(armed) - 1; i >= 0; i-- {
+		if armed[i].arena != nil {
+			out = append(out, lw.lowerCleanup(armed[i]))
 		}
 	}
 	return out
