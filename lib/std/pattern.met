@@ -3,7 +3,7 @@ pub struct Index<T HasEq> {
     needle []T
 }
 
-pub fun Index.lfind_pattern(p Index, haystack []T) ?Range {
+pub fun Index.lfind_pattern(p Index, haystack []T, anchored Bool = false) ?Range {
     let needle = p.needle
     if needle.len == 0 {
         return Range(0, 0)
@@ -12,7 +12,8 @@ pub fun Index.lfind_pattern(p Index, haystack []T) ?Range {
         return None()
     }
     -- todo(perf): This is a highly naive implementation.
-    for i in 0..(haystack.len - needle.len + 1) {
+    let last = if anchored { 0 } else { haystack.len - needle.len }
+    for i in 0..(last + 1) {
         mut found = true
         for j in 0..needle.len {
             if not haystack[i + j].eq(needle[j]) {
@@ -27,17 +28,18 @@ pub fun Index.lfind_pattern(p Index, haystack []T) ?Range {
     None()
 }
 
-pub fun Index.rfind_pattern(p Index, haystack []T) ?Range {
+pub fun Index.rfind_pattern(p Index, haystack []T, anchored Bool = false) ?Range {
     let needle = p.needle
     if needle.len == 0 {
-        return Range(0, 0)
+        return Range(haystack.len, haystack.len)
     }
     if needle.len > haystack.len {
         return None()
     }
     -- todo(perf): This is a highly naive implementation.
     mut i = haystack.len - needle.len
-    for i >= 0 {
+    let first = if anchored { i } else { 0 }
+    for i >= first {
         mut found = true
         for j in 0..needle.len {
             if not haystack[i + j].eq(needle[j]) {
@@ -62,14 +64,17 @@ pub struct RunePred {
     predicate fun(Rune) Bool
 }
 
-pub fun RunePred.lfind_pattern(p RunePred, haystack []U8) ?Range {
-    mut it = StrRuneIndexIter.new(haystack) 
+pub fun RunePred.lfind_pattern(p RunePred, haystack []U8, anchored Bool = false) ?Range {
+    mut it = StrRuneIndexIter.new(haystack)
     for {
         match it.next() {
             case None: return None()
             else next:
                 if p.predicate(next.rune) {
                     return Range(next.index, it.index)
+                }
+                if anchored {
+                    return None()
                 }
         }
     }
@@ -84,8 +89,9 @@ pub struct Pred<T> {
     predicate fun(T) Bool
 }
 
-pub fun Pred.lfind_pattern(p Pred, haystack []T) ?Range {
-    for elem, i in haystack {
+pub fun Pred.lfind_pattern(p Pred, haystack []T, anchored Bool = false) ?Range {
+    let end = if anchored and haystack.len > 0 { 1 } else { haystack.len }
+    for elem, i in haystack[0..end] {
         if p.predicate(elem) {
             return Range(i, i + 1)
         }
@@ -93,9 +99,10 @@ pub fun Pred.lfind_pattern(p Pred, haystack []T) ?Range {
     None()
 }
 
-pub fun Pred.rfind_pattern(p Pred, haystack []T) ?Range {
+pub fun Pred.rfind_pattern(p Pred, haystack []T, anchored Bool = false) ?Range {
     mut i = haystack.len - 1
-    for i >= 0 {
+    let first = if anchored and haystack.len > 0 { i } else { 0 }
+    for i >= first {
         if p.predicate(haystack[i]) {
             return Range(i, i + 1)
         }
@@ -106,4 +113,121 @@ pub fun Pred.rfind_pattern(p Pred, haystack []T) ?Range {
 
 pub fun pred<T>(predicate fun(T) Bool) Pred<T> {
     Pred(predicate)
+}
+
+pub struct AnyOf<T HasEq> {
+    elems []T
+}
+
+pub fun AnyOf.lfind_pattern(p AnyOf, haystack []T, anchored Bool = false) ?Range {
+    let end = if anchored and haystack.len > 0 { 1 } else { haystack.len }
+    for x, i in haystack[0..end] {
+        for elem in p.elems {
+            if x.eq(elem) {
+                return Range(i, i + 1)
+            }
+        }
+    }
+    None()
+}
+
+pub fun AnyOf.rfind_pattern(p AnyOf, haystack []T, anchored Bool = false) ?Range {
+    mut i = haystack.len - 1
+    let first = if anchored and haystack.len > 0 { i } else { 0 }
+    for i >= first {
+        for elem in p.elems {
+            if haystack[i].eq(elem) {
+                return Range(i, i + 1)
+            }
+        }
+        i -= 1
+    }
+    None()
+}
+
+--- Find one element that is equal to any of the given elements.
+
+    Every element of the haystack is compared with one given element after
+    the other. So `pred` is faster if there are many of them. ---
+pub fun any_of<T HasEq>(elems []T) AnyOf<T> {
+    AnyOf(elems)
+}
+
+pub struct Matcher<T> {
+    match_len fun([]T) ?Int
+}
+
+pub fun Matcher.lfind_pattern(p Matcher, haystack []T, anchored Bool = false) ?Range {
+    let end = if anchored and haystack.len > 0 { 1 } else { haystack.len }
+    for i in 0..end {
+        let n = try p.match_len(haystack[i..]) else { continue }
+        return Range(i, i + n)
+    }
+    None()
+}
+
+--- Find a match with a function.
+
+    The function is called at each position of the haystack until it finds
+    a match. It gets all elements from that position to the end, so it
+    always gets at least one. It returns how many of them belong to the
+    match, or `None` if no match starts at that position.
+
+    This pattern matches both kinds of line endings:
+
+        pattern.matcher(fun(rest []U8) ?Int {
+            when {
+                case rest.starts_with(b"\r\n"): Option(2)
+                case rest[0] == '\n': Option(1)
+                else: None()
+            }
+        }) ---
+pub fun matcher<T>(match_len fun([]T) ?Int) Matcher<T> {
+    Matcher(match_len)
+}
+
+--- Find an integer. Use `int` to create this pattern. ---
+pub struct IntPattern {
+    base Int
+    signed Bool
+}
+
+pub fun IntPattern.lfind_pattern(p IntPattern, haystack []U8, anchored Bool = false) ?Range {
+    let search_end = if anchored and haystack.len > 0 { 1 } else { haystack.len }
+    for b, i in haystack[0..search_end] {
+        let digits = if p.signed and b == '-' { i + 1 } else { i }
+        mut end = digits
+        for end < haystack.len {
+            let c = haystack[end]
+            let digit = when {
+                case c >= '0' and c <= '9': c - '0'
+                case c >= 'a' and c <= 'f': c - 'a' + 10
+                case c >= 'A' and c <= 'F': c - 'A' + 10
+                else: break
+            }
+            if digit.to_int() >= p.base {
+                break
+            }
+            end += 1
+        }
+        if end > digits {
+            return Range(i, end)
+        }
+    }
+    None()
+}
+
+--- Find an integer in the given base.
+
+    The base must be 2, 8, 10 or 16, otherwise this panics. Prefixes like
+    `0x` are not part of the number.
+
+    If `signed` is true, a minus belongs to the number whenever a digit
+    follows it. So `2026-12` has the matches `2026` and `-12`. If `signed`
+    is false, the matches are `2026` and `12`. ---
+pub fun int(base Int = 10, signed Bool = true) IntPattern {
+    if base != 2 and base != 8 and base != 10 and base != 16 {
+        panic("invalid base")
+    }
+    IntPattern(base, signed)
 }

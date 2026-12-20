@@ -1280,6 +1280,45 @@ fun main() void {
         try test.eq(U128(1) << U128(127), U128(1).rotl(-1))
     })
     _ = rotl_suite.run()
+
+    let character_suite = test.Suite.new("U8 character classes", @local)
+    character_suite.test("every byte is in the right classes", fun() !void {
+        fun run_class(f fun(U8) Bool, matches [][]U8) !void {
+            let @local = Arena()
+            for b in 0..256 {
+                let c = b.to_u8_clamped()
+                mut should_match = false
+                for m in matches {
+                    if m.contains([c][..]) {
+                        should_match = true
+                        break
+                    }
+                }
+                try test.eq(should_match, f(c), f"byte {b}".build(@local))
+            }
+        }
+
+        let digit = b"0123456789"
+        let lower = b"abcdefghijklmnopqrstuvwxyz"
+        let upper = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        let punct = b"!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
+        let cntrl = b"\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x7f"
+        let space = b" \t\n\x0b\x0c\r"
+
+        try run_class(U8.is_alnum, [lower, upper, digit][..])
+        try run_class(U8.is_alpha, [lower, upper][..])
+        try run_class(U8.is_blank, [b" \t"][..])
+        try run_class(U8.is_cntrl, [cntrl][..])
+        try run_class(U8.is_digit, [digit][..])
+        try run_class(U8.is_graph, [lower, upper, digit, punct][..])
+        try run_class(U8.is_lower, [lower][..])
+        try run_class(U8.is_print, [lower, upper, digit, punct, b" "][..])
+        try run_class(U8.is_punct, [punct][..])
+        try run_class(U8.is_space, [space][..])
+        try run_class(U8.is_upper, [upper][..])
+        try run_class(U8.is_xdigit, [digit, b"abcdefABCDEF"][..])
+    })
+    _ = character_suite.run()
 }
 
 fun fmt_ext_int(v Int, base Int, upper Bool, width Int, @a Arena) Str {

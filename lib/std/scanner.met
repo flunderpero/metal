@@ -1,0 +1,273 @@
+--- # Scanner
+
+    Read text or binary data piece by piece from left to right. Use `Scanner`
+    for bytes and `StrScanner` for strings. What to look for is an `LPattern`,
+    so this can be plain text or anything from `std.pattern`. Use
+    `pattern.matcher` to match with a function of your own.
+
+        mut s = StrScanner.new("width=42")
+        let name = s.take_until("=")   -- "width"
+        let value = try s.expect_int() -- 42
+
+    A scanner stays where it is if nothing matches. ---
+use std.pattern
+
+pub enum ScanErr Err =
+    | unexpected
+    | end_of_input
+
+pub struct Scanner {
+    data []U8
+    view []U8
+}
+
+pub fun Scanner.new(buf []U8) Scanner {
+    Scanner(buf, buf)
+}
+
+pub fun Scanner.pos(s &Scanner) Int {
+    s.data.len - s.view.len
+}
+
+--- Return everything between `start` and the current position.
+
+    `start` is an earlier result of `pos()`. ---
+pub fun Scanner.since(s &Scanner, start Int) []U8 {
+    s.data[start..s.pos()]
+}
+
+--- Skip to the next match, step over it and return it.
+
+    Return None and stay put if nothing matched. ---
+pub fun Scanner.find<P LPattern<[]U8>>(s &mut Scanner, p P) ?[]U8 {
+    let range = try p.lfind_pattern(s.view, anchored = false) else { return None() }
+    let result = s.view[range.start..range.end]
+    s.view = s.view[range.end..]
+    result
+}
+
+--- Try to read the pattern and return the match or `None` if nothing matched. ---
+pub fun Scanner.read<P LPattern<[]U8>>(s &mut Scanner, p P) ?[]U8 {
+    match p.lfind_pattern(s.view, anchored = true) {
+        case None: None()
+        else r: 
+            let result = s.view[..r.end]
+            s.view = s.view[r.end..]
+            result
+    }
+}
+
+pub fun Scanner.accept<P LPattern<[]U8>>(s &mut Scanner, p P) Bool {
+    s.read(p).is_some()
+}
+
+pub fun Scanner.expect<P LPattern<[]U8>>(s &mut Scanner, p P) !void {
+    if not s.accept(p) { return ScanErr.unexpected }
+}
+
+--- Read the pattern as often as it matches and return everything it matched.
+
+    This is empty if nothing matched. ---
+pub fun Scanner.take_while<P LPattern<[]U8>>(s &mut Scanner, p P) []U8 {
+    let start = s.view
+    for {
+        let prev_len = s.view.len
+        if not s.accept(p) or prev_len == s.view.len {
+            break
+        }
+    }
+    start[0..start.len - s.view.len]
+}
+
+--- Return everything before the match and step over the match.
+
+    Return None and stay put if nothing matched. ---
+pub fun Scanner.take_until<P LPattern<[]U8>>(s &mut Scanner, p P) ?[]U8 {
+    let range = try p.lfind_pattern(s.view, anchored = false) else { return None() }
+    let result = s.view[0..range.start]
+    s.view = s.view[range.end..]
+    result
+}
+
+--- Return everything before the match and stop in front of it.
+
+    Return None and stay put if nothing matched. ---
+pub fun Scanner.take_to<P LPattern<[]U8>>(s &mut Scanner, p P) ?[]U8 {
+    let range = try p.lfind_pattern(s.view, anchored = false) else { return None() }
+    let result = s.view[0..range.start]
+    s.view = s.view[range.start..]
+    result
+}
+
+--- Read an integer in the given base.
+
+    The base must be 2, 8, 10 or 16, otherwise this panics. A minus is only
+    accepted if `signed` is true.
+
+    Return `ScanErr.unexpected` if there is no integer at the current
+    position, and `NumParseErr.out_of_range` if it does not fit into an
+    `Int`. The scanner does not move on an error. ---
+pub fun Scanner.expect_int(s &mut Scanner, base Int = 10, signed Bool = true) !Int {
+    let p = pattern.int(base, signed)
+    let range = try p.lfind_pattern(s.view, anchored = true) else { return ScanErr.unexpected }
+    let n = try Int.from_ascii_str(s.view[0..range.end], base)
+    s.view = s.view[range.end..]
+    n
+}
+
+pub fun Scanner.is_at_end(s &Scanner) Bool {
+    s.view.len == 0
+}
+
+--- Read exactly `n` bytes.
+
+    Return `ScanErr.end_of_input` if fewer than `n` bytes are left. The
+    scanner does not move on an error. Panic if `n` is negative. ---
+pub fun Scanner.take(s &mut Scanner, n Int) ![]U8 {
+    if n < 0 {
+        panic("`n` must be >= 0")
+    }
+    if n > s.view.len {
+        return ScanErr.end_of_input
+    }
+    let result = s.view[0..n]
+    s.view = s.view[n..]
+    result
+}
+
+--- Return what's left emptying this scanner. ---
+pub fun Scanner.rest(s &mut Scanner) []U8 {
+    let result = s.view
+    s.view = s.view[s.view.len..]
+    result
+}
+
+--- Scan a string. This is a `Scanner` that returns `Str`.
+
+    Patterns work on the utf8 bytes of the string. All functions that take a
+    pattern panic if it cuts a rune apart, for example because it matches a
+    single byte of `ö`. Use `pattern.rune_pred` to match single runes. ---
+pub struct StrScanner {
+    scanner Scanner
+}
+
+pub fun StrScanner.new(str Str) StrScanner {
+    StrScanner(Scanner.new(str.as_bytes()))
+}
+
+--- Return the current position in bytes, not in runes. ---
+pub fun StrScanner.bytes_pos(s &StrScanner) Int {
+    s.scanner.pos()
+}
+
+--- Return everything between `start` and the current position.
+
+    `start` is an earlier result of `bytes_pos()`. Panic if it is inside a rune. ---
+pub fun StrScanner.since_bytes_pos(s &StrScanner, start Int) Str {
+    let bytes = s.scanner.since(start)
+    s.to_str(bytes)
+}
+
+--- Skip to the next match, step over it and return it.
+
+    Return None and stay put if nothing matched. ---
+pub fun StrScanner.find<P LPattern<[]U8>>(s &mut StrScanner, p P) ?Str {
+    let bytes = try s.scanner.find(p) else { return None() }
+    s.to_str(bytes)
+}
+
+--- Try to read the pattern and return the match or `None` if nothing matched. ---
+pub fun StrScanner.read<P LPattern<[]U8>>(s &mut StrScanner, p P) ?Str {
+    let bytes = try s.scanner.read(p) else { return None() }
+    s.to_str(bytes)
+}
+
+pub fun StrScanner.accept<P LPattern<[]U8>>(s &mut StrScanner, p P) Bool {
+    s.read(p).is_some()
+}
+
+pub fun StrScanner.expect<P LPattern<[]U8>>(s &mut StrScanner, p P) !void {
+    if not s.accept(p) { return ScanErr.unexpected }
+}
+
+--- Read the pattern as often as it matches and return everything it matched.
+
+    This is empty if nothing matched. ---
+pub fun StrScanner.take_while<P LPattern<[]U8>>(s &mut StrScanner, p P) Str {
+    let bytes = s.scanner.take_while(p)
+    s.to_str(bytes)
+}
+
+--- Return everything before the match and step over the match.
+
+    Return None and stay put if nothing matched. ---
+pub fun StrScanner.take_until<P LPattern<[]U8>>(s &mut StrScanner, p P) ?Str {
+    let view = s.scanner.view
+    let bytes = try s.scanner.take_until(p) else { return None() }
+    -- If the match starts inside a rune, the result ends with half a rune. This
+    -- happens if the pattern only matches the second byte of `ö`, for example.
+    -- `to_str` cannot see this, because the scanner already skipped the match.
+    check_rune_start(view[bytes.len..])
+    s.to_str(bytes)
+}
+
+--- Return everything before the match and stop in front of it.
+
+    Return None and stay put if nothing matched. ---
+pub fun StrScanner.take_to<P LPattern<[]U8>>(s &mut StrScanner, p P) ?Str {
+    let bytes = try s.scanner.take_to(p) else { return None() }
+    s.to_str(bytes)
+}
+
+--- Read an integer in the given base. This is the same as `Scanner.expect_int`. ---
+pub fun StrScanner.expect_int(s &mut StrScanner, base Int = 10, signed Bool = true) !Int {
+    s.scanner.expect_int(base, signed)
+}
+
+pub fun StrScanner.is_at_end(s &StrScanner) Bool {
+    s.scanner.is_at_end()
+}
+
+--- Read exactly `n` runes.
+
+    Return `ScanErr.end_of_input` if fewer than `n` runes are left. The
+    scanner does not move on an error. Panic if `n` is negative. ---
+pub fun StrScanner.take(s &mut StrScanner, n Int) !Str {
+    if n < 0 {
+        panic("`n` must be >= 0")
+    }
+    let view = s.scanner.view
+    mut end = 0
+    for _ in 0..n {
+        if end == view.len {
+            return ScanErr.end_of_input
+        }
+        end += 1
+        for end < view.len and not Rune.is_valid_utf8(view[end]) {
+            end += 1
+        }
+    }
+    let bytes = try s.scanner.take(end)
+    s.to_str(bytes)
+}
+
+--- Return what's left emptying this scanner. ---
+pub fun StrScanner.rest(s &mut StrScanner) Str {
+    let bytes = s.scanner.rest()
+    s.to_str(bytes)
+}
+
+--- Convert bytes that the scanner just moved over.
+
+    Panic if they start inside a rune or if the scanner stopped inside one. ---
+fun StrScanner.to_str(s &StrScanner, bytes []U8) Str {
+    check_rune_start(bytes)
+    check_rune_start(s.scanner.view)
+    unsafe bytes.as_str()
+}
+
+fun check_rune_start(bytes []U8) void {
+    if bytes.len > 0 and not Rune.is_valid_utf8(bytes[0]) {
+        panic("invalid utf8 range")
+    }
+}

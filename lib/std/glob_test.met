@@ -504,6 +504,11 @@ fun glob_match_tests<S Sut>(suite &mut test.Suite, g S, @a Arena) void {
         -- [:space:]
         try g.yes("[[:space:]]*", ["extra/ leading-space"][..])
         try g.yes("extra/*[[:space:]]", ["extra/with-tab\t"][..])
+        let space = glob.Pattern.new(b"a[[:space:]]")
+        try test.eq(true, space.matches(b"a\n", false))
+        try test.eq(true, space.matches(b"a\r", false))
+        try test.eq(false, space.matches(b"a\x0b", false), "Git does not match a vertical tab")
+        try test.eq(false, space.matches(b"a\x0c", false), "Git does not match a form feed")
 
         -- [:upper:]
         try g.yes("[[:upper:]]*", ["README.md"][..])
@@ -691,51 +696,6 @@ fun main() void {
         -- Each pair of backslashes is an escaped backslash, so a trailing space is escaped only if an
         -- odd number of backslashes comes right before it.
         try test.eq(b"a\\\\\\ ", glob.Pattern.new(b"a\\\\\\ ").text)
-    })
-
-    -- This test is modeled after:
-    -- https://github.com/git/git/blob/master/t/unit-tests/u-ctype.c
-    suite.test("POSIX character classes", fun() !void {
-        fun run_class(f fun(U8) Bool, matches [][]U8) !void {
-            let @local = Arena()
-            for b in 0..128 {
-                let c = b.to_u8_clamped()
-                mut should_match = false
-                for m in matches {
-                    if m.contains([c][..]) {
-                        should_match = true
-                        break
-                    }
-                }
-                try test.eq(should_match, f(c), f"byte {b}".build(@local))
-            }
-        }
-
-        let digit = b"0123456789"
-        let lower = b"abcdefghijklmnopqrstuvwxyz"
-        let upper = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-        let punct = b"!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
-        let cntrl = b"\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x7f"
-        let space = b" \n\r\t"
-
-        -- According to https://github.com/git/git/blob/master/wildmatch.c#L228
-        -- the following character classes are supported by Git:
-        -- "alnum" "alpha" "blank" "cntrl" "digit" "graph" "lower" "print" "punct" "space" "upper" "xdigit"
-
-        -- The expectations are directly taken from:
-        -- https://github.com/git/git/blob/master/t/unit-tests/u-ctype.c
-        try run_class(glob.is_alnum, [lower, upper, digit][..])
-        try run_class(glob.is_alpha, [lower, upper][..])
-        try run_class(glob.is_blank, [b" \t"][..])
-        try run_class(glob.is_cntrl, [cntrl][..])
-        try run_class(glob.is_digit, [digit][..])
-        try run_class(glob.is_graph, [lower, upper, digit, punct][..])
-        try run_class(glob.is_lower, [lower][..])
-        try run_class(glob.is_print, [lower, upper, digit, punct, b" "][..])
-        try run_class(glob.is_punct, [punct][..])
-        try run_class(glob.is_space, [space][..])
-        try run_class(glob.is_upper, [upper][..])
-        try run_class(glob.is_xdigit, [digit, b"abcdefABCDEF"][..])
     })
 
     suite.test("previous fuzz findings", fun() !void {

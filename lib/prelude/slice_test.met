@@ -120,6 +120,17 @@ fun main() void {
         -- Test with `pred`.
         try test.eq(Option(Range(2, 3)), "aa bb cc".as_bytes().lfind(pattern.pred(fun(b U8) { b == 32 })))
     })
+    suite.test("lfind anchored", fun() !void {
+        let not_found = Option<Range>(None())
+        try test.eq(Option(Range(0, 2)), b"aa bb aa".lfind(b"aa", anchored = true))
+        -- A search that is not anchored finds this.
+        try test.eq(not_found, b"aa bb aa".lfind(b"bb", anchored = true), "match too late")
+        try test.eq(not_found, b"".lfind(b"aa", anchored = true), "empty haystack")
+        try test.eq(Option(Range(0, 0)), b"aa bb aa".lfind(b"", anchored = true), "empty needle")
+
+        -- Test with `pred`.
+        try test.eq(not_found, b"aa bb cc".lfind(pattern.pred(fun(b U8) { b == 32 }), anchored = true))
+    })
     suite.test("rfind", fun() !void {
         -- Test with explicit pattern (here: `pattern.index`)
         try test.eq(Option(Range(9, 11)), "aa bb aa bb aa".as_bytes().rfind(pattern.index("bb".as_bytes())))
@@ -129,10 +140,21 @@ fun main() void {
         try test.eq(Option(Range(9, 11)), "aa bb aa bb aa".as_bytes().rfind("bb".as_bytes()))
         try test.eq(not_found, "aa bb aa".as_bytes().rfind("cc".as_bytes()))
         try test.eq(not_found, "".rfind("aa".as_bytes()), "empty haystack")
-        try test.eq(Option(Range(0, 0)), "aa bb aa".as_bytes().rfind("".as_bytes()), "empty needle")
+        try test.eq(Option(Range(8, 8)), "aa bb aa".as_bytes().rfind("".as_bytes()), "empty needle")
 
         -- Test with `pred`.
         try test.eq(Option(Range(5, 6)), "aa bb cc".as_bytes().rfind(pattern.pred(fun(b U8) { b == 32 })))
+    })
+    suite.test("rfind anchored", fun() !void {
+        let not_found = Option<Range>(None())
+        try test.eq(Option(Range(6, 8)), b"aa bb aa".rfind(b"aa", anchored = true))
+        -- A search that is not anchored finds this.
+        try test.eq(not_found, b"aa bb aa".rfind(b"bb", anchored = true), "match too early")
+        try test.eq(not_found, b"".rfind(b"aa", anchored = true), "empty haystack")
+        try test.eq(Option(Range(8, 8)), b"aa bb aa".rfind(b"", anchored = true), "empty needle")
+
+        -- Test with `pred`.
+        try test.eq(not_found, b"aa bb cc".rfind(pattern.pred(fun(b U8) { b == 32 }), anchored = true))
     })
     suite.test("lsplit", fun() !void {
         let @local = Arena()

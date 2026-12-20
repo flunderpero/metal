@@ -5,6 +5,8 @@
     and write it back as text with `encode()`. ---
 use std.map.Map
 use std.list.List
+use std.pattern
+use std.scanner.Scanner
 
 --- How deep arrays and objects may be nested, unless a call sets its own limit.
 
@@ -358,8 +360,7 @@ fun write_string(s Str, sw &mut StrWriter) void {
 }
 
 struct Decoder {
-    src []U8
-    pos Int
+    s Scanner
     max_depth Int
     @a Arena
 }
@@ -374,249 +375,207 @@ struct Decoder {
     Strings, arrays and objects are allocated in `@a`, so the result does
     not refer to `data`. ---
 pub fun decode(data []U8, @a Arena, max_depth Int = default_max_depth) !Value {
-    mut d = Decoder(data, 0, max_depth, @a)
+    mut d = Decoder(Scanner.new(data), max_depth, @a)
     let v = try d.read_value(0)
     d.skip_whitespace()
-    if d.pos != d.src.len {
+    if not d.s.is_at_end() {
         return DecodeErr.syntax
     }
     v
 }
 
---- Read the value at `d.pos`, which is inside `depth` arrays and objects. ---
+--- Read the next value, which is inside `depth` arrays and objects. ---
 fun Decoder.read_value(d &mut Decoder, depth Int) !Value {
     d.skip_whitespace()
-    if d.pos == d.src.len {
-        return DecodeErr.syntax
-    }
-    when d.src[d.pos] {
-        case '{': d.read_object(depth)
-        case '[': d.read_array(depth)
-        case '"': Value(try d.read_string())
-        case 't': d.read_literal(b"true", Value(true))
-        case 'f': d.read_literal(b"false", Value(false))
-        case 'n': d.read_literal(b"null", Value(Null()))
+    when {
+        case d.s.accept(b"{"): d.read_object(depth)
+        case d.s.accept(b"["): d.read_array(depth)
+        case d.s.accept(b#"""#): Value(try d.read_string())
+        case d.s.accept(b"true"): Value(true)
+        case d.s.accept(b"false"): Value(false)
+        case d.s.accept(b"null"): Value(Null())
         else: d.read_number()
     }
 }
 
+--- Read an object after its opening brace. ---
 fun Decoder.read_object(d &mut Decoder, depth Int) !Value {
     if depth >= d.max_depth {
         return DecodeErr.too_deep
     }
-    d.pos += 1
-    let m = Map<Str, Value>.new(8, d.@a)
-    d.skip_whitespace()
-    if d.skip('}') {
-        return Value(m)
+    if d.accept_token(b"}") {
+        -- 1 is the smallest capacity a Map can have.
+        return Value(Map<Str, Value>.new(1, d.@a))
     }
+    let m = Map<Str, Value>.new(8, d.@a)
     for {
-        d.skip_whitespace()
+        try d.expect_token(b#"""#)
         let key = try d.read_string()
         -- todo: `has()` and `set()` each hash the name. A name should be hashed once.
         if m.has(key) {
             return DecodeErr.duplicate_key
         }
-        d.skip_whitespace()
-        if not d.skip(':') {
-            return DecodeErr.syntax
-        }
+        try d.expect_token(b":")
         let value = try d.read_value(depth + 1)
         m.set(key, value)
-        d.skip_whitespace()
-        if d.skip('}') {
+        if not d.accept_token(b",") {
             break
         }
-        if not d.skip(',') {
-            return DecodeErr.syntax
-        }
     }
+    try d.expect_token(b"}")
     Value(m)
 }
 
+--- Read an array after its opening bracket. ---
 fun Decoder.read_array(d &mut Decoder, depth Int) !Value {
     if depth >= d.max_depth {
         return DecodeErr.too_deep
     }
-    d.pos += 1
-    let l = List<Value>.new(4, d.@a)
-    d.skip_whitespace()
-    if d.skip(']') {
-        return Value(l)
+    if d.accept_token(b"]") {
+        return Value(List<Value>.new(0, d.@a))
     }
+    let l = List<Value>.new(4, d.@a)
     for {
         let value = try d.read_value(depth + 1)
         l.push(value)
-        d.skip_whitespace()
-        if d.skip(']') {
+        if not d.accept_token(b",") {
             break
         }
-        if not d.skip(',') {
-            return DecodeErr.syntax
-        }
     }
+    try d.expect_token(b"]")
     Value(l)
 }
 
---- Read the string at `d.pos`. ---
+--- Read a string after its opening quote. ---
 fun Decoder.read_string(d &mut Decoder) !Str {
-    if not d.skip('"') {
-        return DecodeErr.syntax
-    }
-    let start = d.pos
-    mut has_escapes = false
-    for {
-        if d.pos == d.src.len {
-            return DecodeErr.syntax
-        }
-        let b = d.src[d.pos]
-        when {
-            case b == '"': break
-            case b < 0x20: return DecodeErr.syntax
-            case b == '\\':
-                has_escapes = true
-                d.pos += 1
-                -- The escapes are checked below. Here an escaped quote must not end
-                -- the string, and an escaped backslash must not start an escape.
-                _ = d.skip('"') or d.skip('\\')
-            case b < 0x80: d.pos += 1
-            else:
-                let decoded = Rune.decode_utf8(d.src[d.pos..])
-                if decoded.rune.is_none() {
-                    return DecodeErr.malformed_utf8
-                }
-                d.pos += decoded.len
-        }
-    }
-    let raw = d.src[start..d.pos]
-    d.pos += 1
-    -- The loop above went over `raw` rune by rune, so it is valid UTF-8.
-    if not has_escapes {
-        let copy = raw.copy(d.@a)
+    let unescaped = pattern.matcher(match_unescaped_char)
+    let start = d.s.take_while(unescaped)
+    if d.s.accept(b#"""#) {
+        let copy = start.copy(d.@a)
         return unsafe copy.as_str()
     }
-    -- Every escape is at least as long as the UTF-8 it stands for: `\n` is 2
-    -- bytes for 1, `\uXXXX` 6 for at most 3, and a surrogate pair 12 for 4.
-    -- So the decoded string never needs more bytes than `raw` has.
-    let out = unsafe d.@a.slice_uninit.<U8>(raw.len)
-    mut n = 0
-    mut i = 0
-    for i < raw.len {
-        let b = raw[i]
-        if b != '\\' {
-            out[n] = b
-            n += 1
-            i += 1
-            continue
-        }
-        -- The backslash of an escape is never the last byte of `raw`, because the
-        -- loop above steps over a quote that follows it.
-        let e = raw[i + 1]
-        if e == 'u' {
-            if i + 6 > raw.len {
-                return DecodeErr.syntax
-            }
-            mut code = try U32.from_ascii_str(raw[i + 2..i + 6], 16) else { return DecodeErr.syntax }
-            i += 6
-            -- A high surrogate that no low one follows stays in `code` as it is, and so
-            -- does a low one without a high one before it. `from_u32_checked()` below
-            -- rejects both.
-            let is_high = code >= 0xD800 and code <= 0xDBFF
-            if is_high and i + 6 <= raw.len and raw[i] == '\\' and raw[i + 1] == 'u' {
-                let low = try U32.from_ascii_str(raw[i + 2..i + 6], 16) else { return DecodeErr.syntax }
-                if low >= 0xDC00 and low <= 0xDFFF {
-                    code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
-                    i += 6
-                }
-            }
-            let r = try Rune.from_u32_checked(code) else { return DecodeErr.syntax }
-            let utf8 = r.to_bytes()
-            n += out[n..].set(utf8.as_slice())
-            continue
-        }
-        out[n] = when e {
-            case '"' or '\\' or '/': e
-            case 'b': U8(0x08)
-            case 'f': U8(0x0C)
-            case 'n': U8('\n')
-            case 'r': U8('\r')
-            case 't': U8('\t')
-            else: return DecodeErr.syntax
-        }
-        n += 1
-        i += 2
+    let sw = StrWriter.new(start.len + 32, d.@a)
+    unsafe sw.write_utf8_unchecked(start)
+    for not d.s.accept(b#"""#) {
+        let r = try d.read_escape()
+        sw.write(r)
+        unsafe sw.write_utf8_unchecked(d.s.take_while(unescaped))
     }
-    -- `out` is `raw` with every escape replaced by the UTF-8 of its character,
-    -- so it is valid UTF-8 as well.
-    unsafe out[0..n].as_str()
+    sw.as_str()
 }
 
---- Read the number at `d.pos` into an Int if it has neither a fraction nor
-    an exponent, and into a Float otherwise. ---
+--- Return the length in bytes of the next character if it needs no escape.
+
+    This is `None` at a quote, a backslash, a control character or invalid UTF-8. ---
+fun match_unescaped_char(rest []U8) ?Int {
+    when {
+        case rest[0] == '"' or rest[0] == '\\' or rest[0] < 0x20: None()
+        case rest[0] < 0x80: Option(1)
+        else:
+            let decoded = Rune.decode_utf8(rest)
+            if decoded.rune.is_some() { Option(decoded.len) } else { None() }
+    }
+}
+
+--- Read an escape and return the character it stands for. ---
+fun Decoder.read_escape(d &mut Decoder) !Rune {
+    when {
+        case d.s.accept(b#"\\""#): '"'
+        case d.s.accept(b"\\\\"): '\\'
+        case d.s.accept(b"\\/"): '/'
+        case d.s.accept(b"\\b"): '\x08'
+        case d.s.accept(b"\\f"): '\x0C'
+        case d.s.accept(b"\\n"): '\n'
+        case d.s.accept(b"\\r"): '\r'
+        case d.s.accept(b"\\t"): '\t'
+        case d.s.accept(b"\\u"): d.read_unicode_escape()
+        else:
+            _ = d.s.accept(b"\\")
+            let rest = d.s.rest()
+            if rest.len > 0 and Rune.decode_utf8(rest).rune.is_none() {
+                return DecodeErr.malformed_utf8
+            }
+            DecodeErr.syntax
+    }
+}
+
+--- Read a unicode escape after its `\u`. This can be a surrogate pair. ---
+fun Decoder.read_unicode_escape(d &mut Decoder) !Rune {
+    mut code = try d.read_hex4()
+    if code >= 0xD800 and code <= 0xDBFF {
+        if not d.s.accept(b"\\u") {
+            return DecodeErr.syntax
+        }
+        let low = try d.read_hex4()
+        if low < 0xDC00 or low > 0xDFFF {
+            return DecodeErr.syntax
+        }
+        code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
+    }
+    -- This rejects a low surrogate without a high one before it.
+    try Rune.from_u32_checked(code) else { return DecodeErr.syntax }
+}
+
+fun Decoder.read_hex4(d &mut Decoder) !U32 {
+    let digits = try d.s.take(4) else { return DecodeErr.syntax }
+    try U32.from_ascii_str(digits, 16) else { return DecodeErr.syntax }
+}
+
+--- Read a number into an Int if it has neither a fraction nor an exponent,
+    and into a Float otherwise. ---
 fun Decoder.read_number(d &mut Decoder) !Value {
-    let start = d.pos
-    _ = d.skip('-')
-    -- `01` ends after the 0, and the caller fails on the 1.
-    if not d.skip('0') and d.skip_digits() == 0 {
-        return DecodeErr.syntax
+    let start = d.s.pos()
+    _ = d.s.accept(b"-")
+    -- No digit may follow a leading 0. `01` ends after the 0,
+    -- and the caller fails on the `1` next.
+    if not d.s.accept(b"0") {
+        try d.expect_digits()
     }
-    mut is_float = false
-    if d.skip('.') {
-        is_float = true
-        if d.skip_digits() == 0 {
-            return DecodeErr.syntax
-        }
+    let has_fraction = d.s.accept(b".")
+    if has_fraction {
+        try d.expect_digits()
     }
-    if d.skip('e') or d.skip('E') {
-        is_float = true
-        _ = d.skip('+') or d.skip('-')
-        if d.skip_digits() == 0 {
-            return DecodeErr.syntax
-        }
+    let has_exponent = d.s.accept(pattern.any_of(b"eE"))
+    if has_exponent {
+        _ = d.s.accept(pattern.any_of(b"+-"))
+        try d.expect_digits()
     }
-    let text = d.src[start..d.pos]
+    let text = d.s.since(start)
     -- Only text in JSON's number format gets here. `Int.from_ascii_str()` and
     -- `Float.from_ascii_str()` accept all of it, so they can only fail on the size.
-    if not is_float {
-        let i = try Int.from_ascii_str(text) else { return DecodeErr.number_out_of_range }
-        return Value(i)
+    if has_fraction or has_exponent {
+        let f = try Float.from_ascii_str(text) else { return DecodeErr.number_out_of_range }
+        return Value(f)
     }
-    let f = try Float.from_ascii_str(text) else { return DecodeErr.number_out_of_range }
-    Value(f)
+    -- todo: Consider adding U64 to `Value` for integers that are too large for an Int.
+    let i = try Int.from_ascii_str(text) else { return DecodeErr.number_out_of_range }
+    Value(i)
 }
 
---- Read the literal name `word`, which stands for the value `v`. ---
-fun Decoder.read_literal(d &mut Decoder, word []U8, v Value) !Value {
-    if not d.src[d.pos..].starts_with(word) {
+--- Skip whitespace and then step over `token` if it comes next.
+
+    Use this between tokens. Inside strings and numbers whitespace must not be
+    skipped, so read those with `d.s` directly. ---
+fun Decoder.accept_token(d &mut Decoder, token []U8) Bool {
+    d.skip_whitespace()
+    d.s.accept(token)
+}
+
+--- Same as `accept_token()`, but return `DecodeErr.syntax` if `token` does not come next. ---
+fun Decoder.expect_token(d &mut Decoder, token []U8) !void {
+    if not d.accept_token(token) {
         return DecodeErr.syntax
     }
-    d.pos += word.len
-    v
 }
 
---- Skip the digits at `d.pos` and return how many there were. ---
-fun Decoder.skip_digits(d &mut Decoder) Int {
-    let start = d.pos
-    for d.pos < d.src.len and d.src[d.pos] >= '0' and d.src[d.pos] <= '9' {
-        d.pos += 1
+--- Step over at least one digit, or return `DecodeErr.syntax` if there is none. ---
+fun Decoder.expect_digits(d &mut Decoder) !void {
+    let digits = d.s.take_while(pattern.pred(U8.is_digit))
+    if digits.len == 0 {
+        return DecodeErr.syntax
     }
-    d.pos - start
 }
 
 fun Decoder.skip_whitespace(d &mut Decoder) void {
-    for d.pos < d.src.len {
-        when d.src[d.pos] {
-            case ' ' or '\t' or '\n' or '\r': d.pos += 1
-            else: break
-        }
-    }
-}
-
---- Step over `b` if it is the next byte, and return whether it was. ---
-fun Decoder.skip(d &mut Decoder, b U8) Bool {
-    if d.pos == d.src.len or d.src[d.pos] != b {
-        return false
-    }
-    d.pos += 1
-    true
+    _ = d.s.take_while(pattern.any_of(b" \t\n\r"))
 }

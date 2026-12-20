@@ -126,6 +126,29 @@ fun main() void {
         let escaped = try json.decode(b#"{"\\u0061\\n": 1}"#, @local)
         try test.eq(json.Value(1), escaped.get("a\n"))
     })
+    -- Empty arrays and objects are allocated without spare room, so adding to them must grow them.
+    decode_suite.test("adding to empty arrays and objects", fun() {
+        let @local = Arena()
+        let array = try json.decode(b"[]", @local)
+        match array {
+            case &mut List<json.Value> l:
+                l.push(json.Value(1))
+                l.push(json.Value(2))
+            else: try test.ok(false, "not an array")
+        }
+        try test.eq(json.Value(1), array.at(0))
+        try test.eq(json.Value(2), array.at(1))
+        let object = try json.decode(b"{}", @local)
+        try test.ok(object.get("a").is_none())
+        match object {
+            case &mut Map<Str, json.Value> m:
+                m.set("a", json.Value(1))
+                m.set("b", json.Value(2))
+            else: try test.ok(false, "not an object")
+        }
+        try test.eq(json.Value(1), object.get("a"))
+        try test.eq(json.Value(2), object.get("b"))
+    })
     -- Whitespace is space, tab, newline and carriage return, before and after every token.
     decode_suite.test("whitespace", fun() {
         let @local = Arena()

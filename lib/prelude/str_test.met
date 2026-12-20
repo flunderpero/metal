@@ -315,6 +315,17 @@ fun main() void {
         -- Test with `rune_pred`.
         try test.eq(Option(Range(3, 4)), "AA bb".lfind(pattern.rune_pred(Rune.is_lower)))
     })
+    suite.test("lfind anchored", fun() !void {
+        let not_found = Option<Range>(None())
+        try test.eq(Option(Range(0, 2)), "aa bb aa".lfind("aa", anchored = true))
+        -- A search that is not anchored finds this.
+        try test.eq(not_found, "aa bb aa".lfind("bb", anchored = true), "match too late")
+        try test.eq(not_found, "".lfind("aa", anchored = true), "empty haystack")
+        try test.eq(Option(Range(0, 0)), "aa bb aa".lfind("", anchored = true), "empty needle")
+
+        -- Test with `rune_pred`.
+        try test.eq(not_found, "AA bb".lfind(pattern.rune_pred(Rune.is_lower), anchored = true))
+    })
     suite.test("rfind", fun() !void {
         -- Test with explicit pattern (here: `pattern.index`)
         try test.eq(Option(Range(9, 11)), "aa bb aa bb aa".rfind(pattern.index("bb".as_bytes())))
@@ -324,7 +335,15 @@ fun main() void {
         try test.eq(Option(Range(9, 11)), "aa bb aa bb aa".rfind("bb"))
         try test.eq(not_found, "aa bb aa".rfind("cc"))
         try test.eq(not_found, "".rfind("aa"), "empty haystack")
-        try test.eq(Option(Range(0, 0)), "aa bb aa".rfind(""), "empty needle")
+        try test.eq(Option(Range(8, 8)), "aa bb aa".rfind(""), "empty needle")
+    })
+    suite.test("rfind anchored", fun() !void {
+        let not_found = Option<Range>(None())
+        try test.eq(Option(Range(6, 8)), "aa bb aa".rfind("aa", anchored = true))
+        -- A search that is not anchored finds this.
+        try test.eq(not_found, "aa bb aa".rfind("bb", anchored = true), "match too early")
+        try test.eq(not_found, "".rfind("aa", anchored = true), "empty haystack")
+        try test.eq(Option(Range(8, 8)), "aa bb aa".rfind("", anchored = true), "empty needle")
     })
     suite.test("lsplit", fun() !void {
         let @local = Arena()

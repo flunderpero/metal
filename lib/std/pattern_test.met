@@ -25,8 +25,26 @@ fun main() void {
         try test.eq(not_found, sut.rfind_pattern("a".as_bytes()), "needle longer than haystack")
 
         let empty = pattern.Index<U8>("".as_bytes())
-        try test.eq(not_found, sut.lfind_pattern("bb cc dd".as_bytes()), "empty needle")
-        try test.eq(not_found, sut.rfind_pattern("bb cc dd".as_bytes()), "empty needle")
+        try test.eq(Option(Range(0, 0)), empty.lfind_pattern("bb cc dd".as_bytes()), "empty needle")
+        try test.eq(Option(Range(8, 8)), empty.rfind_pattern("bb cc dd".as_bytes()), "empty needle")
+    })
+    suite.test("index anchored", fun() !void {
+        let sut = pattern.index(b"aa")
+        let not_found = Option<Range>(None())
+
+        -- Both ends match, so the range shows which end was taken.
+        try test.eq(Option(Range(0, 2)), sut.lfind_pattern(b"aa bb aa", anchored = true))
+        try test.eq(Option(Range(6, 8)), sut.rfind_pattern(b"aa bb aa", anchored = true))
+
+        try test.eq(Option(Range(0, 2)), sut.lfind_pattern(b"aa", anchored = true), "exact match")
+        try test.eq(Option(Range(0, 2)), sut.rfind_pattern(b"aa", anchored = true), "exact match")
+
+        -- A search that is not anchored finds these.
+        try test.eq(not_found, sut.lfind_pattern(b"baa", anchored = true), "match one too late")
+        try test.eq(not_found, sut.rfind_pattern(b"aab", anchored = true), "match one too early")
+
+        try test.eq(not_found, sut.lfind_pattern(b"", anchored = true), "empty haystack")
+        try test.eq(not_found, sut.rfind_pattern(b"", anchored = true), "empty haystack")
     })
     suite.test("pred", fun() !void {
         let sut = pattern.pred(fun(b U8) { b == 32})
@@ -37,12 +55,116 @@ fun main() void {
         try test.eq(not_found, sut.lfind_pattern("aabb".as_bytes()))
         try test.eq(not_found, sut.rfind_pattern("aabb".as_bytes()))
     })
+    suite.test("pred anchored", fun() !void {
+        let sut = pattern.pred(fun(b U8) { b == 32 })
+        let not_found = Option<Range>(None())
+
+        try test.eq(Option(Range(0, 1)), sut.lfind_pattern(b" a ", anchored = true))
+        try test.eq(Option(Range(2, 3)), sut.rfind_pattern(b" a ", anchored = true))
+
+        -- A search that is not anchored finds these.
+        try test.eq(not_found, sut.lfind_pattern(b"a ", anchored = true), "match one too late")
+        try test.eq(not_found, sut.rfind_pattern(b" a", anchored = true), "match one too early")
+
+        try test.eq(not_found, sut.lfind_pattern(b"", anchored = true), "empty haystack")
+        try test.eq(not_found, sut.rfind_pattern(b"", anchored = true), "empty haystack")
+    })
     suite.test("rune_pred", fun() !void {
         let sut = pattern.rune_pred(Rune.is_lower)
         try test.eq(Option(Range(3, 4)), sut.lfind_pattern("BB aa".as_bytes()))
 
         let not_found = Option<Range>(None())
         try test.eq(not_found, sut.lfind_pattern("BB AA".as_bytes()))
+    })
+    suite.test("rune_pred anchored", fun() !void {
+        let sut = pattern.rune_pred(fun(r) { r == 'ä' })
+        let not_found = Option<Range>(None())
+
+        -- The range covers both bytes of the rune.
+        try test.eq(Option(Range(0, 2)), sut.lfind_pattern("äb".as_bytes(), anchored = true))
+        -- A search that is not anchored finds this.
+        try test.eq(not_found, sut.lfind_pattern("bä".as_bytes(), anchored = true), "match one too late")
+        try test.eq(not_found, sut.lfind_pattern(b"", anchored = true), "empty haystack")
+    })
+    suite.test("any_of", fun() !void {
+        let sut = pattern.any_of(b" \t")
+        try test.eq(Option(Range(1, 2)), sut.lfind_pattern(b"a\tb c"), "the haystack decides which one comes first")
+        try test.eq(Option(Range(3, 4)), sut.rfind_pattern(b"a\tb c"))
+
+        try test.ok(sut.lfind_pattern(b"abc").is_none())
+        try test.ok(sut.rfind_pattern(b"abc").is_none())
+
+        let empty = pattern.any_of(b"")
+        try test.ok(empty.lfind_pattern(b"abc").is_none(), "nothing to look for")
+        try test.ok(empty.rfind_pattern(b"abc").is_none(), "nothing to look for")
+    })
+    suite.test("any_of anchored", fun() !void {
+        let sut = pattern.any_of(b" \t")
+        try test.eq(Option(Range(0, 1)), sut.lfind_pattern(b"\ta ", anchored = true))
+        try test.eq(Option(Range(2, 3)), sut.rfind_pattern(b"\ta ", anchored = true))
+
+        try test.ok(sut.lfind_pattern(b"a ", anchored = true).is_none(), "match one too late")
+        try test.ok(sut.rfind_pattern(b" a", anchored = true).is_none(), "match one too early")
+
+        try test.ok(sut.lfind_pattern(b"", anchored = true).is_none(), "empty haystack")
+        try test.ok(sut.rfind_pattern(b"", anchored = true).is_none(), "empty haystack")
+    })
+    suite.test("matcher", fun() !void {
+        let sut = pattern.matcher(fun(rest []U8) ?Int {
+            when {
+                case rest.starts_with(b"\r\n"): Option(2)
+                case rest[0] == '\n': Option(1)
+                else: None()
+            }
+        })
+        try test.eq(Option(Range(1, 3)), sut.lfind_pattern(b"a\r\nb\n"), "the function decides the length")
+        try test.eq(Option(Range(1, 2)), sut.lfind_pattern(b"a\nb\r\n"))
+        try test.eq(Option(Range(2, 3)), sut.lfind_pattern(b"ab\n"), "match at the end")
+
+        try test.ok(sut.lfind_pattern(b"ab").is_none())
+        try test.ok(sut.lfind_pattern(b"").is_none(), "empty haystack")
+    })
+    suite.test("matcher anchored", fun() !void {
+        let sut = pattern.matcher(fun(rest []U8) ?Int {
+            if rest.starts_with(b"\r\n") { Option(2) } else { None() }
+        })
+        try test.eq(Option(Range(0, 2)), sut.lfind_pattern(b"\r\na", anchored = true))
+
+        try test.ok(sut.lfind_pattern(b"a\r\n", anchored = true).is_none(), "match one too late")
+        try test.ok(sut.lfind_pattern(b"", anchored = true).is_none(), "empty haystack")
+    })
+    suite.test("int", fun() !void {
+        let sut = pattern.int()
+        try test.eq(Option(Range(1, 3)), sut.lfind_pattern(b"a42b"))
+        try test.eq(Option(Range(1, 4)), sut.lfind_pattern(b"a-42"), "the minus belongs to the number")
+        try test.eq(Option(Range(1, 3)), sut.lfind_pattern(b"--5"), "only one minus belongs to the number")
+        try test.eq(Option(Range(4, 5)), sut.lfind_pattern(b"a-b 5"), "a minus without a digit is skipped")
+
+        try test.ok(sut.lfind_pattern(b"ab").is_none())
+        try test.ok(sut.lfind_pattern(b"a-").is_none(), "a minus is not a number")
+        try test.ok(sut.lfind_pattern(b"").is_none(), "empty haystack")
+    })
+    suite.test("int anchored", fun() !void {
+        let sut = pattern.int()
+        try test.eq(Option(Range(0, 2)), sut.lfind_pattern(b"42b", anchored = true))
+        try test.eq(Option(Range(0, 3)), sut.lfind_pattern(b"-42", anchored = true))
+
+        try test.ok(sut.lfind_pattern(b"a42", anchored = true).is_none(), "match one too late")
+        try test.ok(sut.lfind_pattern(b"--5", anchored = true).is_none(), "only one minus belongs to the number")
+        try test.ok(sut.lfind_pattern(b"", anchored = true).is_none(), "empty haystack")
+    })
+    suite.test("int base", fun() !void {
+        try test.eq(Option(Range(1, 3)), pattern.int(base = 2).lfind_pattern(b"2102"))
+        try test.eq(Option(Range(1, 3)), pattern.int(base = 8).lfind_pattern(b"8078"))
+        try test.eq(Option(Range(1, 7)), pattern.int(base = 16).lfind_pattern(b"g09afAFg"))
+        try test.eq(Option(Range(1, 4)), pattern.int(base = 16).lfind_pattern(b"g-ffg"), "the minus belongs to the number")
+        try test.eq(Option(Range(0, 1)), pattern.int(base = 16).lfind_pattern(b"0x1f"), "a prefix is not part of the number")
+    })
+    suite.test("int unsigned", fun() !void {
+        let sut = pattern.int(signed = false)
+        try test.eq(Option(Range(0, 2)), sut.lfind_pattern(b"42"))
+        try test.eq(Option(Range(1, 3)), sut.lfind_pattern(b"-42"), "the minus is skipped")
+        try test.ok(sut.lfind_pattern(b"-42", anchored = true).is_none(), "a minus is not part of the number")
     })
     _ = suite.run()
 

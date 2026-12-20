@@ -1,0 +1,319 @@
+use std.list.List
+use std.pattern
+use std.scanner
+use std.scanner.Scanner
+use std.scanner.StrScanner
+use std.io
+use std.test
+
+pub fun main() void {
+    let @local = Arena()
+    let bytes_suite = test.Suite.new("Scanner", @local)
+
+    bytes_suite.test("happy path", fun() !void {
+        enum HTTPErr Err =
+            | malformed
+            | invalid_status
+
+        struct Header {
+            name []U8
+            value []U8
+        }
+
+        struct Response {
+            status Int
+            reason []U8
+            headers &mut List<Header>
+            body []U8
+        }
+
+        --- Check for a character that is allowed in a header name. ---
+        fun is_header_token(b U8) Bool {
+            b.is_alnum() or b"!#$%&'*+-.^_`|~".contains([b][..])
+        }
+
+        fun parse_response(data []U8, @a Arena) !Response {
+            mut s = Scanner.new(data)
+
+            try s.expect(b"HTTP/1.1 ")
+            let digits = try s.take(3)
+            let status = try Int.from_ascii_str(digits) else { return HTTPErr.invalid_status }
+            if status < 100 or status > 599 {
+                return HTTPErr.invalid_status
+            }
+            try s.expect(b" ")
+            let reason = try s.take_until(b"\r\n") else { return HTTPErr.malformed }
+
+            -- The headers end with an empty line.
+            let headers = List<Header>.new(8, @a)
+            for not s.accept(b"\r\n") {
+                let name = s.take_while(pattern.pred(is_header_token))
+                if name.len == 0 {
+                    return HTTPErr.malformed
+                }
+                try s.expect(b":")
+                _ = s.take_while(pattern.any_of(b" \t"))
+                let value = try s.take_until(b"\r\n") else { return HTTPErr.malformed }
+                headers.push(Header(name, value.rtrim(b" \t")))
+            }
+
+            Response(status, reason, headers, s.rest())
+        }
+
+        let @local = Arena()
+        let src = bm"
+            HTTP/1.1 200 OK\r
+            Content-Type: text/plain\r
+            Server: \tmetall\t \r
+            \r
+            hello
+            "
+        let response = try parse_response(src, @local)
+        try test.eq(200, response.status)
+        try test.eq(b"OK", response.reason)
+        try test.eq(2, response.headers.len)
+        try test.eq(b"Content-Type", response.headers.get(0).name)
+        try test.eq(b"text/plain", response.headers.get(0).value)
+        try test.eq(b"Server", response.headers.get(1).name)
+        try test.eq(b"metall", response.headers.get(1).value, "without the spaces and tabs around it")
+        try test.eq(b"hello", response.body)
+    })
+
+    bytes_suite.test("find", fun() !void {
+        mut sut = Scanner.new(b"hi there 42")
+        try test.eq(Option(b"there"), sut.find(b"there"))
+        try test.eq(b" 42", sut.view)
+        try test.ok(sut.find(b"hi").is_none(), "does not go back")
+        try test.eq(b" 42", sut.view, "stays without a match")
+        try test.eq(Option(b""), sut.find(b""), "an empty pattern matches right here")
+        try test.eq(b" 42", sut.view, "stays with an empty pattern")
+    })
+    bytes_suite.test("accept", fun() !void {
+        mut sut = Scanner.new(b"hi there")
+        try test.not_ok(sut.accept(b"there"), "does not search ahead")
+        try test.eq(b"hi there", sut.view, "stays without a match")
+        try test.ok(sut.accept(b"hi"))
+        try test.eq(b" there", sut.view)
+        try test.ok(sut.accept(b""), "an empty pattern always matches")
+        try test.eq(b" there", sut.view, "stays with an empty pattern")
+    })
+    bytes_suite.test("expect", fun() !void {
+        mut sut = Scanner.new(b"hi there")
+        try test.err(sut.expect(b"there"), scanner.ScanErr.unexpected, "does not search ahead")
+        try test.eq(b"hi there", sut.view, "stays without a match")
+        try sut.expect(b"hi")
+        try test.eq(b" there", sut.view)
+        try sut.expect(b"")
+        try test.eq(b" there", sut.view, "stays with an empty pattern")
+    })
+    bytes_suite.test("take_until", fun() !void {
+        mut sut = Scanner.new(b"name: value")
+        try test.eq(Option(b"name"), sut.take_until(b": "))
+        try test.eq(b"value", sut.view, "steps over the match")
+        try test.ok(sut.take_until(b": ").is_none())
+        try test.eq(b"value", sut.view, "stays without a match")
+        try test.eq(Option(b""), sut.take_until(b""), "an empty pattern matches right here")
+        try test.eq(b"value", sut.view, "stays with an empty pattern")
+    })
+    bytes_suite.test("take_while", fun() !void {
+        mut sut = Scanner.new(b"ababac")
+        try test.eq(b"abab", sut.take_while(b"ab"), "repeats the whole pattern")
+        try test.eq(b"ac", sut.view)
+        try test.eq(b"", sut.take_while(b"ab"))
+        try test.eq(b"ac", sut.view, "stays without a match")
+        try test.eq(b"", sut.take_while(b""), "does not loop forever")
+        try test.eq(b"ac", sut.view, "stays with an empty pattern")
+    })
+    bytes_suite.test("expect_int", fun() !void {
+        mut sut = Scanner.new(b"42 7")
+        try test.eq(42, try sut.expect_int())
+        try test.eq(b" 7", sut.view)
+        try test.err(sut.expect_int(), scanner.ScanErr.unexpected, "does not search ahead")
+        try test.eq(b" 7", sut.view, "stays without a number")
+
+        mut negative = Scanner.new(b"-42")
+        try test.eq(-42, try negative.expect_int())
+        try test.eq(b"", negative.view)
+
+        mut only_minus = Scanner.new(b"-a")
+        try test.err(only_minus.expect_int(), scanner.ScanErr.unexpected, "a minus is not a number")
+        try test.eq(b"-a", only_minus.view, "stays with only a minus")
+
+        mut too_big = Scanner.new(b"99999999999999999999")
+        try test.err(too_big.expect_int(), NumParseErr.out_of_range)
+        try test.eq(b"99999999999999999999", too_big.view, "stays if the number is too big")
+
+        mut hex = Scanner.new(b"-1F\r\n")
+        try test.err(hex.expect_int(base = 16, signed = false), scanner.ScanErr.unexpected, "a minus is not accepted")
+        try test.eq(b"-1F\r\n", hex.view, "stays with an unexpected minus")
+        try test.eq(-31, try hex.expect_int(base = 16))
+        try test.eq(b"\r\n", hex.view)
+    })
+    bytes_suite.test("take", fun() !void {
+        mut sut = Scanner.new(b"hello")
+        try test.eq(b"he", try sut.take(2))
+        try test.eq(b"llo", sut.view)
+        try test.err(sut.take(4), scanner.ScanErr.end_of_input, "one byte too many")
+        try test.eq(b"llo", sut.view, "stays if too few bytes are left")
+        try test.eq(b"", try sut.take(0))
+        try test.eq(b"llo", sut.view, "stays with zero bytes")
+        try test.eq(b"llo", try sut.take(3), "everything that is left")
+        try test.eq(b"", sut.view)
+    })
+    bytes_suite.test("rest", fun() !void {
+        mut sut = Scanner.new(b"hi there")
+        try sut.expect(b"hi ")
+        try test.eq(b"there", sut.rest())
+        try test.eq(b"", sut.view)
+        try test.eq(b"", sut.rest(), "nothing is left")
+    })
+    bytes_suite.test("read", fun() !void {
+        mut sut = Scanner.new(b"hi there")
+        try test.ok(sut.read(b"there").is_none(), "does not search ahead")
+        try test.eq(b"hi there", sut.view, "stays without a match")
+        try test.eq(Option(b"hi"), sut.read(b"hi"))
+        try test.eq(b" there", sut.view)
+        try test.eq(Option(b""), sut.read(b""), "an empty pattern always matches")
+        try test.eq(b" there", sut.view, "stays with an empty pattern")
+    })
+    bytes_suite.test("take_to", fun() !void {
+        mut sut = Scanner.new(b"name: value")
+        try test.eq(Option(b"name"), sut.take_to(b": "))
+        try test.eq(b": value", sut.view, "stops before the match")
+        try test.eq(Option(b""), sut.take_to(b": "), "the match is right here")
+        try test.eq(b": value", sut.view, "does not step over the match")
+        try test.ok(sut.take_to(b"=").is_none())
+        try test.eq(b": value", sut.view, "stays without a match")
+        try test.eq(Option(b""), sut.take_to(b""), "an empty pattern matches right here")
+        try test.eq(b": value", sut.view, "stays with an empty pattern")
+    })
+    bytes_suite.test("pos", fun() !void {
+        mut sut = Scanner.new(b"hi there")
+        try test.eq(0, sut.pos())
+        try sut.expect(b"hi ")
+        try test.eq(3, sut.pos())
+        try test.not_ok(sut.accept(b"hi"))
+        try test.eq(3, sut.pos(), "stays without a match")
+        _ = sut.rest()
+        try test.eq(8, sut.pos(), "the end of the input")
+    })
+    bytes_suite.test("since", fun() !void {
+        mut sut = Scanner.new(b"on 2026-12 or later")
+        try sut.expect(b"on ")
+        let start = sut.pos()
+        try test.eq(b"", sut.since(start), "nothing was read yet")
+        _ = try sut.expect_int()
+        try sut.expect(b"-")
+        _ = try sut.expect_int()
+        try test.eq(b"2026-12", sut.since(start))
+        try test.eq(b" or later", sut.view, "does not move")
+        try test.eq(b"on 2026-12", sut.since(0), "from the start of the input")
+    })
+
+    _ = bytes_suite.run()
+
+    let str_suite = test.Suite.new("StrScanner", @local)
+
+    str_suite.test("happy path", fun() !void {
+        mut sut = StrScanner.new(#"größe: 42 "süß 😀""#)
+        try test.eq(Option("größe"), sut.take_until(": "))
+        try test.eq(42, try sut.expect_int())
+        try sut.expect(" \"")
+        try test.eq(Option("süß 😀"), sut.take_until("\""))
+        try test.ok(sut.is_at_end())
+    })
+
+    str_suite.test("find", fun() !void {
+        mut sut = StrScanner.new("ä süß 42")
+        try test.eq(Option("süß"), sut.find("süß"))
+        try test.eq(b" 42", sut.scanner.view)
+        try test.ok(sut.find("ä").is_none(), "does not go back")
+        try test.eq(b" 42", sut.scanner.view, "stays without a match")
+    })
+    str_suite.test("read", fun() !void {
+        mut sut = StrScanner.new("süß 42")
+        try test.ok(sut.read("42").is_none(), "does not search ahead")
+        try test.eq(0, sut.bytes_pos(), "stays without a match")
+        try test.eq(Option("süß"), sut.read("süß"))
+        try test.eq(b" 42", sut.scanner.view)
+    })
+    str_suite.test("accept", fun() !void {
+        mut sut = StrScanner.new("süß 42")
+        try test.not_ok(sut.accept("42"), "does not search ahead")
+        try test.eq(0, sut.bytes_pos(), "stays without a match")
+        try test.ok(sut.accept("süß"))
+        try test.eq(b" 42", sut.scanner.view)
+    })
+    str_suite.test("expect", fun() !void {
+        mut sut = StrScanner.new("süß 42")
+        try test.err(sut.expect("42"), scanner.ScanErr.unexpected, "does not search ahead")
+        try test.eq(0, sut.bytes_pos(), "stays without a match")
+        try sut.expect("süß")
+        try test.eq(b" 42", sut.scanner.view)
+    })
+    str_suite.test("take_until", fun() !void {
+        mut sut = StrScanner.new("süß→42")
+        try test.eq(Option("süß"), sut.take_until("→"))
+        try test.eq(b"42", sut.scanner.view, "steps over the match")
+        try test.ok(sut.take_until("→").is_none())
+        try test.eq(b"42", sut.scanner.view, "stays without a match")
+    })
+    str_suite.test("take_to", fun() !void {
+        mut sut = StrScanner.new("süß→42")
+        try test.eq(Option("süß"), sut.take_to("→"))
+        try test.eq("→42".as_bytes(), sut.scanner.view, "stops before the match")
+        try test.ok(sut.take_to("ü").is_none())
+        try test.eq("→42".as_bytes(), sut.scanner.view, "stays without a match")
+    })
+    str_suite.test("take_while", fun() !void {
+        mut sut = StrScanner.new(#"süß 😀" 42"#)
+        let not_quote = pattern.pred(fun(b U8) { b != '"' })
+        try test.eq("süß 😀", sut.take_while(not_quote), "a byte pattern may step through a rune")
+        try test.eq(b#"" 42"#, sut.scanner.view)
+        try test.eq("", sut.take_while(not_quote))
+        try test.eq(b#"" 42"#, sut.scanner.view, "stays without a match")
+    })
+    str_suite.test("expect_int", fun() !void {
+        mut sut = StrScanner.new("-1Fß")
+        try test.err(sut.expect_int(base = 16, signed = false), scanner.ScanErr.unexpected, "a minus is not accepted")
+        try test.eq(0, sut.bytes_pos(), "stays without a number")
+        try test.eq(-31, try sut.expect_int(base = 16))
+        try test.eq("ß".as_bytes(), sut.scanner.view)
+    })
+    str_suite.test("take", fun() !void {
+        mut sut = StrScanner.new("aß→😀b")
+        try test.eq("aß", try sut.take(2), "counts runes")
+        try test.err(sut.take(4), scanner.ScanErr.end_of_input, "one rune too many")
+        try test.eq("→😀b".as_bytes(), sut.scanner.view, "stays if too few runes are left")
+        try test.eq("", try sut.take(0))
+        try test.eq("→😀b".as_bytes(), sut.scanner.view, "stays with zero runes")
+        try test.eq("→😀b", try sut.take(3), "everything that is left")
+        try test.ok(sut.is_at_end())
+    })
+    str_suite.test("rest", fun() !void {
+        mut sut = StrScanner.new("süß 😀")
+        try sut.expect("süß ")
+        try test.eq("😀", sut.rest())
+        try test.ok(sut.is_at_end())
+        try test.eq("", sut.rest(), "nothing is left")
+    })
+    str_suite.test("bytes_pos", fun() !void {
+        mut sut = StrScanner.new("süß 😀")
+        try test.eq(0, sut.bytes_pos())
+        try sut.expect("süß")
+        try test.eq(5, sut.bytes_pos(), "counts bytes, not runes")
+        _ = sut.rest()
+        try test.eq(10, sut.bytes_pos(), "the end of the input")
+    })
+    str_suite.test("since_bytes_pos", fun() !void {
+        mut sut = StrScanner.new("süß→😀!")
+        try sut.expect("süß")
+        let start = sut.bytes_pos()
+        try sut.expect("→")
+        try sut.expect("😀")
+        try test.eq("→😀", sut.since_bytes_pos(start), "counts bytes, not runes")
+        try test.eq(b"!", sut.scanner.view, "does not move")
+    })
+
+    _ = str_suite.run()
+}

@@ -53,12 +53,18 @@ pub fun Range.fmt(r Range, sw &mut StrWriter) void {
 
 --- Left oriented pattern for slices and Str. ---
 shape LPattern<T> {
-    pub fun LPattern.lfind_pattern(p LPattern, haystack T) ?Range
+    --- Return the range of the first match in `haystack`.
+
+        If `anchored` is set, the match must begin at the start of `haystack`. ---
+    pub fun LPattern.lfind_pattern(p LPattern, haystack T, anchored Bool) ?Range
 }
 
 --- Right oriented pattern for slices and Str. ---
 shape RPattern<T> {
-    pub fun RPattern.rfind_pattern(p RPattern, haystack T) ?Range
+    --- Return the range of the last match in `haystack`.
+
+        If `anchored` is set, the match must stop at the end of `haystack`. ---
+    pub fun RPattern.rfind_pattern(p RPattern, haystack T, anchored Bool) ?Range
 }
 
 --- Unicode (and utf8) related errors. ---
@@ -483,13 +489,13 @@ pub fun Str.rpad(s Str, width Int, @a Arena, c Rune = ' ') Str {
 }
 
 --- `Str` can be used as an `LPattern`. ---
-pub fun Str.lfind_pattern(needle Str, haystack []U8) ?Range {
-    needle.data.lfind_pattern(haystack)
+pub fun Str.lfind_pattern(needle Str, haystack []U8, anchored Bool = false) ?Range {
+    needle.data.lfind_pattern(haystack, anchored)
 }
 
 --- `Str` can be used as an `RPattern`. ---
-pub fun Str.rfind_pattern(needle Str, haystack []U8) ?Range {
-    needle.data.rfind_pattern(haystack) 
+pub fun Str.rfind_pattern(needle Str, haystack []U8, anchored Bool = false) ?Range {
+    needle.data.rfind_pattern(haystack, anchored)
 }
 
 --- Test whether the given index into the underlying utf8-byte-slice points
@@ -523,19 +529,23 @@ pub fun Str.copy(s Str, @a Arena) Str {
 --- Find the first occasion of the given pattern in the underlying utf8 []U8 slice and return the start and
     end index.
 
+    If `anchored` is set, the match must begin at the start of `s`.
+
     It is not guaranteed that the range returned points at a valid rune boundary - `s.is_valid_index()` would
     return false. This only happens if the pattern itself does not respect utf8 encoding. ---
-pub fun Str.lfind<P LPattern<[]U8>>(s Str, pattern P) ?Range {
-    pattern.lfind_pattern(s.data)
+pub fun Str.lfind<P LPattern<[]U8>>(s Str, pattern P, anchored Bool = false) ?Range {
+    pattern.lfind_pattern(s.data, anchored)
 }
 
 --- Find the last occasion of the given pattern in the underlying utf8 []U8 slice and return the start and
     end index.
 
+    If `anchored` is set, the match must stop at the end of `s`.
+
     It is not guaranteed that the range returned points at a valid rune boundary - `s.is_valid_index()` would
     return false. This only happens if the pattern itself does not respect utf8 encoding. ---
-pub fun Str.rfind<P RPattern<[]U8>>(s Str, pattern P) ?Range {
-    pattern.rfind_pattern(s.data)
+pub fun Str.rfind<P RPattern<[]U8>>(s Str, pattern P, anchored Bool = false) ?Range {
+    pattern.rfind_pattern(s.data, anchored)
 }
 
 pub fun Str.contains<P LPattern<[]U8>>(s Str, pattern P) Bool {
@@ -613,7 +623,7 @@ pub fun StrRMatchesIter.next(it &mut StrRMatchesIter) ?Str {
     match it.data.rfind(it.pattern) {
     case None: None()
     else range:
-        if range.start == 0 and range.end == 0 {
+        if range.start == range.end {
             -- This is an empty pattern - it doesn't match anything.
             return None()
         }
@@ -691,7 +701,7 @@ pub struct StrRSplitIter<P RPattern<[]U8>> {
 
 pub fun StrRSplitIter.next(it &mut StrRSplitIter) ?Str {
     match it.data.rfind(it.pattern) {
-    case None: 
+    case None:
         if it.data.len > 0 or not it.consumed_last {
             let s = Str(it.data)
             it.data = []
@@ -704,7 +714,7 @@ pub fun StrRSplitIter.next(it &mut StrRSplitIter) ?Str {
             case it.remaining == 0: return Str(it.data)
             case it.remaining < 0: return None()
         }
-        if range.start == 0 and range.end == 0 {
+        if range.start == range.end {
             -- This is an empty pattern, yield the string rune by rune.
             if it.data.len == 0 {
                 return None()
@@ -766,7 +776,7 @@ pub unsafe fun Slice.as_str(s []U8) Str {
 }
 
 --- `Slice` can be used as an `LPattern`. ---
-pub fun Slice.lfind_pattern<U HasEq>(needle []U, haystack []U) ?Range {
+pub fun Slice.lfind_pattern<U HasEq>(needle []U, haystack []U, anchored Bool = false) ?Range {
     if needle.len == 0 {
         return Range(0, 0)
     }
@@ -774,7 +784,8 @@ pub fun Slice.lfind_pattern<U HasEq>(needle []U, haystack []U) ?Range {
         return None()
     }
     -- todo(perf): This is a highly naive implementation.
-    for i in 0..(haystack.len - needle.len + 1) {
+    let last = if anchored { 0 } else { haystack.len - needle.len }
+    for i in 0..(last + 1) {
         mut found = true
         for n, j in needle {
             if not haystack[i+j].eq(n) {
@@ -790,16 +801,17 @@ pub fun Slice.lfind_pattern<U HasEq>(needle []U, haystack []U) ?Range {
 }
 
 --- `Slice` can be used as an `RPattern`. ---
-pub fun Slice.rfind_pattern<U HasEq>(needle []U, haystack []U) ?Range {
+pub fun Slice.rfind_pattern<U HasEq>(needle []U, haystack []U, anchored Bool = false) ?Range {
     if needle.len == 0 {
-        return Range(0, 0)
+        return Range(haystack.len, haystack.len)
     }
     if needle.len > haystack.len {
         return None()
     }
     -- todo(perf): This is a highly naive implementation.
     mut i = haystack.len - needle.len
-    for i >= 0 {
+    let first = if anchored { i } else { 0 }
+    for i >= first {
         mut found = true
         for n, j in needle {
             if not haystack[i + j].eq(n) {
@@ -815,12 +827,18 @@ pub fun Slice.rfind_pattern<U HasEq>(needle []U, haystack []U) ?Range {
     None()
 }
 
-pub fun Slice.lfind<P LPattern<[]T>>(s []T, pattern P) ?Range {
-    pattern.lfind_pattern(s)
+--- Find the first match of the given pattern.
+
+    If `anchored` is set, the match must begin at the start of `s`. ---
+pub fun Slice.lfind<P LPattern<[]T>>(s []T, pattern P, anchored Bool = false) ?Range {
+    pattern.lfind_pattern(s, anchored)
 }
 
-pub fun Slice.rfind<P RPattern<[]T>>(s []T, pattern P) ?Range {
-    pattern.rfind_pattern(s)
+--- Find the last match of the given pattern.
+
+    If `anchored` is set, the match must stop at the end of `s`. ---
+pub fun Slice.rfind<P RPattern<[]T>>(s []T, pattern P, anchored Bool = false) ?Range {
+    pattern.rfind_pattern(s, anchored)
 }
 
 pub fun Slice.contains<P LPattern<[]T>>(s []T, pattern P) Bool {
@@ -862,7 +880,7 @@ pub fun SliceRMatchesIter.next(it &mut SliceRMatchesIter) ?[]T {
     match it.data.rfind(it.pattern) {
     case None: None()
     else range:
-        if range.start == 0 and range.end == 0 {
+        if range.start == range.end {
             -- This is an empty pattern - it doesn't match anything.
             return None()
         }
@@ -926,7 +944,7 @@ pub struct SliceRSplitIter<T, P RPattern<[]T>> {
 
 pub fun SliceRSplitIter.next(it &mut SliceRSplitIter) ?[]T {
     match it.data.rfind(it.pattern) {
-    case None: 
+    case None:
         if it.data.len > 0 or not it.consumed_last {
             let s = it.data
             it.data = []
@@ -939,7 +957,7 @@ pub fun SliceRSplitIter.next(it &mut SliceRSplitIter) ?[]T {
             case it.remaining == 0: return it.data
             case it.remaining < 0: return None()
         }
-        if range.start == 0 and range.end == 0 {
+        if range.start == range.end {
             -- This is an empty pattern, yield the slice element by element.
             if it.data.len == 0 {
                 return None()
@@ -1400,6 +1418,28 @@ pub fun U32.hash(u U32) U64 { u.to_u64() *% 0x517CC1B727220A95 }
 pub fun U64.hash(u U64) U64 { u *% 0x517CC1B727220A95 }
 pub fun Rune.hash(r Rune) U64 { r.to_u32().to_u64() *% 0x517CC1B727220A95 }
 pub fun Bool.hash(b Bool) U64 { if b { 1 } else { 0 } }
+
+-- These check for ASCII characters. Every byte above 0x7F is in none of them.
+
+pub fun U8.is_alnum(u U8) Bool { u.is_alpha() or u.is_digit() }
+pub fun U8.is_alpha(u U8) Bool { u.is_lower() or u.is_upper() }
+--- Check for a space or a tab. ---
+pub fun U8.is_blank(u U8) Bool { u == ' ' or u == '\t' }
+--- Check for a control character. ---
+pub fun U8.is_cntrl(u U8) Bool { u <= 0x1F or u == 0x7F }
+pub fun U8.is_digit(u U8) Bool { u >= '0' and u <= '9' }
+--- Check for a visible character. This is `is_print` without the space. ---
+pub fun U8.is_graph(u U8) Bool { u.is_print() and u != ' ' }
+pub fun U8.is_lower(u U8) Bool { u >= 'a' and u <= 'z' }
+--- Check for a visible character or a space. ---
+pub fun U8.is_print(u U8) Bool { u >= 0x20 and u <= 0x7E }
+--- Check for punctuation. This includes symbols like `$`, `+` and `<`. ---
+pub fun U8.is_punct(u U8) Bool { u.is_graph() and not u.is_alnum() }
+--- Check for whitespace: space, tab, newline, carriage return, vertical tab and form feed. ---
+pub fun U8.is_space(u U8) Bool { u == ' ' or (u >= 9 and u <= 13) }
+pub fun U8.is_upper(u U8) Bool { u >= 'A' and u <= 'Z' }
+--- Check for a hexadecimal digit in upper or lower case. ---
+pub fun U8.is_xdigit(u U8) Bool { u.is_digit() or (u >= 'a' and u <= 'f') or (u >= 'A' and u <= 'F') }
 
 pub fun Str.fmt(s Str, sw &mut StrWriter) void { unsafe sw.write_utf8_unchecked(s.data) }
 pub fun Int.fmt_ext(i Int, sw &mut StrWriter, base Int = 10, upper Bool = false, width Int = 0) void {

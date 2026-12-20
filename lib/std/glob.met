@@ -227,51 +227,53 @@ pub fun Pattern.matches(pattern Pattern, text []U8, is_dir Bool) Bool {
                             p += 1
                             when pat[(posix_start_p + 1)..(p - 2)] {
                                 case b"alnum":
-                                    if is_alnum(tc) {
+                                    if tc.is_alnum() {
                                         matched = true
                                     }
                                 case b"alpha":
-                                    if is_alpha(tc) {
+                                    if tc.is_alpha() {
                                         matched = true
                                     }
                                 case b"blank":
-                                    if is_blank(tc) {
+                                    if tc.is_blank() {
                                         matched = true
                                     }
                                 case b"cntrl":
-                                    if is_cntrl(tc) {
+                                    if tc.is_cntrl() {
                                         matched = true
                                     }
                                 case b"digit":
-                                    if is_digit(tc) {
+                                    if tc.is_digit() {
                                         matched = true
                                     }
                                 case b"graph":
-                                    if is_graph(tc) {
+                                    if tc.is_graph() {
                                         matched = true
                                     }
                                 case b"lower":
-                                    if is_lower(tc) {
+                                    if tc.is_lower() {
                                         matched = true
                                     }
                                 case b"print":
-                                    if is_print(tc) {
+                                    if tc.is_print() {
                                         matched = true
                                     }
                                 case b"punct":
-                                    if is_punct(tc) {
+                                    if tc.is_punct() {
                                         matched = true
                                     }
                                 case b"space":
-                                    if is_space(tc) {
+                                    -- Git does not count vertical tab and form feed as
+                                    -- spaces, so `U8.is_space` would match too much.
+                                    if tc == ' ' or tc == '\t' or tc == '\n' or tc == '\r' {
                                         matched = true
                                     }
                                 case b"upper":
-                                    if is_upper(tc) {
+                                    if tc.is_upper() {
                                         matched = true
                                     }
                                 case b"xdigit":
-                                    if is_xdigit(tc) {
+                                    if tc.is_xdigit() {
                                         matched = true
                                     }
                                 else:
@@ -380,52 +382,4 @@ pub fun Pattern.matches(pattern Pattern, text []U8, is_dir Bool) Bool {
         }
     }
     panic("unreachable")
-}
-
-pub fun is_alnum(c U8) Bool {
-    is_alpha(c) or is_digit(c)
-}
-
-pub fun is_alpha(c U8) Bool {
-    is_lower(c) or is_upper(c)
-}
-
-pub fun is_blank(c U8) Bool {
-    c == ' ' or c == '\t'
-}
-
-pub fun is_cntrl(c U8) Bool {
-    c <= 0x1f or c == 0x7f
-}
-
-pub fun is_digit(c U8) Bool {
-    c >= '0' and c <= '9'
-}
-
-pub fun is_graph(c U8) Bool {
-    is_print(c) and c != ' '
-}
-
-pub fun is_lower(c U8) Bool {
-    c >= 'a' and c <= 'z'
-}
-
-pub fun is_print(c U8) Bool {
-    c >= 0x20 and c <= 0x7e
-}
-
-pub fun is_punct(c U8) Bool {
-    (c >= 0x21 and c <= 0x2f) or (c >= 0x3a and c <= 0x40) or (c >= 0x5b and c <= 0x60) or (c >= 0x7b and c <= 0x7e)
-}
-
-pub fun is_space(c U8) Bool {
-    c == ' ' or c == '\t' or c == '\n' or c == '\r'
-}
-
-pub fun is_upper(c U8) Bool {
-    c >= 'A' and c <= 'Z'
-}
-
-pub fun is_xdigit(c U8) Bool {
-    is_digit(c) or (c >= 'a' and c <= 'f') or (c >= 'A' and c <= 'F')
 }
