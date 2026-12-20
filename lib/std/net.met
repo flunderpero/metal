@@ -1,0 +1,1566 @@
+--- # Network sockets
+
+    TCP connections over IPv4 and IPv6. A `Listener` waits for connections and hands each one
+    out as a `Stream`, and `Stream.connect()` opens one to a listener elsewhere.
+
+        let addr = try net.Address.parse("127.0.0.1:8080")
+        mut listener = try net.Listener.listen(addr)
+        defer { _ = listener.close() }
+        mut stream = try listener.accept()
+        defer { _ = stream.close() }
+        try stream.write("hello".as_bytes())
+
+    `Listener.listen()` and `Stream.connect()` are shortcuts. Each one creates a `Socket` and
+    turns it into a listener or a stream right away. Start from a `Socket` to set what has to be
+    set before that, like the local address of a stream or whether an IPv6 listener also takes
+    IPv4 connections.
+
+        mut socket = try net.Socket.new(net.Family.ip6)
+        defer { _ = socket.close() }
+        try socket.set_v6_only(true)
+        try socket.bind(addr)
+        mut listener = try socket.listen() ---
+use std.enums
+use std.ffi
+use std.ffi.Ptr
+use std.ffi.PtrMut
+use std.io
+use std.posix
+use std.time
+
+--- These are the errors of network operations, in addition to the `io.IOErr` ones.
+
+    Every variant but `invalid_address` stands for one POSIX error, and its `code` is the number
+    of that error. The code of a variant has to be a literal, and macOS and Linux number the
+    errors differently. So the enum is written once for each of them, and only the codes differ.
+    A call that fails returns the variant whose code the OS reported, or an `io.IOErr` if no
+    variant has that code.
+
+    - `address_in_use` is EADDRINUSE. Another socket already listens on the address.
+    - `address_not_available` is EADDRNOTAVAIL. The address belongs to no network interface of
+      this machine.
+    - `connection_refused` is ECONNREFUSED. Nothing listens on the address.
+    - `connection_reset` is ECONNRESET. The peer dropped the connection without closing it.
+    - `broken_pipe` is EPIPE. The peer closed the connection, so nothing more can be written to
+      it.
+    - `not_connected` is ENOTCONN. The stream lost its connection, or never had one.
+    - `timed_out` is ETIMEDOUT. The peer did not answer in time. A read or write timeout that
+      ran out is `would_block` instead.
+    - `would_block` is EAGAIN. The read or write timeout of the socket ran out.
+    - `in_progress` is EINPROGRESS. The write timeout of the socket ran out before
+      `Socket.connect()` made the connection.
+    - `network_unreachable` is ENETUNREACH.
+    - `host_unreachable` is EHOSTUNREACH.
+    - `invalid_argument` is EINVAL. The OS refuses a value, like a `ttl_v4` of 256.
+    - `option_not_supported` is ENOPROTOOPT. The socket does not have the option.
+    - `operation_not_supported` is EOPNOTSUPP. The socket cannot do what the call asks for.
+    - `invalid_address` is text that `IP.parse()` or `Address.parse()` cannot read.
+
+    One failure can be a different error on the other OS. `set_v6_only()` on an IPv4 socket
+    fails with `invalid_argument` on macOS and with `option_not_supported` on Linux. ---
+#if os.darwin
+pub enum NetErr Err =
+    | address_in_use(48)
+    | address_not_available(49)
+    | connection_refused(61)
+    | connection_reset(54)
+    | broken_pipe(32)
+    | not_connected(57)
+    | timed_out(60)
+    | would_block(35)
+    | in_progress(36)
+    | network_unreachable(51)
+    | host_unreachable(65)
+    | invalid_argument(22)
+    | option_not_supported(42)
+    | operation_not_supported(102)
+    | invalid_address
+#end
+#if os.linux or os.wasm
+pub enum NetErr Err =
+    | address_in_use(98)
+    | address_not_available(99)
+    | connection_refused(111)
+    | connection_reset(104)
+    | broken_pipe(32)
+    | not_connected(107)
+    | timed_out(110)
+    | would_block(11)
+    | in_progress(115)
+    | network_unreachable(101)
+    | host_unreachable(113)
+    | invalid_argument(22)
+    | option_not_supported(92)
+    | operation_not_supported(95)
+    | invalid_address
+#end
+
+--- This is an IPv4 address. ---
+pub struct IP4 {
+    --- These are the four numbers of the address, so 127.0.0.1 is `[127, 0, 0, 1]`. ---
+    pub bytes [4]U8
+}
+
+pub fun IP4.eq(ip IP4, other IP4) Bool {
+    ip.bytes[..].eq(other.bytes[..])
+}
+
+--- Write the address as "a.b.c.d". ---
+pub fun IP4.fmt(ip IP4, sw &mut StrWriter) void {
+    sw.write(f"{ip.bytes[0]}.{ip.bytes[1]}.{ip.bytes[2]}.{ip.bytes[3]}")
+}
+
+--- This is an IPv6 address. ---
+pub struct IP6 {
+    --- These are the eight groups of the address, each as two bytes with the high byte first. ---
+    pub bytes [16]U8
+    --- This is the network interface through which a link-local address is reached, or 0. ---
+    pub scope_id U32
+}
+
+pub fun IP6.eq(ip IP6, other IP6) Bool {
+    ip.bytes[..].eq(other.bytes[..]) and ip.scope_id == other.scope_id
+}
+
+--- Write the address in its shortest spelling, with "%scope_id" at the end if it has a scope.
+
+    This is the spelling that RFC 5952 recommends: lowercase groups without leading zeros, and
+    "::" for the longest run of two or more zero groups, the first one if several are equally
+    long. An IPv4-mapped address ends in its IPv4 address, as in "::ffff:192.0.2.1". ---
+pub fun IP6.fmt(ip IP6, sw &mut StrWriter) void {
+    let is_ip4_mapped = ip.bytes[0..10].eq([10 of U8(0)][..]) and ip.bytes[10] == 0xFF and ip.bytes[11] == 0xFF
+    if is_ip4_mapped {
+        sw.write(f"::ffff:{ip.bytes[12]}.{ip.bytes[13]}.{ip.bytes[14]}.{ip.bytes[15]}")
+    } else {
+        mut groups = [8 of U16(0)]
+        for i in 0..8 {
+            groups[i] = (ip.bytes[i * 2].to_u16() << 8) | ip.bytes[i * 2 + 1].to_u16()
+        }
+        -- The longest run of zero groups, if it has two or more.
+        mut gap_start = -1
+        mut gap_len = 0
+        mut run_len = 0
+        for i in 0..8 {
+            run_len = if groups[i] == 0 { run_len + 1 } else { 0 }
+            if run_len >= 2 and run_len > gap_len {
+                gap_start = i + 1 - run_len
+                gap_len = run_len
+            }
+        }
+        mut i = 0
+        for i < 8 {
+            if i == gap_start {
+                sw.write("::")
+                i += gap_len
+                continue
+            }
+            if i > 0 and i != gap_start + gap_len {
+                sw.write(":")
+            }
+            groups[i].fmt_ext(sw, 16)
+            i += 1
+        }
+    }
+    if ip.scope_id != 0 {
+        sw.write(f"%{ip.scope_id}")
+    }
+}
+
+--- The kind of IP address a socket works with. ---
+pub enum Family U8 =
+    | ip4 = 1
+    | ip6 = 2
+
+--- This is an IPv4 or an IPv6 address. ---
+pub union IP = IP4 | IP6
+
+--- Parse an IP address written as "a.b.c.d" or in a text form of IPv6.
+
+    The IPv4 parts are decimal numbers from 0 to 255 without leading zeros. The IPv6 address can
+    be written in any form of RFC 4291, like "::1" or "::ffff:192.0.2.1", and can end in a
+    numeric scope id, as in "fe80::1%2". ---
+pub fun IP.parse(s Str) !IP {
+    let b = s.as_bytes()
+    if b.lfind(b":").is_none() {
+        let bytes = try parse_ip4(b) else { return NetErr.invalid_address }
+        return IP(IP4(bytes))
+    }
+    let ip6 = try parse_scoped_ip6(b) else { return NetErr.invalid_address }
+    IP(ip6)
+}
+
+pub fun IP.family(ip IP) Family {
+    match ip {
+        case IP4 v4: Family.ip4
+        case IP6 v6: Family.ip6
+    }
+}
+
+pub fun IP.eq(ip IP, other IP) Bool {
+    match ip {
+        case IP4 v4:
+            match other {
+                case IP4 o: v4.eq(o)
+                else: false
+            }
+        case IP6 v6:
+            match other {
+                case IP6 o: v6.eq(o)
+                else: false
+            }
+    }
+}
+
+pub fun IP.fmt(ip IP, sw &mut StrWriter) void {
+    match ip {
+        case IP4 v4: v4.fmt(sw)
+        case IP6 v6: v6.fmt(sw)
+    }
+}
+
+--- This is the address of a socket, which is an IP and a port. ---
+pub struct Address {
+    pub ip IP
+    pub port U16
+}
+
+--- Parse an address written as "a.b.c.d:port" or "[ip]:port".
+
+    The IP is written as `IP.parse()` reads it, and an IPv6 one stands in brackets. ---
+pub fun Address.parse(s Str) !Address {
+    let b = s.as_bytes()
+    let colon = try b.rfind(b":") else { return NetErr.invalid_address }
+    let port = try U16.from_ascii_str(b[colon.end..]) else { return NetErr.invalid_address }
+    let host = b[0..colon.start]
+    if not host.starts_with(b"[") {
+        let bytes = try parse_ip4(host) else { return NetErr.invalid_address }
+        return Address(IP4(bytes), port)
+    }
+    if not host.ends_with(b"]") {
+        return NetErr.invalid_address
+    }
+    let ip6 = try parse_scoped_ip6(host[1..host.len - 1]) else { return NetErr.invalid_address }
+    Address(ip6, port)
+}
+
+pub fun Address.eq(a Address, other Address) Bool {
+    a.ip.eq(other.ip) and a.port == other.port
+}
+
+--- Write the address as "a.b.c.d:port" or "[ip]:port". ---
+pub fun Address.fmt(a Address, sw &mut StrWriter) void {
+    match a.ip {
+        case IP4 v4: sw.write(f"{v4}:{a.port}")
+        case IP6 v6: sw.write(f"[{v6}]:{a.port}")
+    }
+}
+
+--- Parse an IPv6 address that can end in "%" and a numeric scope id. ---
+fun parse_scoped_ip6(b []U8) ?IP6 {
+    mut ip_text = b
+    mut scope_id = U32(0)
+    match b.lfind(b"%") {
+        case Range r:
+            scope_id = try U32.from_ascii_str(b[r.end..]) else { return None() }
+            ip_text = b[0..r.start]
+        case None:
+    }
+    let bytes = try parse_ip6(ip_text) else { return None() }
+    IP6(bytes, scope_id)
+}
+
+--- Parse "a.b.c.d", where each part is a decimal number from 0 to 255 without leading zeros. ---
+fun parse_ip4(b []U8) ?[4]U8 {
+    mut ip = [4 of U8(0)]
+    mut i = 0
+    for part in 0..4 {
+        if part > 0 {
+            if i == b.len or b[i] != '.' {
+                return None()
+            }
+            i += 1
+        }
+        let start = i
+        mut value = 0
+        for i < b.len and i - start < 3 and b[i] >= '0' and b[i] <= '9' {
+            value = value * 10 + (b[i] - '0').to_int()
+            i += 1
+        }
+        let digits = i - start
+        if digits == 0 or value > 255 or (digits > 1 and b[start] == '0') {
+            return None()
+        }
+        ip[part] = value.to_u8_wrapping()
+    }
+    if i != b.len {
+        return None()
+    }
+    ip
+}
+
+--- Parse the text form of an IPv6 address from RFC 4291. ---
+fun parse_ip6(b []U8) ?[16]U8 {
+    mut groups = [8 of 0]
+    mut n = 0
+    -- The number of groups before "::", or -1 without one.
+    mut gap = -1
+    mut i = 0
+    if b.starts_with(b"::") {
+        gap = 0
+        i = 2
+    }
+    for i < b.len {
+        let start = i
+        mut group = 0
+        for i < b.len and i - start < 4 {
+            let c = b[i]
+            let digit = when {
+                case c >= '0' and c <= '9': c - '0'
+                case c >= 'a' and c <= 'f': c - 'a' + 10
+                case c >= 'A' and c <= 'F': c - 'A' + 10
+                else: break
+            }
+            group = group * 16 + digit.to_int()
+            i += 1
+        }
+        if i < b.len and b[i] == '.' {
+            -- An IPv4 address fills the last two groups.
+            if n > 6 {
+                return None()
+            }
+            let ip4 = try parse_ip4(b[start..]) else { return None() }
+            groups[n] = (ip4[0].to_int() << 8) | ip4[1].to_int()
+            groups[n + 1] = (ip4[2].to_int() << 8) | ip4[3].to_int()
+            n += 2
+            break
+        }
+        if i == start or n == 8 {
+            return None()
+        }
+        groups[n] = group
+        n += 1
+        if i == b.len {
+            break
+        }
+        if b[i] != ':' {
+            return None()
+        }
+        i += 1
+        if i < b.len and b[i] == ':' {
+            if gap >= 0 {
+                return None()
+            }
+            gap = n
+            i += 1
+            continue
+        }
+        if i == b.len {
+            return None()
+        }
+    }
+    -- "::" stands for at least one zero group.
+    if (gap < 0 and n < 8) or (gap >= 0 and n == 8) {
+        return None()
+    }
+    mut ip = [16 of U8(0)]
+    for g in 0..n {
+        let at = if gap >= 0 and g >= gap { g + 8 - n } else { g }
+        ip[at * 2] = (groups[g] >> 8).to_u8_wrapping()
+        ip[at * 2 + 1] = groups[g].to_u8_wrapping()
+    }
+    ip
+}
+
+-- Wasm has no sockets.
+#if not os.wasm
+
+--- The directions of a stream that `Stream.shutdown()` ends. ---
+pub enum ShutdownMode I32 =
+    --- Later reads return no data. ---
+    | read = 0
+    --- The peer reads the end of the stream. ---
+    | write = 1
+    | both = 2
+
+--- These times say when the OS checks an idle connection and when it gives the connection up. ---
+pub struct KeepAliveTimes {
+    --- The connection is idle for this long before the first check. ---
+    pub idle time.Duration
+    --- The OS waits this long for the answer to a check before it checks again. ---
+    pub interval time.Duration
+    --- The OS ends the connection after this many checks without an answer. ---
+    pub retries Int
+}
+
+--- A TCP socket that does not listen and is not connected yet.
+
+    `listen()` turns the socket into a `Listener` and `connect()` turns it into a `Stream`.
+    The socket has every option of this module, so each one can be set before that happens.
+
+    `listen()` and `connect()` use the socket up. If they succeed, the listener or the stream
+    owns the descriptor from then on, and if they fail, the descriptor is closed. Either way the
+    socket is left like a closed one: using it panics, and closing it does nothing. A `defer`
+    that closes the socket therefore only has work to do when the socket never got that far. ---
+pub nocopy struct Socket {
+    --- The descriptor, or -1 once closed or used up. ---
+    fd I32
+}
+
+--- Create a TCP socket for addresses of `family`.
+
+    Programs started with exec do not inherit the socket. ---
+pub fun Socket.new(family Family) !Socket {
+    let af = match family {
+        case Family.ip4: af_inet
+        case Family.ip6: af_inet6
+    }
+    #if os.linux
+    let fd = unsafe socket(af, sock_stream | sock_cloexec, 0)
+    #end
+    #if os.darwin
+    let fd = unsafe socket(af, sock_stream, 0)
+    #end
+    if fd < 0 {
+        return err_from_errno(posix.errno())
+    }
+    #if os.darwin
+    try prepare_socket(fd) else e {
+        _ = unsafe close(fd)
+        return e
+    }
+    #end
+    Socket(fd)
+}
+
+--- Give the socket its local address.
+
+    Port 0 picks a free port, which `local_address()` then returns. A socket that was never
+    bound gets its local address from the OS when it listens or connects. ---
+pub fun Socket.bind(s &mut Socket, addr Address) !void {
+    let sa = SockAddrBuf.from_address(addr)
+    let bound = unsafe bind(s.raw_fd(), ffi.ref_ptr(&sa), sa.len)
+    if bound < 0 {
+        return err_from_errno(posix.errno())
+    }
+}
+
+--- Start listening and turn the socket into a `Listener`.
+
+    Up to `backlog` connections can wait for `Listener.accept()`. The socket is used up, also
+    when listening fails.
+
+    The streams that the listener accepts take over `no_delay`, `keep_alive`, `linger`,
+    `ttl_v4` and the buffer sizes from the socket. They also take over the interval and the
+    retries of the keep-alive times. Linux hands on the idle time and the two timeouts as well,
+    and macOS does not. macOS makes the buffer sizes of these streams larger than the ones that
+    were set on the socket. It also turns a `linger` of zero into one of two minutes for them,
+    so their `close()` does not reset the connection.
+
+    On Linux the read timeout of the socket is also the timeout of `Listener.accept()`, which
+    then fails with `NetErr.would_block`. ---
+pub fun Socket.listen(s &mut Socket, backlog Int = 128) !Listener {
+    let fd = s.raw_fd()
+    s.fd = -1
+    let listening = unsafe listen(fd, backlog.to_i32_clamped())
+    if listening < 0 {
+        let errno = posix.errno()
+        _ = unsafe close(fd)
+        return err_from_errno(errno)
+    }
+    Listener(fd)
+}
+
+--- Connect to `addr` and turn the socket into a `Stream`.
+
+    There is no timeout of its own: the call waits for as long as the OS tries to reach the peer.
+    On Linux the write timeout of the socket ends the wait too, and the call then fails with
+    `NetErr.in_progress`. macOS does not apply that timeout here.
+
+    The stream keeps every option that was set on the socket. macOS makes the buffer sizes of
+    the stream larger than the ones that were set, though. The socket is used up, also when
+    connecting fails. ---
+pub fun Socket.connect(s &mut Socket, addr Address) !Stream {
+    let fd = s.raw_fd()
+    s.fd = -1
+    let sa = SockAddrBuf.from_address(addr)
+    let connected = unsafe connect(fd, ffi.ref_ptr(&sa), sa.len)
+    if connected == 0 {
+        return Stream(fd)
+    }
+    let errno = posix.errno()
+    if errno.value == posix.ErrnoKind.eintr.tag {
+        -- A signal ended the call, but the OS goes on with the connection, and calling connect
+        -- again would fail. The socket is writable once the connection is made or has failed.
+        mut waiting = PollFd(fd, pollout, 0)
+        for {
+            let ready = unsafe poll(ffi.ref_ptr_mut(&mut waiting), 1, -1)
+            if ready >= 0 {
+                break
+            }
+            let poll_errno = posix.errno()
+            if poll_errno.value != posix.ErrnoKind.eintr.tag {
+                _ = unsafe close(fd)
+                return err_from_errno(poll_errno)
+            }
+        }
+        try pending_error(fd) else e {
+            _ = unsafe close(fd)
+            return e
+        }
+        return Stream(fd)
+    }
+    _ = unsafe close(fd)
+    return err_from_errno(errno)
+}
+
+--- Return the address the socket is bound to. ---
+pub fun Socket.local_address(s &Socket) !Address {
+    local_address(s.raw_fd())
+}
+
+--- Let `bind()` take an address that connections of a closed listener still hold.
+
+    With `reuse_address` false, `bind()` fails with `NetErr.address_in_use` as long as the OS
+    keeps such connections, which is what a new socket does. Set it before `bind()`. ---
+pub fun Socket.set_reuse_address(s &mut Socket, reuse_address Bool) !void {
+    try set_flag(s.raw_fd(), FlagOpt.reuse_address, reuse_address)
+}
+
+--- Return whether `bind()` takes an address that connections of a closed listener still hold. ---
+pub fun Socket.reuse_address(s &Socket) !Bool {
+    get_flag(s.raw_fd(), FlagOpt.reuse_address)
+}
+
+--- Let several sockets bind the same address, if every one of them has this set.
+
+    Which of their listeners gets a connection is up to the OS. Linux spreads the connections
+    over the listeners, and macOS gives all of them to one listener. With `reuse_port` false, no
+    other socket can bind the address, which is what a new socket does. Set it before
+    `bind()`. ---
+pub fun Socket.set_reuse_port(s &mut Socket, reuse_port Bool) !void {
+    try set_flag(s.raw_fd(), FlagOpt.reuse_port, reuse_port)
+}
+
+--- Return whether the socket shares its address with sockets that have `reuse_port` set too. ---
+pub fun Socket.reuse_port(s &Socket) !Bool {
+    get_flag(s.raw_fd(), FlagOpt.reuse_port)
+}
+
+--- Make an IPv6 socket handle IPv6 connections only.
+
+    With `v6_only` false, a listener on `[::]` also takes IPv4 connections, whose peers show up
+    as IPv4-mapped addresses like `::ffff:192.0.2.1`. What a new socket does depends on how the
+    system is configured, and `v6_only()` returns it. Set it before `bind()`. An IPv4 socket has
+    no such option, and the call fails. ---
+pub fun Socket.set_v6_only(s &mut Socket, v6_only Bool) !void {
+    try set_flag(s.raw_fd(), FlagOpt.v6_only, v6_only)
+}
+
+--- Return whether an IPv6 socket handles IPv6 connections only.
+
+    A new socket returns what the system is configured to do. An IPv4 socket has no such option,
+    and the call fails. ---
+pub fun Socket.v6_only(s &Socket) !Bool {
+    get_flag(s.raw_fd(), FlagOpt.v6_only)
+}
+
+--- Send every write right away instead of holding back small ones to send them together.
+
+    With `no_delay` false, small writes are held back, which is what a new socket does. ---
+pub fun Socket.set_no_delay(s &mut Socket, no_delay Bool) !void {
+    try set_flag(s.raw_fd(), FlagOpt.no_delay, no_delay)
+}
+
+--- Return whether every write is sent right away. ---
+pub fun Socket.no_delay(s &Socket) !Bool {
+    get_flag(s.raw_fd(), FlagOpt.no_delay)
+}
+
+--- Let the OS check a connection that has been idle for long, and end it if the peer no longer
+    answers.
+
+    With `keep_alive` false, the OS does not check, which is what a new socket does.
+    `set_keep_alive_times()` says when the checks happen. ---
+pub fun Socket.set_keep_alive(s &mut Socket, keep_alive Bool) !void {
+    try set_flag(s.raw_fd(), FlagOpt.keep_alive, keep_alive)
+}
+
+--- Return whether the OS checks a connection that has been idle for long. ---
+pub fun Socket.keep_alive(s &Socket) !Bool {
+    get_flag(s.raw_fd(), FlagOpt.keep_alive)
+}
+
+--- Set when the OS checks an idle connection and when it gives the connection up.
+
+    This does not turn the checks on, `set_keep_alive(true)` does. The OS counts `idle` and
+    `interval` in whole seconds, so a part of a second counts as a whole one. Every value must
+    be positive. Linux refuses a 0, and macOS takes a 0 as the setting of the system. ---
+pub fun Socket.set_keep_alive_times(s &mut Socket, times KeepAliveTimes) !void {
+    try set_keep_alive_times(s.raw_fd(), times)
+}
+
+--- Return when the OS checks an idle connection and when it gives the connection up.
+
+    A new socket returns the setting of the system. ---
+pub fun Socket.keep_alive_times(s &Socket) !KeepAliveTimes {
+    get_keep_alive_times(s.raw_fd())
+}
+
+--- Make the `close()` of the stream wait until the data that was written is sent, but for
+    `linger` at most.
+
+    None lets `close()` return at once, which is what a new socket does. A `linger` of zero
+    makes `close()` reset the connection, and the peer then reads `NetErr.connection_reset`
+    instead of the end of the stream. The OS counts in whole seconds, so a part of a second
+    counts as a whole one and never as zero. ---
+pub fun Socket.set_linger(s &mut Socket, linger ?time.Duration) !void {
+    try set_linger(s.raw_fd(), linger)
+}
+
+--- Return how long the `close()` of the stream waits for written data to be sent, or None if it
+    does not wait. ---
+pub fun Socket.linger(s &Socket) !?time.Duration {
+    get_linger(s.raw_fd())
+}
+
+--- Ask the OS to keep up to `size` bytes of received data until the program reads them.
+
+    The OS decides on the size it really uses, and `receive_buffer_size()` returns it. Linux
+    doubles `size`, and both Linux and macOS cut it down to the largest size the system
+    allows. ---
+pub fun Socket.set_receive_buffer_size(s &mut Socket, size Int) !void {
+    try set_int(s.raw_fd(), IntOpt.receive_buffer_size, size.to_i32_clamped())
+}
+
+--- Return how many bytes of received data the OS keeps until the program reads them. ---
+pub fun Socket.receive_buffer_size(s &Socket) !Int {
+    let size = try get_int(s.raw_fd(), IntOpt.receive_buffer_size)
+    size.to_int()
+}
+
+--- Ask the OS to keep up to `size` bytes of written data until they are sent.
+
+    The OS decides on the size it really uses, and `send_buffer_size()` returns it. Linux
+    doubles `size`, and both Linux and macOS cut it down to the largest size the system
+    allows. ---
+pub fun Socket.set_send_buffer_size(s &mut Socket, size Int) !void {
+    try set_int(s.raw_fd(), IntOpt.send_buffer_size, size.to_i32_clamped())
+}
+
+--- Return how many bytes of written data the OS keeps until they are sent. ---
+pub fun Socket.send_buffer_size(s &Socket) !Int {
+    let size = try get_int(s.raw_fd(), IntOpt.send_buffer_size)
+    size.to_int()
+}
+
+--- Set how many routers an IPv4 packet of the socket passes before it is dropped.
+
+    The call fails for a `ttl` over 255. Linux refuses a 0 too, and macOS takes it. On an IPv6
+    socket the call fails on macOS, and Linux takes it. ---
+pub fun Socket.set_ttl_v4(s &mut Socket, ttl U32) !void {
+    try set_int(s.raw_fd(), IntOpt.ttl_v4, ttl.to_i32_clamped())
+}
+
+--- Return how many routers an IPv4 packet of the socket passes before it is dropped. ---
+pub fun Socket.ttl_v4(s &Socket) !U32 {
+    let ttl = try get_int(s.raw_fd(), IntOpt.ttl_v4)
+    ttl.to_u32_clamped()
+}
+
+--- Set how many routers an IPv6 packet of the socket passes before it is dropped.
+
+    None makes the socket use the setting of the system, which is what a new socket does. The
+    call fails for more than 255 `hops`, and on an IPv4 socket. ---
+pub fun Socket.set_unicast_hops_v6(s &mut Socket, hops ?U32) !void {
+    try set_unicast_hops_v6(s.raw_fd(), hops)
+}
+
+--- Return how many routers an IPv6 packet of the socket passes before it is dropped.
+
+    None means that the socket uses the setting of the system. Only macOS returns None. Linux
+    returns the number of that setting instead. ---
+pub fun Socket.unicast_hops_v6(s &Socket) !?U32 {
+    get_unicast_hops_v6(s.raw_fd())
+}
+
+--- Make a read of the stream fail with `NetErr.would_block` if no data arrives within `timeout`.
+
+    None waits forever, which is what a new socket does. `timeout` must be positive. The OS may
+    round it up. Linux rounds it up to a whole number of clock ticks, which are a millisecond
+    long or longer, depending on the kernel. `read_timeout()` returns the timeout the OS works
+    with. ---
+pub fun Socket.set_read_timeout(s &mut Socket, timeout ?time.Duration) !void {
+    try set_timeout(s.raw_fd(), TimeoutOpt.read, timeout)
+}
+
+--- Return how long a read of the stream waits for data, or None if it waits forever.
+
+    This is the timeout the OS works with. It is longer than the one `set_read_timeout()` got if
+    the OS rounded that one up. ---
+pub fun Socket.read_timeout(s &Socket) !?time.Duration {
+    get_timeout(s.raw_fd(), TimeoutOpt.read)
+}
+
+--- Make a write of the stream fail with `NetErr.would_block` if it cannot hand its data to the
+    OS within `timeout`.
+
+    None waits forever, which is what a new socket does. `timeout` must be positive. The OS may
+    round it up. Linux rounds it up to a whole number of clock ticks, which are a millisecond
+    long or longer, depending on the kernel. `write_timeout()` returns the timeout the OS works
+    with. ---
+pub fun Socket.set_write_timeout(s &mut Socket, timeout ?time.Duration) !void {
+    try set_timeout(s.raw_fd(), TimeoutOpt.write, timeout)
+}
+
+--- Return how long a write of the stream waits for the OS to take its data, or None if it waits
+    forever.
+
+    This is the timeout the OS works with. It is longer than the one `set_write_timeout()` got if
+    the OS rounded that one up. ---
+pub fun Socket.write_timeout(s &Socket) !?time.Duration {
+    get_timeout(s.raw_fd(), TimeoutOpt.write)
+}
+
+--- Return the socket's file descriptor, to set what this module has no option for.
+
+    The socket still owns the descriptor and closes it. ---
+pub fun Socket.raw_fd(s &Socket) I32 {
+    if s.fd < 0 {
+        panic("net: socket is closed or used up")
+    }
+    s.fd
+}
+
+--- Close the socket.
+
+    Closing a socket that is closed or used up does nothing. ---
+pub fun Socket.close(s &mut Socket) !void {
+    if s.fd < 0 {
+        return void
+    }
+    let fd = s.fd
+    s.fd = -1
+    close_fd(fd)
+}
+
+--- A TCP socket that accepts connections.
+
+    A listener owns its socket until `close()`, and using a closed listener panics. ---
+pub nocopy struct Listener {
+    --- The socket, or -1 once closed. ---
+    fd I32
+}
+
+--- Listen for TCP connections on `addr`.
+
+    Port 0 picks a free port, which `local_address()` then returns. Up to `backlog` connections
+    can wait for `accept()`. A new listener can take over the address of one that just closed,
+    even while connections of the old one are still winding down.
+
+    This is the short form of a `Socket` that gets `set_reuse_address(true)`, is bound to `addr`
+    and then listens. ---
+pub fun Listener.listen(addr Address, backlog Int = 128) !Listener {
+    mut socket = try Socket.new(addr.ip.family())
+    defer { _ = socket.close() }
+    try socket.set_reuse_address(true)
+    try socket.bind(addr)
+    socket.listen(backlog)
+}
+
+--- Wait for the next connection and return its stream. ---
+pub fun Listener.accept(l &mut Listener) !Stream {
+    let fd = l.raw_fd()
+    for {
+        #if os.linux
+        let conn = unsafe accept4(fd, PtrMut<SockAddrBuf>.null(), PtrMut<U32>.null(), sock_cloexec)
+        #end
+        #if os.darwin
+        let conn = unsafe accept(fd, PtrMut<SockAddrBuf>.null(), PtrMut<U32>.null())
+        #end
+        if conn >= 0 {
+            #if os.darwin
+            try prepare_socket(conn) else e {
+                _ = unsafe close(conn)
+                return e
+            }
+            #end
+            return Stream(conn)
+        }
+        let errno = posix.errno()
+        -- ECONNABORTED is a connection that was dropped while it waited, so take the next one.
+        if errno.value != posix.ErrnoKind.eintr.tag and errno.value != posix.ErrnoKind.econnaborted.tag {
+            return err_from_errno(errno)
+        }
+    }
+    panic("unreachable")
+}
+
+--- Return the address the listener listens on. ---
+pub fun Listener.local_address(l &Listener) !Address {
+    local_address(l.raw_fd())
+}
+
+--- Return the socket's file descriptor, to wait on it with `poll()` and the like.
+
+    The listener still owns the descriptor and closes it. ---
+pub fun Listener.raw_fd(l &Listener) I32 {
+    if l.fd < 0 {
+        panic("net: listener is closed")
+    }
+    l.fd
+}
+
+--- Close the listener.
+
+    Closing a closed listener does nothing. ---
+pub fun Listener.close(l &mut Listener) !void {
+    if l.fd < 0 {
+        return void
+    }
+    let fd = l.fd
+    l.fd = -1
+    close_fd(fd)
+}
+
+--- A TCP connection.
+
+    A stream owns its socket until `close()`, and using a closed stream panics. Reads and writes
+    wait until they are done, or until a timeout set with `set_read_timeout()` or
+    `set_write_timeout()` runs out. ---
+pub nocopy struct Stream {
+    --- The socket, or -1 once closed. ---
+    fd I32
+}
+
+--- Open a TCP connection to `addr`.
+
+    There is no timeout of its own: it waits for as long as the OS tries to reach the peer.
+
+    This is the short form of a new `Socket` that connects to `addr`. ---
+pub fun Stream.connect(addr Address) !Stream {
+    mut socket = try Socket.new(addr.ip.family())
+    socket.connect(addr)
+}
+
+--- Read into `buf` and return the part of `buf` that holds the data read.
+
+    A read waits for data and returns what has arrived, which can be less than the peer sent and
+    less than `buf.len`. An empty result means the peer has shut down its writing side. `buf` can
+    be uninitialized. ---
+pub fun Stream.read(s &mut Stream, buf []mut U8) ![]mut U8 {
+    let fd = s.raw_fd()
+    for {
+        let n = unsafe recv(fd, ffi.slice_ptr_mut(buf), buf.len, 0)
+        if n >= 0 {
+            return buf[0..n]
+        }
+        let errno = posix.errno()
+        if errno.value != posix.ErrnoKind.eintr.tag {
+            return err_from_errno(errno)
+        }
+    }
+    panic("unreachable")
+}
+
+--- Write all of `data` to the stream, or return an error.
+
+    An error does not say how much of `data` was sent before it. Call `write_some()` in a loop
+    to keep count. ---
+pub fun Stream.write(s &mut Stream, data []U8) !void {
+    mut rest = data
+    for rest.len > 0 {
+        let n = try s.write_some(rest)
+        rest = rest[n..]
+    }
+}
+
+--- Write as much of `data` as the OS takes, and return how many bytes that was.
+
+    A write waits until the OS takes at least one byte. ---
+pub fun Stream.write_some(s &mut Stream, data []U8) !Int {
+    let fd = s.raw_fd()
+    for {
+        let n = unsafe send(fd, ffi.slice_ptr(data), data.len, send_flags)
+        if n >= 0 {
+            return n
+        }
+        let errno = posix.errno()
+        if errno.value != posix.ErrnoKind.eintr.tag {
+            return err_from_errno(errno)
+        }
+    }
+    panic("unreachable")
+}
+
+--- Shut down reading, writing or both, while the stream stays open.
+
+    The stream still has to be closed. ---
+pub fun Stream.shutdown(s &mut Stream, how ShutdownMode) !void {
+    let res = unsafe shutdown(s.raw_fd(), how.tag)
+    if res < 0 {
+        return err_from_errno(posix.errno())
+    }
+}
+
+--- Return the address of this end of the connection. ---
+pub fun Stream.local_address(s &Stream) !Address {
+    local_address(s.raw_fd())
+}
+
+--- Return the address of the other end of the connection. ---
+pub fun Stream.peer_address(s &Stream) !Address {
+    mut sa = SockAddrBuf.empty()
+    let res = unsafe getpeername(s.raw_fd(), ffi.ref_ptr_mut(&mut sa), ffi.ref_ptr_mut(&mut sa.len))
+    if res < 0 {
+        return err_from_errno(posix.errno())
+    }
+    sa.to_address()
+}
+
+--- Send every write right away instead of holding back small ones to send them together.
+
+    With `no_delay` false, small writes are held back again, which is what a new stream does. ---
+pub fun Stream.set_no_delay(s &mut Stream, no_delay Bool) !void {
+    try set_flag(s.raw_fd(), FlagOpt.no_delay, no_delay)
+}
+
+--- Return whether every write is sent right away. ---
+pub fun Stream.no_delay(s &Stream) !Bool {
+    get_flag(s.raw_fd(), FlagOpt.no_delay)
+}
+
+--- Let the OS check the connection when it has been idle for long, and end it if the peer no
+    longer answers.
+
+    With `keep_alive` false, the OS does not check, which is what a new stream does.
+    `set_keep_alive_times()` says when the checks happen. ---
+pub fun Stream.set_keep_alive(s &mut Stream, keep_alive Bool) !void {
+    try set_flag(s.raw_fd(), FlagOpt.keep_alive, keep_alive)
+}
+
+--- Return whether the OS checks the connection when it has been idle for long. ---
+pub fun Stream.keep_alive(s &Stream) !Bool {
+    get_flag(s.raw_fd(), FlagOpt.keep_alive)
+}
+
+--- Set when the OS checks the idle connection and when it gives the connection up.
+
+    This does not turn the checks on, `set_keep_alive(true)` does. The OS counts `idle` and
+    `interval` in whole seconds, so a part of a second counts as a whole one. Every value must
+    be positive. Linux refuses a 0, and macOS takes a 0 as the setting of the system. ---
+pub fun Stream.set_keep_alive_times(s &mut Stream, times KeepAliveTimes) !void {
+    try set_keep_alive_times(s.raw_fd(), times)
+}
+
+--- Return when the OS checks the idle connection and when it gives the connection up.
+
+    A new stream returns the setting of the system. ---
+pub fun Stream.keep_alive_times(s &Stream) !KeepAliveTimes {
+    get_keep_alive_times(s.raw_fd())
+}
+
+--- Make `close()` wait until the data that was written is sent, but for `linger` at most.
+
+    None lets `close()` return at once, which is what a new stream does. A `linger` of zero
+    makes `close()` reset the connection, and the peer then reads `NetErr.connection_reset`
+    instead of the end of the stream. The OS counts in whole seconds, so a part of a second
+    counts as a whole one and never as zero. ---
+pub fun Stream.set_linger(s &mut Stream, linger ?time.Duration) !void {
+    try set_linger(s.raw_fd(), linger)
+}
+
+--- Return how long `close()` waits for written data to be sent, or None if it does not wait. ---
+pub fun Stream.linger(s &Stream) !?time.Duration {
+    get_linger(s.raw_fd())
+}
+
+--- Ask the OS to keep up to `size` bytes of received data until the program reads them.
+
+    The OS decides on the size it really uses, and `receive_buffer_size()` returns it. Linux
+    doubles `size`, and both Linux and macOS cut it down to the largest size the system
+    allows. ---
+pub fun Stream.set_receive_buffer_size(s &mut Stream, size Int) !void {
+    try set_int(s.raw_fd(), IntOpt.receive_buffer_size, size.to_i32_clamped())
+}
+
+--- Return how many bytes of received data the OS keeps until the program reads them. ---
+pub fun Stream.receive_buffer_size(s &Stream) !Int {
+    let size = try get_int(s.raw_fd(), IntOpt.receive_buffer_size)
+    size.to_int()
+}
+
+--- Ask the OS to keep up to `size` bytes of written data until they are sent.
+
+    The OS decides on the size it really uses, and `send_buffer_size()` returns it. Linux
+    doubles `size`, and both Linux and macOS cut it down to the largest size the system
+    allows. ---
+pub fun Stream.set_send_buffer_size(s &mut Stream, size Int) !void {
+    try set_int(s.raw_fd(), IntOpt.send_buffer_size, size.to_i32_clamped())
+}
+
+--- Return how many bytes of written data the OS keeps until they are sent. ---
+pub fun Stream.send_buffer_size(s &Stream) !Int {
+    let size = try get_int(s.raw_fd(), IntOpt.send_buffer_size)
+    size.to_int()
+}
+
+--- Set how many routers an IPv4 packet of the stream passes before it is dropped.
+
+    The call fails for a `ttl` over 255. Linux refuses a 0 too, and macOS takes it. On an IPv6
+    stream the call fails on macOS, and Linux takes it. ---
+pub fun Stream.set_ttl_v4(s &mut Stream, ttl U32) !void {
+    try set_int(s.raw_fd(), IntOpt.ttl_v4, ttl.to_i32_clamped())
+}
+
+--- Return how many routers an IPv4 packet of the stream passes before it is dropped. ---
+pub fun Stream.ttl_v4(s &Stream) !U32 {
+    let ttl = try get_int(s.raw_fd(), IntOpt.ttl_v4)
+    ttl.to_u32_clamped()
+}
+
+--- Set how many routers an IPv6 packet of the stream passes before it is dropped.
+
+    None makes the stream use the setting of the system, which is what a new stream does. The
+    call fails for more than 255 `hops`, and on an IPv4 stream. ---
+pub fun Stream.set_unicast_hops_v6(s &mut Stream, hops ?U32) !void {
+    try set_unicast_hops_v6(s.raw_fd(), hops)
+}
+
+--- Return how many routers an IPv6 packet of the stream passes before it is dropped.
+
+    None means that the stream uses the setting of the system. Only macOS returns None. Linux
+    returns the number of that setting instead. ---
+pub fun Stream.unicast_hops_v6(s &Stream) !?U32 {
+    get_unicast_hops_v6(s.raw_fd())
+}
+
+--- Make a read fail with `NetErr.would_block` if no data arrives within `timeout`.
+
+    None waits forever, which is what a new stream does. `timeout` must be positive. The OS may
+    round it up. Linux rounds it up to a whole number of clock ticks, which are a millisecond
+    long or longer, depending on the kernel. `read_timeout()` returns the timeout the OS works
+    with. ---
+pub fun Stream.set_read_timeout(s &mut Stream, timeout ?time.Duration) !void {
+    try set_timeout(s.raw_fd(), TimeoutOpt.read, timeout)
+}
+
+--- Return how long a read waits for data, or None if it waits forever.
+
+    This is the timeout the OS works with. It is longer than the one `set_read_timeout()` got if
+    the OS rounded that one up. ---
+pub fun Stream.read_timeout(s &Stream) !?time.Duration {
+    get_timeout(s.raw_fd(), TimeoutOpt.read)
+}
+
+--- Make a write fail with `NetErr.would_block` if it cannot hand its data to the OS within
+    `timeout`.
+
+    The data written before the timeout ran out stays sent. None waits forever, which is what a
+    new stream does. `timeout` must be positive. The OS may round it up. Linux rounds it up to a
+    whole number of clock ticks, which are a millisecond long or longer, depending on the kernel.
+    `write_timeout()` returns the timeout the OS works with. ---
+pub fun Stream.set_write_timeout(s &mut Stream, timeout ?time.Duration) !void {
+    try set_timeout(s.raw_fd(), TimeoutOpt.write, timeout)
+}
+
+--- Return how long a write waits for the OS to take its data, or None if it waits forever.
+
+    This is the timeout the OS works with. It is longer than the one `set_write_timeout()` got if
+    the OS rounded that one up. ---
+pub fun Stream.write_timeout(s &Stream) !?time.Duration {
+    get_timeout(s.raw_fd(), TimeoutOpt.write)
+}
+
+--- Return the socket's file descriptor, to wait on it with `poll()` and the like.
+
+    The stream still owns the descriptor and closes it. ---
+pub fun Stream.raw_fd(s &Stream) I32 {
+    if s.fd < 0 {
+        panic("net: stream is closed")
+    }
+    s.fd
+}
+
+--- Close the stream.
+
+    Closing a closed stream does nothing. ---
+pub fun Stream.close(s &mut Stream) !void {
+    if s.fd < 0 {
+        return void
+    }
+    let fd = s.fd
+    s.fd = -1
+    close_fd(fd)
+}
+
+#if os.darwin
+--- Keep the socket from programs started with exec, and stop writes to a closed connection
+    from raising `SIGPIPE`.
+
+    Linux passes flags to `socket`, `accept4` and `send` for both, which macOS does not have. ---
+fun prepare_socket(fd I32) !void {
+    let res = unsafe ioctl(fd, fioclex)
+    if res < 0 {
+        return err_from_errno(posix.errno())
+    }
+    try set_flag(fd, FlagOpt.no_sigpipe, true)
+}
+#end
+
+--- Return the error a socket holds, and clear it. ---
+fun pending_error(fd I32) !void {
+    mut err = I32(0)
+    mut len = ffi.sizeof.<I32>().to_u32_wrapping()
+    let err_ptr = unsafe ffi.ref_ptr_mut(&mut err).cast_ptr.<void>()
+    let res = unsafe getsockopt(fd, sol_socket, so_error, err_ptr, ffi.ref_ptr_mut(&mut len))
+    if res < 0 {
+        return err_from_errno(posix.errno())
+    }
+    if err != 0 {
+        return err_from_errno(posix.Errno(err))
+    }
+}
+
+--- Return the address a socket is bound to. ---
+fun local_address(fd I32) !Address {
+    mut sa = SockAddrBuf.empty()
+    let res = unsafe getsockname(fd, ffi.ref_ptr_mut(&mut sa), ffi.ref_ptr_mut(&mut sa.len))
+    if res < 0 {
+        return err_from_errno(posix.errno())
+    }
+    sa.to_address()
+}
+
+--- Turn a socket option on or off. ---
+fun set_flag(fd I32, opt FlagOpt, on Bool) !void {
+    let value = if on { I32(1) } else { I32(0) }
+    let value_ptr = unsafe ffi.ref_ptr(&value).cast_ptr.<void>()
+    let size = ffi.sizeof.<I32>().to_u32_wrapping()
+    let res = unsafe setsockopt(fd, opt.level, opt.name, value_ptr, size)
+    if res < 0 {
+        return err_from_errno(posix.errno())
+    }
+}
+
+--- Return whether a socket option is on. ---
+fun get_flag(fd I32, opt FlagOpt) !Bool {
+    mut value = I32(0)
+    mut len = ffi.sizeof.<I32>().to_u32_wrapping()
+    let value_ptr = unsafe ffi.ref_ptr_mut(&mut value).cast_ptr.<void>()
+    let res = unsafe getsockopt(fd, opt.level, opt.name, value_ptr, ffi.ref_ptr_mut(&mut len))
+    if res < 0 {
+        return err_from_errno(posix.errno())
+    }
+    -- An option that is on is not always 1. macOS returns a flag bit like 4 or 512.
+    value != 0
+}
+
+--- Set a socket option that holds a number. ---
+fun set_int(fd I32, opt IntOpt, value I32) !void {
+    let value_ptr = unsafe ffi.ref_ptr(&value).cast_ptr.<void>()
+    let size = ffi.sizeof.<I32>().to_u32_wrapping()
+    let res = unsafe setsockopt(fd, opt.level, opt.name, value_ptr, size)
+    if res < 0 {
+        return err_from_errno(posix.errno())
+    }
+}
+
+--- Return the number a socket option holds. ---
+fun get_int(fd I32, opt IntOpt) !I32 {
+    mut value = I32(0)
+    mut len = ffi.sizeof.<I32>().to_u32_wrapping()
+    let value_ptr = unsafe ffi.ref_ptr_mut(&mut value).cast_ptr.<void>()
+    let res = unsafe getsockopt(fd, opt.level, opt.name, value_ptr, ffi.ref_ptr_mut(&mut len))
+    if res < 0 {
+        return err_from_errno(posix.errno())
+    }
+    value
+}
+
+--- Return `d` in seconds, where a part of a second counts as a whole one. ---
+fun whole_seconds(d time.Duration) I32 {
+    let seconds = (d.to(time.nanosecond) + 999999999) / 1000000000
+    seconds.to_i32_clamped()
+}
+
+fun set_keep_alive_times(fd I32, times KeepAliveTimes) !void {
+    let idle_seconds = whole_seconds(times.idle)
+    let interval_seconds = whole_seconds(times.interval)
+    try set_int(fd, IntOpt.keep_alive_idle, idle_seconds)
+    try set_int(fd, IntOpt.keep_alive_interval, interval_seconds)
+    try set_int(fd, IntOpt.keep_alive_retries, times.retries.to_i32_clamped())
+}
+
+fun get_keep_alive_times(fd I32) !KeepAliveTimes {
+    let idle_seconds = try get_int(fd, IntOpt.keep_alive_idle)
+    let interval_seconds = try get_int(fd, IntOpt.keep_alive_interval)
+    let retries = try get_int(fd, IntOpt.keep_alive_retries)
+    let idle = time.Duration.new(idle_seconds.to_int(), time.second)
+    let interval = time.Duration.new(interval_seconds.to_int(), time.second)
+    KeepAliveTimes(idle, interval, retries.to_int())
+}
+
+fun set_linger(fd I32, linger ?time.Duration) !void {
+    mut value = Linger(0, 0)
+    match linger {
+        case time.Duration d:
+            if d.to(time.nanosecond) < 0 {
+                panic("net: a linger time must not be negative")
+            }
+            let seconds = whole_seconds(d)
+            value = Linger(1, seconds)
+        case None:
+    }
+    let value_ptr = unsafe ffi.ref_ptr(&value).cast_ptr.<void>()
+    let size = ffi.sizeof.<Linger>().to_u32_wrapping()
+    let res = unsafe setsockopt(fd, sol_socket, so_linger, value_ptr, size)
+    if res < 0 {
+        return err_from_errno(posix.errno())
+    }
+}
+
+fun get_linger(fd I32) !?time.Duration {
+    mut value = Linger(0, 0)
+    mut len = ffi.sizeof.<Linger>().to_u32_wrapping()
+    let value_ptr = unsafe ffi.ref_ptr_mut(&mut value).cast_ptr.<void>()
+    let res = unsafe getsockopt(fd, sol_socket, so_linger, value_ptr, ffi.ref_ptr_mut(&mut len))
+    if res < 0 {
+        return err_from_errno(posix.errno())
+    }
+    mut linger ?time.Duration = None()
+    if value.on != 0 {
+        linger = time.Duration.new(value.seconds.to_int(), time.second)
+    }
+    linger
+}
+
+fun set_unicast_hops_v6(fd I32, hops ?U32) !void {
+    -- The OS takes -1 as the setting of the system.
+    mut value = I32(-1)
+    match hops {
+        case U32 h:
+            value = h.to_i32_clamped()
+        case None:
+    }
+    try set_int(fd, IntOpt.unicast_hops_v6, value)
+}
+
+fun get_unicast_hops_v6(fd I32) !?U32 {
+    let value = try get_int(fd, IntOpt.unicast_hops_v6)
+    -- macOS returns -1 for a socket that uses the setting of the system.
+    mut hops ?U32 = None()
+    if value >= 0 {
+        hops = value.to_u32_clamped()
+    }
+    hops
+}
+
+fun set_timeout(fd I32, opt TimeoutOpt, timeout ?time.Duration) !void {
+    mut usec = 0
+    match timeout {
+        case time.Duration d:
+            if d.to(time.nanosecond) <= 0 {
+                panic("net: a timeout must be positive")
+            }
+            -- A zero timeval turns the timeout off, so less than a microsecond waits one.
+            let whole_usec = d.to(time.microsecond)
+            usec = if whole_usec == 0 { 1 } else { whole_usec }
+        case None:
+    }
+    let tv = TimeVal.new(usec)
+    let tv_ptr = unsafe ffi.ref_ptr(&tv).cast_ptr.<void>()
+    let size = ffi.sizeof.<TimeVal>().to_u32_wrapping()
+    let res = unsafe setsockopt(fd, opt.level, opt.name, tv_ptr, size)
+    if res < 0 {
+        return err_from_errno(posix.errno())
+    }
+}
+
+fun get_timeout(fd I32, opt TimeoutOpt) !?time.Duration {
+    mut tv = TimeVal.new(0)
+    mut len = ffi.sizeof.<TimeVal>().to_u32_wrapping()
+    let tv_ptr = unsafe ffi.ref_ptr_mut(&mut tv).cast_ptr.<void>()
+    let res = unsafe getsockopt(fd, opt.level, opt.name, tv_ptr, ffi.ref_ptr_mut(&mut len))
+    if res < 0 {
+        return err_from_errno(posix.errno())
+    }
+    let usec = tv.to_usec()
+    -- A zero timeval is a timeout that is off.
+    mut timeout ?time.Duration = None()
+    if usec != 0 {
+        timeout = time.Duration.new(usec, time.microsecond)
+    }
+    timeout
+}
+
+fun close_fd(fd I32) !void {
+    -- Unlike the other calls, close is never repeated after EINTR. Even a failed close may have
+    -- released the descriptor, and another thread may already have opened something under its
+    -- number.
+    let res = unsafe close(fd)
+    if res < 0 {
+        return err_from_errno(posix.errno())
+    }
+}
+
+fun err_from_errno(e posix.Errno) Err {
+    let errno = e.value.to_int()
+    let net_errs = enums.variants.<NetErr>()
+    for i in 0..net_errs.len {
+        match net_errs[i].code {
+            case None:
+            else code:
+                if code == errno {
+                    return net_errs[i]
+                }
+        }
+    }
+    io.IOErr.from_errno(e)
+}
+
+--- Room for a `sockaddr_in` or a `sockaddr_in6`, which the OS reads an address from and writes
+    one into, at its start. ---
+struct SockAddrBuf {
+    --- The larger of the two. A `sockaddr_in` takes up its first bytes. ---
+    in6 SockAddrIn6
+    --- How many bytes the address takes up, or can take up while the OS writes one. ---
+    len U32
+}
+
+--- Return a buffer the OS can write either kind of address into. ---
+fun SockAddrBuf.empty() SockAddrBuf {
+    let in6 = SockAddrIn6.new(IP6([16 of U8(0)], 0), 0)
+    SockAddrBuf(in6, ffi.sizeof.<SockAddrIn6>().to_u32_wrapping())
+}
+
+fun SockAddrBuf.from_address(a Address) SockAddrBuf {
+    mut sa = SockAddrBuf.empty()
+    match a.ip {
+        case IP4 v4:
+            let in4_ptr = unsafe ffi.ref_ptr_mut(&mut sa.in6).cast_ptr.<SockAddrIn>()
+            unsafe in4_ptr.write(SockAddrIn.new(v4, a.port))
+            sa.len = ffi.sizeof.<SockAddrIn>().to_u32_wrapping()
+        case IP6 v6:
+            sa.in6 = SockAddrIn6.new(v6, a.port)
+    }
+    sa
+}
+
+--- Return the family of the address, which both layouts keep at the same place. ---
+fun SockAddrBuf.family(sa &SockAddrBuf) I32 {
+    sa.in6.family.to_i32()
+}
+
+fun SockAddrBuf.to_address(sa &SockAddrBuf) Address {
+    let family = sa.family()
+    if family == af_inet {
+        let in4_ptr = unsafe ffi.ref_ptr(&sa.in6).cast_ptr.<SockAddrIn>()
+        let in4 = unsafe in4_ptr.read()
+        let port = (in4.port[0].to_u16() << 8) | in4.port[1].to_u16()
+        return Address(IP4(in4.ip), port)
+    }
+    if family == af_inet6 {
+        let port = (sa.in6.port[0].to_u16() << 8) | sa.in6.port[1].to_u16()
+        return Address(IP6(sa.in6.ip, sa.in6.scope_id), port)
+    }
+    panic("net: socket has an address that is neither IPv4 nor IPv6")
+}
+
+#if os.linux
+--- The memory layout of `sockaddr_in`. The port and the IP are in network byte order. ---
+struct SockAddrIn {
+    family U16
+    port [2]U8
+    ip [4]U8
+    zero [8]U8
+}
+
+fun SockAddrIn.new(ip IP4, port U16) SockAddrIn {
+    let port_bytes = [(port >> 8).to_u8_wrapping(), port.to_u8_wrapping()]
+    SockAddrIn(af_inet.to_u16_wrapping(), port_bytes, ip.bytes, [8 of U8(0)])
+}
+
+--- The memory layout of `sockaddr_in6`. The port and the IP are in network byte order. ---
+struct SockAddrIn6 {
+    family U16
+    port [2]U8
+    flow_info U32
+    ip [16]U8
+    scope_id U32
+}
+
+fun SockAddrIn6.new(ip IP6, port U16) SockAddrIn6 {
+    let port_bytes = [(port >> 8).to_u8_wrapping(), port.to_u8_wrapping()]
+    SockAddrIn6(af_inet6.to_u16_wrapping(), port_bytes, 0, ip.bytes, ip.scope_id)
+}
+#end
+#if os.darwin
+--- The memory layout of `sockaddr_in`. The port and the IP are in network byte order. ---
+struct SockAddrIn {
+    len U8
+    family U8
+    port [2]U8
+    ip [4]U8
+    zero [8]U8
+}
+
+fun SockAddrIn.new(ip IP4, port U16) SockAddrIn {
+    let len = ffi.sizeof.<SockAddrIn>().to_u8_wrapping()
+    let port_bytes = [(port >> 8).to_u8_wrapping(), port.to_u8_wrapping()]
+    SockAddrIn(len, af_inet.to_u8_wrapping(), port_bytes, ip.bytes, [8 of U8(0)])
+}
+
+--- The memory layout of `sockaddr_in6`. The port and the IP are in network byte order. ---
+struct SockAddrIn6 {
+    len U8
+    family U8
+    port [2]U8
+    flow_info U32
+    ip [16]U8
+    scope_id U32
+}
+
+fun SockAddrIn6.new(ip IP6, port U16) SockAddrIn6 {
+    let len = ffi.sizeof.<SockAddrIn6>().to_u8_wrapping()
+    let port_bytes = [(port >> 8).to_u8_wrapping(), port.to_u8_wrapping()]
+    SockAddrIn6(len, af_inet6.to_u8_wrapping(), port_bytes, 0, ip.bytes, ip.scope_id)
+}
+#end
+
+#if os.linux
+--- A socket option that is on or off, as the level and name `setsockopt` takes. ---
+enum FlagOpt(level I32, name I32) U8 =
+    | reuse_address(1, 2)
+    | reuse_port(1, 15)
+    | keep_alive(1, 9)
+    | v6_only(41, 26)
+    | no_delay(6, 1)
+
+--- A socket option that holds a number, as the level and name `setsockopt` takes. ---
+enum IntOpt(level I32, name I32) U8 =
+    | send_buffer_size(1, 7)
+    | receive_buffer_size(1, 8)
+    | ttl_v4(0, 2)
+    | unicast_hops_v6(41, 16)
+    | keep_alive_idle(6, 4)
+    | keep_alive_interval(6, 5)
+    | keep_alive_retries(6, 6)
+
+--- A socket option that holds a timeout, as the level and name `setsockopt` takes. ---
+enum TimeoutOpt(level I32, name I32) U8 =
+    | read(1, 20)
+    | write(1, 21)
+
+struct TimeVal {
+    sec Int
+    usec Int
+}
+
+fun TimeVal.new(usec Int) TimeVal {
+    TimeVal(usec / 1000000, usec % 1000000)
+}
+
+fun TimeVal.to_usec(tv TimeVal) Int {
+    tv.sec * 1000000 + tv.usec
+}
+
+let af_inet6 = I32(10)
+let sock_cloexec = I32(0x80000)
+let sol_socket = I32(1)
+let so_error = I32(4)
+let so_linger = I32(13)
+-- Writing to a connection the peer closed raises SIGPIPE, which ends the process, unless
+-- MSG_NOSIGNAL says not to.
+let send_flags = I32(0x4000)
+#end
+#if os.darwin
+--- A socket option that is on or off, as the level and name `setsockopt` takes. ---
+enum FlagOpt(level I32, name I32) U8 =
+    | reuse_address(0xFFFF, 0x0004)
+    | reuse_port(0xFFFF, 0x0200)
+    | keep_alive(0xFFFF, 0x0008)
+    | no_sigpipe(0xFFFF, 0x1022)
+    | v6_only(41, 27)
+    | no_delay(6, 1)
+
+--- A socket option that holds a number, as the level and name `setsockopt` takes. ---
+enum IntOpt(level I32, name I32) U8 =
+    | send_buffer_size(0xFFFF, 0x1001)
+    | receive_buffer_size(0xFFFF, 0x1002)
+    | ttl_v4(0, 4)
+    | unicast_hops_v6(41, 4)
+    | keep_alive_idle(6, 16)
+    | keep_alive_interval(6, 257)
+    | keep_alive_retries(6, 258)
+
+--- A socket option that holds a timeout, as the level and name `setsockopt` takes. ---
+enum TimeoutOpt(level I32, name I32) U8 =
+    | read(0xFFFF, 0x1006)
+    | write(0xFFFF, 0x1005)
+
+struct TimeVal {
+    sec Int
+    usec I32
+}
+
+fun TimeVal.new(usec Int) TimeVal {
+    TimeVal(usec / 1000000, (usec % 1000000).to_i32_wrapping())
+}
+
+fun TimeVal.to_usec(tv TimeVal) Int {
+    tv.sec * 1000000 + tv.usec.to_int()
+}
+
+let af_inet6 = I32(30)
+let sol_socket = I32(0xFFFF)
+let so_error = I32(0x1007)
+-- This is SO_LINGER_SEC. The SO_LINGER of macOS counts in clock ticks instead of seconds.
+let so_linger = I32(0x1080)
+let fioclex = U64(0x20006601)
+-- prepare_socket() sets SO_NOSIGPIPE instead.
+let send_flags = I32(0)
+#end
+
+--- This is the memory layout of `linger`, the value of the linger option. ---
+struct Linger {
+    --- This is not 0 if `close()` waits. ---
+    on I32
+    seconds I32
+}
+
+--- The memory layout of `pollfd`, which asks `poll` about one descriptor. ---
+struct PollFd {
+    fd I32
+    --- What to wait for. ---
+    events I16
+    --- What `poll` found. ---
+    revents I16
+}
+
+let af_inet = I32(2)
+let sock_stream = I32(1)
+let pollout = I16(4)
+
+extern fun socket(domain I32, type I32, protocol I32) I32
+extern fun bind(fd I32, addr Ptr<SockAddrBuf>, len U32) I32
+extern fun listen(fd I32, backlog I32) I32
+extern fun connect(fd I32, addr Ptr<SockAddrBuf>, len U32) I32
+extern fun recv(fd I32, buf PtrMut<U8>, len Int, flags I32) Int
+extern fun send(fd I32, buf Ptr<U8>, len Int, flags I32) Int
+extern fun shutdown(fd I32, how I32) I32
+extern fun close(fd I32) I32
+extern fun setsockopt(fd I32, level I32, name I32, value Ptr<void>, len U32) I32
+extern fun getsockopt(fd I32, level I32, name I32, value PtrMut<void>, len PtrMut<U32>) I32
+extern fun getsockname(fd I32, addr PtrMut<SockAddrBuf>, len PtrMut<U32>) I32
+extern fun getpeername(fd I32, addr PtrMut<SockAddrBuf>, len PtrMut<U32>) I32
+#if os.linux
+extern fun accept4(fd I32, addr PtrMut<SockAddrBuf>, len PtrMut<U32>, flags I32) I32
+extern fun poll(fds PtrMut<PollFd>, count U64, timeout_ms I32) I32
+#end
+#if os.darwin
+extern fun accept(fd I32, addr PtrMut<SockAddrBuf>, len PtrMut<U32>) I32
+extern fun ioctl(fd I32, request U64, ...) I32
+extern fun poll(fds PtrMut<PollFd>, count U32, timeout_ms I32) I32
+#end
+
+#end

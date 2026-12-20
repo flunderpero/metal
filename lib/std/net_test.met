@@ -1,0 +1,1370 @@
+use std.test
+use std.net
+use std.fmt
+use std.io
+use std.os
+use std.posix
+use std.time
+
+fun main() void {
+    let @local = Arena()
+
+    let ip_suite = test.Suite.new("IP", @local)
+    ip_suite.test("parse reads an IPv4 and an IPv6 address without a port", fun() !void {
+        let loopback4 = net.IP(net.IP4([127, 0, 0, 1]))
+        try test.eq(loopback4, try net.IP.parse("127.0.0.1"))
+        let max = net.IP(net.IP4([255, 255, 255, 255]))
+        try test.eq(max, try net.IP.parse("255.255.255.255"))
+        let loopback6 = net.IP(net.IP6([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 0))
+        try test.eq(loopback6, try net.IP.parse("::1"))
+        let unspecified = net.IP(net.IP6([16 of U8(0)], 0))
+        try test.eq(unspecified, try net.IP.parse("::"))
+        let doc = net.IP(net.IP6([0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 0))
+        try test.eq(doc, try net.IP.parse("2001:db8::1"))
+        let mapped = net.IP(net.IP6([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 192, 0, 2, 1], 0))
+        try test.eq(mapped, try net.IP.parse("::ffff:192.0.2.1"), "IPv4 in the last two groups")
+        let link_local = net.IP(net.IP6([0xFE, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 2))
+        try test.eq(link_local, try net.IP.parse("fe80::1%2"), "scope id")
+    })
+    ip_suite.test("parse fails for text that is not an IP alone", fun() !void {
+        try test.err(net.IP.parse(""), net.NetErr.invalid_address)
+        try test.err(net.IP.parse("127.0.0.1:80"), net.NetErr.invalid_address, "IPv4 with a port")
+        try test.err(net.IP.parse("[::1]:80"), net.NetErr.invalid_address, "IPv6 with a port")
+        try test.err(net.IP.parse("[::1]"), net.NetErr.invalid_address, "brackets without a port")
+        try test.err(net.IP.parse("256.0.0.1"), net.NetErr.invalid_address, "part too large")
+        try test.err(net.IP.parse("1.2.3"), net.NetErr.invalid_address, "three parts")
+        try test.err(net.IP.parse("localhost"), net.NetErr.invalid_address, "a host name")
+        try test.err(net.IP.parse("1::2::3"), net.NetErr.invalid_address, "two ::")
+        try test.err(net.IP.parse("fe80::1%"), net.NetErr.invalid_address, "empty scope id")
+        try test.err(net.IP.parse("fe80::1%eth0"), net.NetErr.invalid_address, "scope by name")
+        try test.err(net.IP.parse("127.0.0.1%2"), net.NetErr.invalid_address, "IPv4 with a scope id")
+    })
+    ip_suite.test("fmt writes an IP without brackets and without a port", fun() !void {
+        let @local = Arena()
+        let ip4 = net.IP(net.IP4([127, 0, 0, 1]))
+        try test.eq("127.0.0.1", fmt.to_str(ip4, @local))
+        let loopback = net.IP(net.IP6([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 0))
+        try test.eq("::1", fmt.to_str(loopback, @local))
+        let doc = net.IP(net.IP6([0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 0))
+        try test.eq("2001:db8::1", fmt.to_str(doc, @local))
+        let mapped = net.IP(net.IP6([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 192, 0, 2, 1], 0))
+        try test.eq("::ffff:192.0.2.1", fmt.to_str(mapped, @local), "IPv4-mapped")
+        let link_local = net.IP(net.IP6([0xFE, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 2))
+        try test.eq("fe80::1%2", fmt.to_str(link_local, @local), "the scope id comes last")
+        -- IP4 and IP6 are printed without the union around them too.
+        let bare4 = net.IP4([10, 0, 0, 1])
+        try test.eq("10.0.0.1", fmt.to_str(bare4, @local))
+        let bare6 = net.IP6([0xFE, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 3)
+        try test.eq("fe80::1%3", fmt.to_str(bare6, @local))
+    })
+    ip_suite.test("IPs are equal only if kind, bytes and scope id are the same", fun() !void {
+        let ip4 = net.IP(net.IP4([127, 0, 0, 1]))
+        let other4 = net.IP(net.IP4([127, 0, 0, 2]))
+        let mapped = net.IP(net.IP6([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 127, 0, 0, 1], 0))
+        let other_scope = net.IP(net.IP6([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 127, 0, 0, 1], 1))
+        try test.ok(ip4.eq(ip4))
+        try test.not_ok(ip4.eq(other4))
+        try test.not_ok(ip4.eq(mapped), "an IPv4-mapped address is a different address")
+        try test.not_ok(mapped.eq(ip4))
+        try test.ok(mapped.eq(mapped))
+        try test.not_ok(mapped.eq(other_scope))
+    })
+    ip_suite.test("family says whether an IP is IPv4 or IPv6", fun() !void {
+        let ip4 = net.IP(net.IP4([127, 0, 0, 1]))
+        let ip6 = net.IP(net.IP6([16 of U8(0)], 0))
+        try test.ok(ip4.family() == net.Family.ip4)
+        try test.ok(ip6.family() == net.Family.ip6)
+    })
+    _ = ip_suite.run()
+
+    let address_suite = test.Suite.new("Address", @local)
+    address_suite.test("an address is an IP and a port, and each can be replaced alone", fun() !void {
+        let @local = Arena()
+        let addr = try net.Address.parse("[fe80::1%2]:80")
+        let want_ip = net.IP(net.IP6([0xFE, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 2))
+        try test.eq(want_ip, addr.ip)
+        try test.eq(U16(80), addr.port)
+        let other_port = net.Address(addr.ip, 9000)
+        try test.eq("[fe80::1%2]:9000", fmt.to_str(other_port, @local))
+        let other_ip = net.Address(net.IP4([10, 0, 0, 1]), addr.port)
+        try test.eq("10.0.0.1:80", fmt.to_str(other_ip, @local))
+    })
+    address_suite.test("parse IPv4", fun() !void {
+        let want = net.Address(net.IP4([127, 0, 0, 1]), 8080)
+        try test.eq(want, try net.Address.parse("127.0.0.1:8080"))
+        let zero = net.Address(net.IP4([0, 0, 0, 0]), 0)
+        try test.eq(zero, try net.Address.parse("0.0.0.0:0"))
+        let max = net.Address(net.IP4([255, 255, 255, 255]), 65535)
+        try test.eq(max, try net.Address.parse("255.255.255.255:65535"))
+    })
+    address_suite.test("parse IPv6", fun() !void {
+        let loopback = net.Address(net.IP6([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 0), 80)
+        try test.eq(loopback, try net.Address.parse("[::1]:80"))
+        let unspecified = net.Address(net.IP6([16 of U8(0)], 0), 0)
+        try test.eq(unspecified, try net.Address.parse("[::]:0"))
+        let full = net.Address(net.IP6([0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8], 0), 1)
+        try test.eq(full, try net.Address.parse("[1:2:3:4:5:6:7:8]:1"))
+        let doc = net.Address(net.IP6([0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 0), 443)
+        try test.eq(doc, try net.Address.parse("[2001:db8::1]:443"))
+        try test.eq(doc, try net.Address.parse("[2001:DB8::1]:443"), "hex digits in upper case")
+        try test.eq(doc, try net.Address.parse("[2001:0db8:0000::0001]:443"), "groups with leading zeros")
+        let head = net.Address(net.IP6([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 0), 1)
+        try test.eq(head, try net.Address.parse("[1::]:1"), ":: at the end")
+        let one_gap = net.Address(net.IP6([0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0, 0], 0), 1)
+        try test.eq(one_gap, try net.Address.parse("[1:2:3:4:5:6:7::]:1"), ":: for a single group")
+        let mapped = net.Address(net.IP6([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 192, 0, 2, 1], 0), 80)
+        try test.eq(mapped, try net.Address.parse("[::ffff:192.0.2.1]:80"), "IPv4 in the last two groups")
+        let link_local = net.Address(net.IP6([0xFE, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 2), 80)
+        try test.eq(link_local, try net.Address.parse("[fe80::1%2]:80"), "scope id")
+    })
+    address_suite.test("parse malformed", fun() !void {
+        try test.err(net.Address.parse(""), net.NetErr.invalid_address)
+        try test.err(net.Address.parse("127.0.0.1"), net.NetErr.invalid_address, "no port")
+        try test.err(net.Address.parse("127.0.0.1:"), net.NetErr.invalid_address, "empty port")
+        try test.err(net.Address.parse("127.0.0.1:65536"), net.NetErr.invalid_address, "port too large")
+        try test.err(net.Address.parse("127.0.0.1:-1"), net.NetErr.invalid_address, "negative port")
+        try test.err(net.Address.parse("256.0.0.1:80"), net.NetErr.invalid_address, "part too large")
+        try test.err(net.Address.parse("1000.0.0.1:80"), net.NetErr.invalid_address, "part too long")
+        try test.err(net.Address.parse("01.2.3.4:80"), net.NetErr.invalid_address, "leading zero")
+        try test.err(net.Address.parse("1.2.3:80"), net.NetErr.invalid_address, "three parts")
+        try test.err(net.Address.parse("1.2.3.4.5:80"), net.NetErr.invalid_address, "five parts")
+        try test.err(net.Address.parse("1..3.4:80"), net.NetErr.invalid_address, "empty part")
+        try test.err(net.Address.parse("localhost:80"), net.NetErr.invalid_address, "a host name")
+        try test.err(net.Address.parse("::1:80"), net.NetErr.invalid_address, "IPv6 without brackets")
+        try test.err(net.Address.parse("[::1]"), net.NetErr.invalid_address, "IPv6 without port")
+        try test.err(net.Address.parse("[::1]:"), net.NetErr.invalid_address, "IPv6 with empty port")
+        try test.err(net.Address.parse("[::1:80"), net.NetErr.invalid_address, "no closing bracket")
+        try test.err(net.Address.parse("[]:80"), net.NetErr.invalid_address, "empty IPv6")
+        try test.err(net.Address.parse("[1:2:3:4:5:6:7]:80"), net.NetErr.invalid_address, "seven groups")
+        try test.err(net.Address.parse("[1:2:3:4:5:6:7:8:9]:80"), net.NetErr.invalid_address, "nine groups")
+        try test.err(net.Address.parse("[1::2:3:4:5:6:7:8]:80"), net.NetErr.invalid_address, ":: for no group")
+        try test.err(net.Address.parse("[1::2::3]:80"), net.NetErr.invalid_address, "two ::")
+        try test.err(net.Address.parse("[1:::2]:80"), net.NetErr.invalid_address, ":::")
+        try test.err(net.Address.parse("[:1]:80"), net.NetErr.invalid_address, "leading single :")
+        try test.err(net.Address.parse("[1:]:80"), net.NetErr.invalid_address, "trailing single :")
+        try test.err(net.Address.parse("[12345::]:80"), net.NetErr.invalid_address, "group with five digits")
+        try test.err(net.Address.parse("[::g]:80"), net.NetErr.invalid_address, "not a hex digit")
+        try test.err(net.Address.parse("[::1.2.3]:80"), net.NetErr.invalid_address, "short IPv4")
+        try test.err(net.Address.parse("[1:2:3:4:5:6:7:1.2.3.4]:80"), net.NetErr.invalid_address, "IPv4 after seven groups")
+        try test.err(net.Address.parse("[1.2.3.4::]:80"), net.NetErr.invalid_address, "IPv4 not at the end")
+        try test.err(net.Address.parse("[fe80::1%]:80"), net.NetErr.invalid_address, "empty scope id")
+        try test.err(net.Address.parse("[fe80::1%eth0]:80"), net.NetErr.invalid_address, "scope by name")
+    })
+    address_suite.test("fmt", fun() !void {
+        let @local = Arena()
+        let ip4 = net.Address(net.IP4([127, 0, 0, 1]), 8080)
+        try test.eq("127.0.0.1:8080", fmt.to_str(ip4, @local))
+        let loopback = net.Address(net.IP6([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 0), 80)
+        try test.eq("[::1]:80", fmt.to_str(loopback, @local))
+        let unspecified = net.Address(net.IP6([16 of U8(0)], 0), 0)
+        try test.eq("[::]:0", fmt.to_str(unspecified, @local))
+        let doc = net.Address(net.IP6([0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 0), 443)
+        try test.eq("[2001:db8::1]:443", fmt.to_str(doc, @local), "lowercase, no leading zeros")
+        let head = net.Address(net.IP6([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 0), 1)
+        try test.eq("[1::]:1", fmt.to_str(head, @local))
+        let single = net.Address(net.IP6([0, 1, 0, 0, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7], 0), 1)
+        try test.eq("[1:0:2:3:4:5:6:7]:1", fmt.to_str(single, @local), "a single zero group stays")
+        let longest = net.Address(net.IP6([0, 1, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 3], 0), 1)
+        try test.eq("[1:0:0:2::3]:1", fmt.to_str(longest, @local), "the longest run gets ::")
+        let tie = net.Address(net.IP6([0, 1, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 3, 0, 4], 0), 1)
+        try test.eq("[1::2:0:0:3:4]:1", fmt.to_str(tie, @local), "the first of equal runs gets ::")
+        let mapped = net.Address(net.IP6([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 192, 0, 2, 1], 0), 80)
+        try test.eq("[::ffff:192.0.2.1]:80", fmt.to_str(mapped, @local), "IPv4-mapped")
+        let link_local = net.Address(net.IP6([0xFE, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 2), 80)
+        try test.eq("[fe80::1%2]:80", fmt.to_str(link_local, @local), "scope id")
+    })
+    address_suite.test("eq", fun() !void {
+        let ip4 = net.Address(net.IP4([127, 0, 0, 1]), 80)
+        let other_port = net.Address(net.IP4([127, 0, 0, 1]), 81)
+        let mapped = net.Address(net.IP6([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 127, 0, 0, 1], 0), 80)
+        let other_scope = net.Address(net.IP6([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 127, 0, 0, 1], 1), 80)
+        try test.ok(ip4.eq(ip4))
+        try test.not_ok(ip4.eq(other_port))
+        try test.not_ok(ip4.eq(mapped), "an IPv4-mapped address is a different address")
+        try test.not_ok(mapped.eq(other_scope))
+    })
+    address_suite.test("port", fun() !void {
+        let ip4 = net.Address(net.IP4([127, 0, 0, 1]), 80)
+        let ip6 = net.Address(net.IP6([16 of U8(0)], 0), 443)
+        try test.eq(U16(80), ip4.port)
+        try test.eq(U16(443), ip6.port)
+    })
+    _ = address_suite.run()
+
+    let err_suite = test.Suite.new("NetErr", @local)
+    err_suite.test("the code of each NetErr is the number of its POSIX error on this OS", fun() !void {
+        -- The codes are literals that are written once per OS. A wrong one makes a failed call
+        -- return another error than the one the OS reported.
+        try test.eq(posix.ErrnoKind.eaddrinuse.tag.to_int(), net.NetErr.address_in_use.code.or_default(0))
+        try test.eq(posix.ErrnoKind.eaddrnotavail.tag.to_int(), net.NetErr.address_not_available.code.or_default(0))
+        try test.eq(posix.ErrnoKind.econnrefused.tag.to_int(), net.NetErr.connection_refused.code.or_default(0))
+        try test.eq(posix.ErrnoKind.econnreset.tag.to_int(), net.NetErr.connection_reset.code.or_default(0))
+        try test.eq(posix.ErrnoKind.epipe.tag.to_int(), net.NetErr.broken_pipe.code.or_default(0))
+        try test.eq(posix.ErrnoKind.enotconn.tag.to_int(), net.NetErr.not_connected.code.or_default(0))
+        try test.eq(posix.ErrnoKind.etimedout.tag.to_int(), net.NetErr.timed_out.code.or_default(0))
+        try test.eq(posix.ErrnoKind.eagain.tag.to_int(), net.NetErr.would_block.code.or_default(0))
+        try test.eq(posix.ErrnoKind.einprogress.tag.to_int(), net.NetErr.in_progress.code.or_default(0))
+        try test.eq(posix.ErrnoKind.enetunreach.tag.to_int(), net.NetErr.network_unreachable.code.or_default(0))
+        try test.eq(posix.ErrnoKind.ehostunreach.tag.to_int(), net.NetErr.host_unreachable.code.or_default(0))
+        try test.eq(posix.ErrnoKind.einval.tag.to_int(), net.NetErr.invalid_argument.code.or_default(0))
+        try test.eq(posix.ErrnoKind.enoprotoopt.tag.to_int(), net.NetErr.option_not_supported.code.or_default(0))
+        try test.eq(posix.ErrnoKind.eopnotsupp.tag.to_int(), net.NetErr.operation_not_supported.code.or_default(0))
+        try test.ok(net.NetErr.invalid_address.code.is_none(), "no POSIX error stands behind invalid_address")
+    })
+    _ = err_suite.run()
+
+    #if not os.wasm
+    let stream_suite = test.Suite.new("Stream", @local)
+    stream_suite.test("exchange data over IPv4", fun() !void {
+        let @local = Arena()
+        mut listener = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+        try test.neq(U16(0), addr.port, "port 0 picks a free port")
+        mut client = try net.Stream.connect(addr)
+        defer { _ = client.close() }
+        mut server = try listener.accept()
+        defer { _ = server.close() }
+
+        try client.write("ping".as_bytes())
+        try client.shutdown(net.ShutdownMode.write)
+        let request = try io.read_all(&mut server, -1, @local)
+        try test.eq("ping".as_bytes(), request)
+        try server.write("pong".as_bytes())
+        try server.close()
+        let response = try io.read_all(&mut client, -1, @local)
+        try test.eq("pong".as_bytes(), response)
+    })
+    stream_suite.test("exchange data over IPv6", fun() !void {
+        let @local = Arena()
+        let loopback = net.Address(net.IP6([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 0), 0)
+        mut listener = try net.Listener.listen(loopback)
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+        mut client = try net.Stream.connect(addr)
+        defer { _ = client.close() }
+        mut server = try listener.accept()
+        defer { _ = server.close() }
+
+        try client.write("ping".as_bytes())
+        try client.shutdown(net.ShutdownMode.write)
+        let request = try io.read_all(&mut server, -1, @local)
+        try test.eq("ping".as_bytes(), request)
+    })
+    stream_suite.test("both ends agree on the addresses", fun() !void {
+        mut listener = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        defer { _ = listener.close() }
+        let listener_addr = try listener.local_address()
+        mut client = try net.Stream.connect(listener_addr)
+        defer { _ = client.close() }
+        mut server = try listener.accept()
+        defer { _ = server.close() }
+
+        let client_local = try client.local_address()
+        let server_peer = try server.peer_address()
+        try test.eq(client_local, server_peer)
+        let server_local = try server.local_address()
+        let client_peer = try client.peer_address()
+        try test.eq(server_local, client_peer)
+        try test.eq(listener_addr, server_local)
+    })
+    stream_suite.test("connect to a port nobody listens on", fun() !void {
+        mut listener = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        let addr = try listener.local_address()
+        try listener.close()
+        try test.err(net.Stream.connect(addr), net.NetErr.connection_refused)
+    })
+    stream_suite.test("listen on an address that is in use", fun() !void {
+        mut listener = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+        try test.err(net.Listener.listen(addr), net.NetErr.address_in_use)
+    })
+    stream_suite.test("listen again right after closing", fun() !void {
+        mut listener = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        let addr = try listener.local_address()
+        mut client = try net.Stream.connect(addr)
+        defer { _ = client.close() }
+        mut server = try listener.accept()
+        -- The side that closes first keeps the connection around for a while.
+        try server.close()
+        try listener.close()
+        mut again = try net.Listener.listen(addr)
+        try again.close()
+    })
+    stream_suite.test("a read times out", fun() !void {
+        mut listener = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+        mut client = try net.Stream.connect(addr)
+        defer { _ = client.close() }
+        mut server = try listener.accept()
+        defer { _ = server.close() }
+
+        try server.set_read_timeout(time.millisecond.times(20))
+        mut buf = [16 of U8(0)]
+        try test.err(server.read(buf[..]), net.NetErr.would_block)
+        try server.set_read_timeout(None())
+    })
+    stream_suite.test("writing to a closed connection fails instead of ending the process", fun() !void {
+        mut listener = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+        mut client = try net.Stream.connect(addr)
+        defer { _ = client.close() }
+        mut server = try listener.accept()
+        try server.close()
+
+        -- The first writes can still succeed until the peer's reset arrives.
+        mut failed = false
+        for i in 0..100 {
+            match client.write("data".as_bytes()) {
+                case Err e:
+                    try test.ok(e == net.NetErr.broken_pipe or e == net.NetErr.connection_reset)
+                    failed = true
+                    break
+                else:
+            }
+            time.sleep(time.millisecond)
+        }
+        try test.ok(failed)
+    })
+    stream_suite.test("a stream option reads back as it was set", fun() !void {
+        mut listener = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+        mut client = try net.Stream.connect(addr)
+        defer { _ = client.close() }
+        try test.neq(client.raw_fd(), listener.raw_fd(), "each socket has a descriptor of its own")
+
+        let no_delay_new = try client.no_delay()
+        try test.not_ok(no_delay_new, "a new stream holds small writes back")
+        try client.set_no_delay(true)
+        -- macOS reports an option that is on as a number other than 1.
+        let no_delay_on = try client.no_delay()
+        try test.ok(no_delay_on)
+        try client.set_no_delay(false)
+        let no_delay_off = try client.no_delay()
+        try test.not_ok(no_delay_off)
+
+        let zero = time.Duration.new(0, time.second)
+        let read_timeout_new = try client.read_timeout()
+        try test.ok(read_timeout_new.is_none(), "a read of a new stream waits forever")
+        try client.set_read_timeout(time.second)
+        let read_timeout_second = try client.read_timeout()
+        let read_usec_second = read_timeout_second.or_default(zero).to(time.microsecond)
+        try test.eq(1000000, read_usec_second)
+        -- Linux rounds a timeout up to its clock tick, so only "not shorter" holds on every OS.
+        try client.set_read_timeout(time.nanosecond)
+        let read_timeout_short = try client.read_timeout()
+        let read_usec_short = read_timeout_short.or_default(zero).to(time.microsecond)
+        try test.gte_int(read_usec_short, 1)
+        try client.set_read_timeout(None())
+        let read_timeout_off = try client.read_timeout()
+        try test.ok(read_timeout_off.is_none())
+
+        let write_timeout_new = try client.write_timeout()
+        try test.ok(write_timeout_new.is_none(), "a write of a new stream waits forever")
+        try client.set_write_timeout(time.second)
+        let write_timeout_second = try client.write_timeout()
+        let write_usec_second = write_timeout_second.or_default(zero).to(time.microsecond)
+        try test.eq(1000000, write_usec_second)
+        let read_timeout_untouched = try client.read_timeout()
+        try test.ok(read_timeout_untouched.is_none(), "the write timeout is not the read timeout")
+        try client.set_write_timeout(None())
+        let write_timeout_off = try client.write_timeout()
+        try test.ok(write_timeout_off.is_none())
+    })
+    stream_suite.test("keep-alive of an accepted stream reads back as it was set", fun() !void {
+        mut listener = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+        mut client = try net.Stream.connect(addr)
+        defer { _ = client.close() }
+        mut server = try listener.accept()
+        defer { _ = server.close() }
+
+        let keep_alive_new = try server.keep_alive()
+        try test.not_ok(keep_alive_new, "a new stream is not checked while it is idle")
+        try server.set_keep_alive(true)
+        let keep_alive_on = try server.keep_alive()
+        try test.ok(keep_alive_on)
+        let no_delay_untouched = try server.no_delay()
+        try test.not_ok(no_delay_untouched, "keep_alive is not no_delay")
+        try server.set_keep_alive(false)
+        let keep_alive_off = try server.keep_alive()
+        try test.not_ok(keep_alive_off)
+
+        let minute = time.Duration.new(60, time.second)
+        let ten_seconds = time.Duration.new(10, time.second)
+        try server.set_keep_alive_times(net.KeepAliveTimes(minute, ten_seconds, 5))
+        let times = try server.keep_alive_times()
+        try test.eq(60, times.idle.to(time.second))
+        try test.eq(10, times.interval.to(time.second))
+        try test.eq(5, times.retries)
+        let keep_alive_untouched = try server.keep_alive()
+        try test.not_ok(keep_alive_untouched, "the times do not turn the checks on")
+
+        -- The OS counts whole seconds. Cutting the rest off would turn 100ms into a 0, which
+        -- Linux refuses and macOS reads as "the setting of the system".
+        let part_of_two = time.Duration.new(1500, time.millisecond)
+        let part_of_one = time.Duration.new(100, time.millisecond)
+        try server.set_keep_alive_times(net.KeepAliveTimes(part_of_two, part_of_one, 1))
+        let rounded = try server.keep_alive_times()
+        try test.eq(2, rounded.idle.to(time.second))
+        try test.eq(1, rounded.interval.to(time.second))
+        try test.eq(1, rounded.retries)
+    })
+    stream_suite.test("Linux refuses a keep-alive time of 0, and macOS takes the setting of the system for it", fun() !void {
+        mut listener = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+        mut client = try net.Stream.connect(addr)
+        defer { _ = client.close() }
+        mut server = try listener.accept()
+        defer { _ = server.close() }
+
+        let zero = time.Duration.new(0, time.second)
+        let minute = time.Duration.new(60, time.second)
+        let ten_seconds = time.Duration.new(10, time.second)
+        let of_the_system = try server.keep_alive_times()
+        try server.set_keep_alive_times(net.KeepAliveTimes(minute, ten_seconds, 5))
+        let no_idle = net.KeepAliveTimes(zero, ten_seconds, 5)
+        let no_interval = net.KeepAliveTimes(minute, zero, 5)
+        let no_retries = net.KeepAliveTimes(minute, ten_seconds, 0)
+        #if os.linux
+        try test.err(server.set_keep_alive_times(no_idle), net.NetErr.invalid_argument)
+        try test.err(server.set_keep_alive_times(no_interval), net.NetErr.invalid_argument)
+        try test.err(server.set_keep_alive_times(no_retries), net.NetErr.invalid_argument)
+        let times = try server.keep_alive_times()
+        try test.eq(60, times.idle.to(time.second))
+        try test.eq(10, times.interval.to(time.second))
+        try test.eq(5, times.retries)
+        #end
+        #if os.darwin
+        try server.set_keep_alive_times(no_idle)
+        let without_idle = try server.keep_alive_times()
+        try test.eq(of_the_system.idle.to(time.second), without_idle.idle.to(time.second))
+        try test.eq(10, without_idle.interval.to(time.second))
+        try test.eq(5, without_idle.retries)
+        try server.set_keep_alive_times(no_interval)
+        let without_interval = try server.keep_alive_times()
+        try test.eq(60, without_interval.idle.to(time.second))
+        try test.eq(of_the_system.interval.to(time.second), without_interval.interval.to(time.second))
+        try test.eq(5, without_interval.retries)
+        try server.set_keep_alive_times(no_retries)
+        let without_retries = try server.keep_alive_times()
+        try test.eq(60, without_retries.idle.to(time.second))
+        try test.eq(10, without_retries.interval.to(time.second))
+        try test.eq(of_the_system.retries, without_retries.retries)
+        #end
+    })
+    stream_suite.test("linger of an accepted stream reads back as it was set", fun() !void {
+        mut listener = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+        mut client = try net.Stream.connect(addr)
+        defer { _ = client.close() }
+        mut server = try listener.accept()
+        defer { _ = server.close() }
+        let minute = time.Duration.new(60, time.second)
+        let zero = time.Duration.new(0, time.second)
+
+        let linger_new = try server.linger()
+        try test.ok(linger_new.is_none(), "closing a new stream does not wait")
+        try server.set_linger(time.second.times(5))
+        let linger_five = try server.linger()
+        try test.eq(5, linger_five.or_default(zero).to(time.second))
+        -- Cutting the rest off would turn 500ms into zero, and zero resets the connection.
+        try server.set_linger(time.millisecond.times(500))
+        let linger_part = try server.linger()
+        try test.eq(1, linger_part.or_default(zero).to(time.second))
+        try server.set_linger(zero)
+        let linger_zero = try server.linger()
+        try test.ok(linger_zero.is_some(), "a linger of zero is not the same as no linger")
+        try test.eq(0, linger_zero.or_default(minute).to(time.second))
+        try server.set_linger(None())
+        let linger_off = try server.linger()
+        try test.ok(linger_off.is_none())
+    })
+    stream_suite.test("closing an accepted stream with a linger of zero resets the connection", fun() !void {
+        mut listener = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+        mut buf = [16 of U8(0)]
+
+        mut plain_client = try net.Stream.connect(addr)
+        defer { _ = plain_client.close() }
+        mut plain_server = try listener.accept()
+        try plain_server.close()
+        let end = try plain_client.read(buf[..])
+        try test.eq(0, end.len, "without linger the peer reads the end of the stream")
+
+        -- The stream never was a socket of the program, so only the stream itself can get the
+        -- linger.
+        mut client = try net.Stream.connect(addr)
+        defer { _ = client.close() }
+        mut server = try listener.accept()
+        let zero = time.Duration.new(0, time.second)
+        try server.set_linger(zero)
+        try server.close()
+        try test.err(client.read(buf[..]), net.NetErr.connection_reset)
+    })
+    stream_suite.test("closing a stream with a linger waits for unsent data, but for the linger time at most", fun() !void {
+        let @local = Arena()
+        mut listener = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+
+        mut sent_client = try net.Stream.connect(addr)
+        defer { _ = sent_client.close() }
+        mut sent_server = try listener.accept()
+        try sent_server.set_linger(time.second.times(5))
+        try sent_server.write("pong".as_bytes())
+        mut buf = [16 of U8(0)]
+        let response = try sent_client.read(buf[..])
+        try test.eq("pong".as_bytes(), response)
+        let sent_started = time.Instant.new()
+        try sent_server.close()
+        let sent_ms = sent_started.elapsed().to(time.millisecond)
+        try test.lt_int(sent_ms, 1000, "everything is sent, so close() has nothing to wait for")
+
+        mut stuck_client = try net.Stream.connect(addr)
+        defer { _ = stuck_client.close() }
+        mut stuck_server = try listener.accept()
+        try stuck_server.set_linger(time.second)
+        -- Nobody reads, so data piles up on both ends. A write that times out says that nothing
+        -- moved for 100ms.
+        try stuck_server.set_write_timeout(time.millisecond.times(100))
+        let data = @local.slice.<U8>(65536, 0)
+        for {
+            match stuck_server.write(data) {
+                case Err e:
+                    try test.ok(e == net.NetErr.would_block)
+                    break
+                else:
+            }
+        }
+        let stuck_started = time.Instant.new()
+        try stuck_server.close()
+        let stuck_ms = stuck_started.elapsed().to(time.millisecond)
+        try test.gte_int(stuck_ms, 900)
+        try test.lt_int(stuck_ms, 3000)
+    })
+    stream_suite.test("Linux doubles a buffer size of a stream, macOS takes it as it is, and both cut a huge one down", fun() !void {
+        mut listener = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+        mut client = try net.Stream.connect(addr)
+        defer { _ = client.close() }
+        mut server = try listener.accept()
+        defer { _ = server.close() }
+
+        -- Both sizes are smaller than what a new stream has, so a setter that did nothing would
+        -- not pass.
+        let send_before = try server.send_buffer_size()
+        try server.set_receive_buffer_size(50000)
+        let receive_size = try server.receive_buffer_size()
+        #if os.linux
+        try test.eq(100000, receive_size)
+        #end
+        #if os.darwin
+        try test.eq(50000, receive_size)
+        #end
+        let send_untouched = try server.send_buffer_size()
+        try test.eq(send_before, send_untouched, "the receive buffer is not the send buffer")
+
+        try server.set_send_buffer_size(60000)
+        let send_size = try server.send_buffer_size()
+        #if os.linux
+        try test.eq(120000, send_size)
+        #end
+        #if os.darwin
+        try test.eq(60000, send_size)
+        #end
+        let receive_untouched = try server.receive_buffer_size()
+        try test.eq(receive_size, receive_untouched, "the send buffer is not the receive buffer")
+
+        let huge = 1 << 30
+        try server.set_receive_buffer_size(huge)
+        let receive_cut = try server.receive_buffer_size()
+        try test.gte_int(receive_cut, 100000)
+        try test.lt_int(receive_cut, huge)
+        try server.set_send_buffer_size(huge)
+        let send_cut = try server.send_buffer_size()
+        try test.gte_int(send_cut, 120000)
+        try test.lt_int(send_cut, huge)
+    })
+    stream_suite.test("ttl_v4 of an IPv4 stream reads back as it was set", fun() !void {
+        mut listener = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+        mut client = try net.Stream.connect(addr)
+        defer { _ = client.close() }
+        mut server = try listener.accept()
+        defer { _ = server.close() }
+
+        try server.set_ttl_v4(33)
+        let ttl = try server.ttl_v4()
+        try test.eq(U32(33), ttl)
+        try test.err(server.set_ttl_v4(256), net.NetErr.invalid_argument)
+        -- An IPv4 stream has no IPv6 hops, and each OS reports that with errors of its own.
+        #if os.linux
+        try test.err(server.set_unicast_hops_v6(U32(33)), net.NetErr.option_not_supported)
+        try test.err(server.unicast_hops_v6(), net.NetErr.operation_not_supported)
+        #end
+        #if os.darwin
+        try test.err(server.set_unicast_hops_v6(U32(33)), net.NetErr.invalid_argument)
+        try test.err(server.unicast_hops_v6(), net.NetErr.invalid_argument)
+        #end
+        -- Only macOS takes a ttl of 0.
+        #if os.linux
+        try test.err(server.set_ttl_v4(0), net.NetErr.invalid_argument)
+        #end
+        #if os.darwin
+        try server.set_ttl_v4(0)
+        let ttl_zero = try server.ttl_v4()
+        try test.eq(U32(0), ttl_zero)
+        #end
+    })
+    stream_suite.test("unicast_hops_v6 of an IPv6 stream reads back as it was set", fun() !void {
+        let loopback = net.Address(net.IP6([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 0), 0)
+        mut listener = try net.Listener.listen(loopback)
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+        mut client = try net.Stream.connect(addr)
+        defer { _ = client.close() }
+        mut server = try listener.accept()
+        defer { _ = server.close() }
+
+        try server.set_unicast_hops_v6(U32(33))
+        let hops = try server.unicast_hops_v6()
+        try test.eq(U32(33), hops.or_default(0))
+        try test.err(server.set_unicast_hops_v6(U32(256)), net.NetErr.invalid_argument)
+        -- Only Linux lets an IPv6 stream have a ttl_v4.
+        #if os.linux
+        try server.set_ttl_v4(44)
+        let ttl = try server.ttl_v4()
+        try test.eq(U32(44), ttl)
+        #end
+        #if os.darwin
+        try test.err(server.set_ttl_v4(44), net.NetErr.invalid_argument)
+        try test.err(server.ttl_v4(), net.NetErr.invalid_argument)
+        #end
+    })
+    stream_suite.test("None as unicast_hops_v6 of a stream is the setting of the system, and only macOS reads it back as None", fun() !void {
+        let loopback = net.Address(net.IP6([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 0), 0)
+        mut listener = try net.Listener.listen(loopback)
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+        mut client = try net.Stream.connect(addr)
+        defer { _ = client.close() }
+        mut server = try listener.accept()
+        defer { _ = server.close() }
+
+        -- A new stream uses the setting of the system. Linux returns the number of that setting.
+        let hops_new = try server.unicast_hops_v6()
+        #if os.linux
+        try test.ok(hops_new.is_some())
+        #end
+        #if os.darwin
+        try test.ok(hops_new.is_none())
+        #end
+        try server.set_unicast_hops_v6(U32(0))
+        let hops_zero = try server.unicast_hops_v6()
+        try test.ok(hops_zero.is_some(), "0 hops are not the same as the setting of the system")
+        try test.eq(U32(0), hops_zero.or_default(99))
+        try server.set_unicast_hops_v6(None())
+        let hops_reset = try server.unicast_hops_v6()
+        #if os.linux
+        try test.ok(hops_reset.is_some())
+        try test.eq(hops_new.or_default(0), hops_reset.or_default(0), "the number of the system is back")
+        #end
+        #if os.darwin
+        try test.ok(hops_reset.is_none())
+        #end
+    })
+    stream_suite.test("sockets stay out of child processes", fun() !void {
+        let @local = Arena()
+        -- The child lists its own open descriptors.
+        let before = try os.shell_output(["ls", "/dev/fd"][..], @local)
+        mut listener = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+        mut client = try net.Stream.connect(addr)
+        defer { _ = client.close() }
+        mut server = try listener.accept()
+        defer { _ = server.close() }
+
+        let after = try os.shell_output(["ls", "/dev/fd"][..], @local)
+        try test.eq(before, after)
+    })
+    stream_suite.test("close twice", fun() !void {
+        mut listener = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        let addr = try listener.local_address()
+        mut client = try net.Stream.connect(addr)
+        try client.close()
+        try client.close()
+        try listener.close()
+        try listener.close()
+    })
+    _ = stream_suite.run()
+
+    let socket_suite = test.Suite.new("Socket", @local)
+    socket_suite.test("a bound socket turns into a listener and another socket into a stream", fun() !void {
+        let @local = Arena()
+        mut listening = try net.Socket.new(net.Family.ip4)
+        defer { _ = listening.close() }
+        try listening.bind(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        let addr = try listening.local_address()
+        try test.neq(U16(0), addr.port, "port 0 picks a free port")
+        mut listener = try listening.listen()
+        defer { _ = listener.close() }
+        let listener_addr = try listener.local_address()
+        try test.eq(addr, listener_addr)
+
+        mut connecting = try net.Socket.new(net.Family.ip4)
+        defer { _ = connecting.close() }
+        mut client = try connecting.connect(addr)
+        defer { _ = client.close() }
+        mut server = try listener.accept()
+        defer { _ = server.close() }
+
+        try client.write("ping".as_bytes())
+        try client.shutdown(net.ShutdownMode.write)
+        let request = try io.read_all(&mut server, -1, @local)
+        try test.eq("ping".as_bytes(), request)
+    })
+    socket_suite.test("a stream comes from the address its socket was bound to", fun() !void {
+        mut listener = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+        mut socket = try net.Socket.new(net.Family.ip4)
+        defer { _ = socket.close() }
+        try socket.bind(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        let source = try socket.local_address()
+        mut client = try socket.connect(addr)
+        defer { _ = client.close() }
+        mut server = try listener.accept()
+        defer { _ = server.close() }
+
+        let peer = try server.peer_address()
+        try test.eq(source, peer)
+    })
+    socket_suite.test("a socket that was never bound listens on a free port", fun() !void {
+        mut socket = try net.Socket.new(net.Family.ip4)
+        defer { _ = socket.close() }
+        mut listener = try socket.listen()
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+        try test.neq(U16(0), addr.port)
+    })
+    socket_suite.test("v6_only decides whether an IPv6 listener takes IPv4 connections", fun() !void {
+        let any6 = net.Address(net.IP6([16 of U8(0)], 0), 0)
+
+        mut both_socket = try net.Socket.new(net.Family.ip6)
+        defer { _ = both_socket.close() }
+        try both_socket.set_v6_only(false)
+        try both_socket.bind(any6)
+        mut both = try both_socket.listen()
+        defer { _ = both.close() }
+        let both_addr = try both.local_address()
+        let both_ip4 = net.Address(net.IP4([127, 0, 0, 1]), both_addr.port)
+        mut client = try net.Stream.connect(both_ip4)
+        defer { _ = client.close() }
+        mut server = try both.accept()
+        defer { _ = server.close() }
+        let client_addr = try client.local_address()
+        let mapped = net.Address(net.IP6([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 127, 0, 0, 1], 0), client_addr.port)
+        let peer = try server.peer_address()
+        try test.eq(mapped, peer, "the IPv4 peer shows up as an IPv4-mapped address")
+
+        mut only_socket = try net.Socket.new(net.Family.ip6)
+        defer { _ = only_socket.close() }
+        try only_socket.set_v6_only(true)
+        try only_socket.bind(any6)
+        mut only = try only_socket.listen()
+        defer { _ = only.close() }
+        let only_addr = try only.local_address()
+        let only_ip4 = net.Address(net.IP4([127, 0, 0, 1]), only_addr.port)
+        try test.err(net.Stream.connect(only_ip4), net.NetErr.connection_refused)
+        -- The IPv6 listener left IPv4 on its port alone, so an IPv4 listener can have it.
+        let any4 = net.Address(net.IP4([0, 0, 0, 0]), only_addr.port)
+        mut ip4_listener = try net.Listener.listen(any4)
+        defer { _ = ip4_listener.close() }
+    })
+    socket_suite.test("sockets share an address only if each one has reuse_port", fun() !void {
+        mut first_socket = try net.Socket.new(net.Family.ip4)
+        defer { _ = first_socket.close() }
+        try first_socket.set_reuse_port(true)
+        try first_socket.bind(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        let addr = try first_socket.local_address()
+        mut first = try first_socket.listen()
+        defer { _ = first.close() }
+
+        mut second_socket = try net.Socket.new(net.Family.ip4)
+        defer { _ = second_socket.close() }
+        try second_socket.set_reuse_port(true)
+        try second_socket.bind(addr)
+        mut second = try second_socket.listen()
+        defer { _ = second.close() }
+
+        mut plain = try net.Socket.new(net.Family.ip4)
+        defer { _ = plain.close() }
+        try test.err(plain.bind(addr), net.NetErr.address_in_use)
+    })
+    socket_suite.test("only a socket with reuse_address takes over the address of a closed listener", fun() !void {
+        mut listener = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        let addr = try listener.local_address()
+        mut client = try net.Stream.connect(addr)
+        defer { _ = client.close() }
+        mut server = try listener.accept()
+        -- The side that closes first keeps the connection around for a while.
+        try server.close()
+        try listener.close()
+
+        mut plain = try net.Socket.new(net.Family.ip4)
+        defer { _ = plain.close() }
+        try test.err(plain.bind(addr), net.NetErr.address_in_use)
+        mut reusing = try net.Socket.new(net.Family.ip4)
+        defer { _ = reusing.close() }
+        try reusing.set_reuse_address(true)
+        try reusing.bind(addr)
+    })
+    socket_suite.test("a socket option reads back as it was set", fun() !void {
+        mut socket = try net.Socket.new(net.Family.ip6)
+        defer { _ = socket.close() }
+
+        let reuse_address_new = try socket.reuse_address()
+        try test.not_ok(reuse_address_new, "a new socket leaves a held address alone")
+        try socket.set_reuse_address(true)
+        -- macOS reports an option that is on as a number other than 1.
+        let reuse_address_on = try socket.reuse_address()
+        try test.ok(reuse_address_on)
+        try socket.set_reuse_address(false)
+        let reuse_address_off = try socket.reuse_address()
+        try test.not_ok(reuse_address_off)
+
+        let reuse_port_new = try socket.reuse_port()
+        try test.not_ok(reuse_port_new, "a new socket shares its address with nobody")
+        try socket.set_reuse_port(true)
+        let reuse_port_on = try socket.reuse_port()
+        try test.ok(reuse_port_on)
+        let reuse_address_untouched = try socket.reuse_address()
+        try test.not_ok(reuse_address_untouched, "reuse_port is not reuse_address")
+        try socket.set_reuse_port(false)
+        let reuse_port_off = try socket.reuse_port()
+        try test.not_ok(reuse_port_off)
+
+        -- What a new socket returns is a setting of the system, so only what was set is checked.
+        try socket.set_v6_only(true)
+        let v6_only_on = try socket.v6_only()
+        try test.ok(v6_only_on)
+        try socket.set_v6_only(false)
+        let v6_only_off = try socket.v6_only()
+        try test.not_ok(v6_only_off)
+    })
+    socket_suite.test("an IPv4 socket has no v6_only to set or to read", fun() !void {
+        mut socket = try net.Socket.new(net.Family.ip4)
+        defer { _ = socket.close() }
+        -- Each OS reports the missing option with errors of its own.
+        #if os.linux
+        try test.err(socket.set_v6_only(true), net.NetErr.option_not_supported)
+        try test.err(socket.v6_only(), net.NetErr.operation_not_supported)
+        #end
+        #if os.darwin
+        try test.err(socket.set_v6_only(true), net.NetErr.invalid_argument)
+        try test.err(socket.v6_only(), net.NetErr.invalid_argument)
+        #end
+    })
+    socket_suite.test("a stream keeps no_delay and the timeouts of its socket", fun() !void {
+        mut listener = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+        let zero = time.Duration.new(0, time.second)
+        mut socket = try net.Socket.new(net.Family.ip4)
+        defer { _ = socket.close() }
+
+        let no_delay_new = try socket.no_delay()
+        try test.not_ok(no_delay_new, "a new socket holds small writes back")
+        let read_timeout_new = try socket.read_timeout()
+        try test.ok(read_timeout_new.is_none(), "a read of a new socket waits forever")
+        let write_timeout_new = try socket.write_timeout()
+        try test.ok(write_timeout_new.is_none(), "a write of a new socket waits forever")
+
+        try socket.set_no_delay(true)
+        try socket.set_read_timeout(time.second)
+        try socket.set_write_timeout(time.second.times(2))
+        let no_delay = try socket.no_delay()
+        try test.ok(no_delay)
+        let read_timeout = try socket.read_timeout()
+        let read_seconds = read_timeout.or_default(zero).to(time.second)
+        try test.eq(1, read_seconds)
+        let write_timeout = try socket.write_timeout()
+        let write_seconds = write_timeout.or_default(zero).to(time.second)
+        try test.eq(2, write_seconds)
+
+        mut client = try socket.connect(addr)
+        defer { _ = client.close() }
+        let client_no_delay = try client.no_delay()
+        try test.ok(client_no_delay)
+        let client_read_timeout = try client.read_timeout()
+        let client_read_seconds = client_read_timeout.or_default(zero).to(time.second)
+        try test.eq(1, client_read_seconds)
+        let client_write_timeout = try client.write_timeout()
+        let client_write_seconds = client_write_timeout.or_default(zero).to(time.second)
+        try test.eq(2, client_write_seconds)
+    })
+    socket_suite.test("a stream keeps keep-alive, linger, ttl_v4 and the buffer sizes of its socket", fun() !void {
+        mut listener = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+        let zero = time.Duration.new(0, time.second)
+        let minute = time.Duration.new(60, time.second)
+        let ten_seconds = time.Duration.new(10, time.second)
+        mut socket = try net.Socket.new(net.Family.ip4)
+        defer { _ = socket.close() }
+        try socket.set_keep_alive(true)
+        try socket.set_keep_alive_times(net.KeepAliveTimes(minute, ten_seconds, 5))
+        try socket.set_linger(time.second.times(5))
+        try socket.set_ttl_v4(33)
+        try socket.set_receive_buffer_size(600000)
+        try socket.set_send_buffer_size(500000)
+        let socket_receive_size = try socket.receive_buffer_size()
+        let socket_send_size = try socket.send_buffer_size()
+
+        mut client = try socket.connect(addr)
+        defer { _ = client.close() }
+        let keep_alive = try client.keep_alive()
+        try test.ok(keep_alive)
+        let times = try client.keep_alive_times()
+        try test.eq(60, times.idle.to(time.second))
+        try test.eq(10, times.interval.to(time.second))
+        try test.eq(5, times.retries)
+        let linger = try client.linger()
+        try test.eq(5, linger.or_default(zero).to(time.second))
+        let ttl = try client.ttl_v4()
+        try test.eq(U32(33), ttl)
+        let receive_size = try client.receive_buffer_size()
+        let send_size = try client.send_buffer_size()
+        #if os.linux
+        try test.eq(socket_receive_size, receive_size)
+        try test.eq(socket_send_size, send_size)
+        #end
+        -- macOS makes the sizes larger while it connects. Both are larger than what a stream has
+        -- when nothing was set, so sizes that the stream did not keep would not pass.
+        #if os.darwin
+        try test.gte_int(receive_size, socket_receive_size)
+        try test.gte_int(send_size, socket_send_size)
+        #end
+    })
+    socket_suite.test("keep-alive reads back as it was set", fun() !void {
+        mut socket = try net.Socket.new(net.Family.ip4)
+        defer { _ = socket.close() }
+
+        let keep_alive_new = try socket.keep_alive()
+        try test.not_ok(keep_alive_new, "a new socket is not checked while it is idle")
+        try socket.set_keep_alive(true)
+        let keep_alive_on = try socket.keep_alive()
+        try test.ok(keep_alive_on)
+        try socket.set_keep_alive(false)
+        let keep_alive_off = try socket.keep_alive()
+        try test.not_ok(keep_alive_off)
+
+        let minute = time.Duration.new(60, time.second)
+        let ten_seconds = time.Duration.new(10, time.second)
+        try socket.set_keep_alive_times(net.KeepAliveTimes(minute, ten_seconds, 5))
+        let times = try socket.keep_alive_times()
+        try test.eq(60, times.idle.to(time.second))
+        try test.eq(10, times.interval.to(time.second))
+        try test.eq(5, times.retries)
+        let keep_alive_untouched = try socket.keep_alive()
+        try test.not_ok(keep_alive_untouched, "the times do not turn the checks on")
+
+        -- The OS counts whole seconds. Cutting the rest off would turn 100ms into a 0, which
+        -- Linux refuses and macOS reads as "the setting of the system".
+        let part_of_two = time.Duration.new(1500, time.millisecond)
+        let part_of_one = time.Duration.new(100, time.millisecond)
+        try socket.set_keep_alive_times(net.KeepAliveTimes(part_of_two, part_of_one, 1))
+        let rounded = try socket.keep_alive_times()
+        try test.eq(2, rounded.idle.to(time.second))
+        try test.eq(1, rounded.interval.to(time.second))
+        try test.eq(1, rounded.retries)
+    })
+    socket_suite.test("linger reads back as it was set", fun() !void {
+        mut socket = try net.Socket.new(net.Family.ip4)
+        defer { _ = socket.close() }
+        let minute = time.Duration.new(60, time.second)
+        let zero = time.Duration.new(0, time.second)
+
+        let linger_new = try socket.linger()
+        try test.ok(linger_new.is_none(), "closing a new socket does not wait")
+        try socket.set_linger(time.second.times(5))
+        let linger_five = try socket.linger()
+        try test.eq(5, linger_five.or_default(zero).to(time.second))
+        -- Cutting the rest off would turn 500ms into zero, and zero resets the connection.
+        try socket.set_linger(time.millisecond.times(500))
+        let linger_part = try socket.linger()
+        try test.eq(1, linger_part.or_default(zero).to(time.second))
+        try socket.set_linger(zero)
+        let linger_zero = try socket.linger()
+        try test.ok(linger_zero.is_some(), "a linger of zero is not the same as no linger")
+        try test.eq(0, linger_zero.or_default(minute).to(time.second))
+        try socket.set_linger(None())
+        let linger_off = try socket.linger()
+        try test.ok(linger_off.is_none())
+    })
+    socket_suite.test("closing with a linger of zero resets the connection", fun() !void {
+        mut listener = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+        mut buf = [16 of U8(0)]
+
+        mut plain = try net.Stream.connect(addr)
+        mut plain_server = try listener.accept()
+        defer { _ = plain_server.close() }
+        try plain.close()
+        let end = try plain_server.read(buf[..])
+        try test.eq(0, end.len, "without linger the peer reads the end of the stream")
+
+        mut socket = try net.Socket.new(net.Family.ip4)
+        defer { _ = socket.close() }
+        let zero = time.Duration.new(0, time.second)
+        try socket.set_linger(zero)
+        mut client = try socket.connect(addr)
+        mut server = try listener.accept()
+        defer { _ = server.close() }
+        try client.close()
+        try test.err(server.read(buf[..]), net.NetErr.connection_reset)
+    })
+    socket_suite.test("closing with a linger waits for unsent data, but for the linger time at most", fun() !void {
+        let @local = Arena()
+        mut listener = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+
+        mut sent_socket = try net.Socket.new(net.Family.ip4)
+        defer { _ = sent_socket.close() }
+        try sent_socket.set_linger(time.second.times(5))
+        mut sent_client = try sent_socket.connect(addr)
+        mut sent_server = try listener.accept()
+        defer { _ = sent_server.close() }
+        try sent_client.write("ping".as_bytes())
+        mut buf = [16 of U8(0)]
+        let request = try sent_server.read(buf[..])
+        try test.eq("ping".as_bytes(), request)
+        let sent_started = time.Instant.new()
+        try sent_client.close()
+        let sent_ms = sent_started.elapsed().to(time.millisecond)
+        try test.lt_int(sent_ms, 1000, "everything is sent, so close() has nothing to wait for")
+
+        mut stuck_socket = try net.Socket.new(net.Family.ip4)
+        defer { _ = stuck_socket.close() }
+        try stuck_socket.set_linger(time.second)
+        mut stuck_client = try stuck_socket.connect(addr)
+        mut stuck_server = try listener.accept()
+        defer { _ = stuck_server.close() }
+        -- Nobody reads, so data piles up on both ends. A write that times out says that nothing
+        -- moved for 100ms.
+        try stuck_client.set_write_timeout(time.millisecond.times(100))
+        let data = @local.slice.<U8>(65536, 0)
+        for {
+            match stuck_client.write(data) {
+                case Err e:
+                    try test.ok(e == net.NetErr.would_block)
+                    break
+                else:
+            }
+        }
+        let stuck_started = time.Instant.new()
+        try stuck_client.close()
+        let stuck_ms = stuck_started.elapsed().to(time.millisecond)
+        try test.gte_int(stuck_ms, 900)
+        try test.lt_int(stuck_ms, 3000)
+    })
+    socket_suite.test("a buffer size reads back at least as large as it was set", fun() !void {
+        mut socket = try net.Socket.new(net.Family.ip4)
+        defer { _ = socket.close() }
+
+        -- Linux doubles the size that it is given, so only a lower bound holds on every OS.
+        let send_before = try socket.send_buffer_size()
+        try socket.set_receive_buffer_size(200000)
+        let receive_size = try socket.receive_buffer_size()
+        try test.gte_int(receive_size, 200000)
+        let send_untouched = try socket.send_buffer_size()
+        try test.eq(send_before, send_untouched, "the receive buffer is not the send buffer")
+
+        try socket.set_send_buffer_size(250000)
+        let send_size = try socket.send_buffer_size()
+        try test.gte_int(send_size, 250000)
+        let receive_untouched = try socket.receive_buffer_size()
+        try test.eq(receive_size, receive_untouched, "the send buffer is not the receive buffer")
+    })
+    socket_suite.test("ttl_v4 and unicast_hops_v6 read back as they were set", fun() !void {
+        mut ip4 = try net.Socket.new(net.Family.ip4)
+        defer { _ = ip4.close() }
+        try ip4.set_ttl_v4(33)
+        let ttl = try ip4.ttl_v4()
+        try test.eq(U32(33), ttl)
+        try test.err(ip4.set_ttl_v4(256), net.NetErr.invalid_argument)
+        -- An IPv4 socket has no IPv6 hops, and each OS reports that with errors of its own.
+        #if os.linux
+        try test.err(ip4.set_unicast_hops_v6(U32(33)), net.NetErr.option_not_supported)
+        try test.err(ip4.unicast_hops_v6(), net.NetErr.operation_not_supported)
+        #end
+        #if os.darwin
+        try test.err(ip4.set_unicast_hops_v6(U32(33)), net.NetErr.invalid_argument)
+        try test.err(ip4.unicast_hops_v6(), net.NetErr.invalid_argument)
+        #end
+
+        mut ip6 = try net.Socket.new(net.Family.ip6)
+        defer { _ = ip6.close() }
+        try ip6.set_unicast_hops_v6(U32(33))
+        let hops = try ip6.unicast_hops_v6()
+        try test.eq(U32(33), hops.or_default(0))
+        try test.err(ip6.set_unicast_hops_v6(U32(256)), net.NetErr.invalid_argument)
+    })
+    socket_suite.test("None as unicast_hops_v6 is the setting of the system, and only macOS reads it back as None", fun() !void {
+        mut socket = try net.Socket.new(net.Family.ip6)
+        defer { _ = socket.close() }
+
+        -- A new socket uses the setting of the system. Linux returns the number of that setting.
+        let hops_new = try socket.unicast_hops_v6()
+        #if os.linux
+        try test.ok(hops_new.is_some())
+        #end
+        #if os.darwin
+        try test.ok(hops_new.is_none())
+        #end
+        try socket.set_unicast_hops_v6(U32(0))
+        let hops_zero = try socket.unicast_hops_v6()
+        try test.ok(hops_zero.is_some(), "0 hops are not the same as the setting of the system")
+        try test.eq(U32(0), hops_zero.or_default(99))
+        try socket.set_unicast_hops_v6(None())
+        let hops_reset = try socket.unicast_hops_v6()
+        #if os.linux
+        try test.ok(hops_reset.is_some())
+        try test.eq(hops_new.or_default(0), hops_reset.or_default(0), "the number of the system is back")
+        #end
+        #if os.darwin
+        try test.ok(hops_reset.is_none())
+        #end
+    })
+    socket_suite.test("an accepted stream takes over no_delay from the socket of its listener", fun() !void {
+        mut socket = try net.Socket.new(net.Family.ip4)
+        defer { _ = socket.close() }
+        try socket.set_no_delay(true)
+        try socket.set_read_timeout(time.second.times(30))
+        try socket.bind(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        mut listener = try socket.listen()
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+        mut client = try net.Stream.connect(addr)
+        defer { _ = client.close() }
+        mut server = try listener.accept()
+        defer { _ = server.close() }
+
+        let no_delay = try server.no_delay()
+        try test.ok(no_delay)
+        -- The timeouts are handed on by Linux only.
+        let read_timeout = try server.read_timeout()
+        #if os.linux
+        let zero = time.Duration.new(0, time.second)
+        try test.eq(30, read_timeout.or_default(zero).to(time.second))
+        #end
+        #if os.darwin
+        try test.ok(read_timeout.is_none())
+        #end
+    })
+    socket_suite.test("an accepted stream takes over keep-alive, linger, ttl_v4 and the buffer sizes from the socket of its listener", fun() !void {
+        let zero = time.Duration.new(0, time.second)
+        let minute = time.Duration.new(60, time.second)
+        let ten_seconds = time.Duration.new(10, time.second)
+        mut socket = try net.Socket.new(net.Family.ip4)
+        defer { _ = socket.close() }
+        try socket.set_keep_alive(true)
+        try socket.set_keep_alive_times(net.KeepAliveTimes(minute, ten_seconds, 5))
+        try socket.set_linger(time.second.times(5))
+        try socket.set_ttl_v4(33)
+        try socket.set_receive_buffer_size(600000)
+        try socket.set_send_buffer_size(500000)
+        let socket_receive_size = try socket.receive_buffer_size()
+        let socket_send_size = try socket.send_buffer_size()
+        try socket.bind(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        mut listener = try socket.listen()
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+        mut client = try net.Stream.connect(addr)
+        defer { _ = client.close() }
+        mut server = try listener.accept()
+        defer { _ = server.close() }
+
+        let keep_alive = try server.keep_alive()
+        try test.ok(keep_alive)
+        let times = try server.keep_alive_times()
+        try test.eq(10, times.interval.to(time.second))
+        try test.eq(5, times.retries)
+        -- The idle time is handed on by Linux only.
+        #if os.linux
+        try test.eq(60, times.idle.to(time.second))
+        #end
+        #if os.darwin
+        try test.neq(60, times.idle.to(time.second))
+        #end
+        let linger = try server.linger()
+        try test.eq(5, linger.or_default(zero).to(time.second))
+        let ttl = try server.ttl_v4()
+        try test.eq(U32(33), ttl)
+        let receive_size = try server.receive_buffer_size()
+        let send_size = try server.send_buffer_size()
+        #if os.linux
+        try test.eq(socket_receive_size, receive_size)
+        try test.eq(socket_send_size, send_size)
+        #end
+        -- macOS makes the sizes larger on the way. Both are larger than what a stream has when
+        -- nothing was set, so sizes that were not handed on would not pass.
+        #if os.darwin
+        try test.gte_int(receive_size, socket_receive_size)
+        try test.gte_int(send_size, socket_send_size)
+        #end
+    })
+    socket_suite.test("only Linux hands a linger of zero on to an accepted stream", fun() !void {
+        let zero = time.Duration.new(0, time.second)
+        mut socket = try net.Socket.new(net.Family.ip4)
+        defer { _ = socket.close() }
+        try socket.set_linger(zero)
+        try socket.bind(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        mut listener = try socket.listen()
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+        mut client = try net.Stream.connect(addr)
+        defer { _ = client.close() }
+        mut server = try listener.accept()
+        defer { _ = server.close() }
+
+        let linger = try server.linger()
+        mut buf = [16 of U8(0)]
+        #if os.linux
+        let minute = time.Duration.new(60, time.second)
+        try test.eq(0, linger.or_default(minute).to(time.second))
+        try server.close()
+        try test.err(client.read(buf[..]), net.NetErr.connection_reset)
+        #end
+        #if os.darwin
+        try test.eq(120, linger.or_default(zero).to(time.second), "macOS gives the stream a linger of two minutes instead")
+        try server.close()
+        let end = try client.read(buf[..])
+        try test.eq(0, end.len)
+        #end
+    })
+    #if os.linux
+    socket_suite.test("on Linux the read timeout of a socket ends the accept() of its listener", fun() !void {
+        mut socket = try net.Socket.new(net.Family.ip4)
+        defer { _ = socket.close() }
+        try socket.set_read_timeout(time.millisecond.times(20))
+        try socket.bind(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        mut listener = try socket.listen()
+        defer { _ = listener.close() }
+        try test.err(listener.accept(), net.NetErr.would_block)
+    })
+    socket_suite.test("on Linux the write timeout of a socket ends its connect()", fun() !void {
+        -- Linux lets one connection wait for a listener with a backlog of 0, and leaves every
+        -- further one without an answer.
+        mut listening = try net.Socket.new(net.Family.ip4)
+        defer { _ = listening.close() }
+        try listening.bind(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        mut listener = try listening.listen(0)
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+        mut waiting = try net.Stream.connect(addr)
+        defer { _ = waiting.close() }
+
+        -- Without the in_progress, connect() would return a stream that is not connected.
+        mut socket = try net.Socket.new(net.Family.ip4)
+        defer { _ = socket.close() }
+        try socket.set_write_timeout(time.millisecond.times(20))
+        try test.err(socket.connect(addr), net.NetErr.in_progress)
+    })
+    #end
+    socket_suite.test("bind to an address that no interface of this machine has", fun() !void {
+        -- 192.0.2.1 is reserved for documentation, so no machine has it.
+        let nowhere = net.Address(net.IP4([192, 0, 2, 1]), 0)
+        mut socket = try net.Socket.new(net.Family.ip4)
+        defer { _ = socket.close() }
+        try test.err(socket.bind(nowhere), net.NetErr.address_not_available)
+    })
+    socket_suite.test("the error of a failed call carries the number that the OS reported", fun() !void {
+        mut closed = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        let nobody = try closed.local_address()
+        try closed.close()
+        match net.Stream.connect(nobody) {
+            case Err e:
+                try test.eq(posix.ErrnoKind.econnrefused.tag.to_int(), e.code.or_default(0))
+            else:
+                try test.ok(false, "connect to a port nobody listens on fails")
+        }
+    })
+    socket_suite.test("a POSIX error that no NetErr stands for comes back as an io.IOErr", fun() !void {
+        -- Both OSes report EAFNOSUPPORT here, and NetErr has no variant with that code.
+        let loopback6 = net.Address(net.IP6([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 0), 0)
+        mut socket = try net.Socket.new(net.Family.ip4)
+        defer { _ = socket.close() }
+        try test.err(socket.bind(loopback6), io.IOErr.other)
+    })
+    socket_suite.test("closing a used up socket leaves its listener and its stream open", fun() !void {
+        let @local = Arena()
+        -- A used up socket that still held the descriptor would close it under its new owner.
+        mut listening = try net.Socket.new(net.Family.ip4)
+        try listening.bind(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        mut listener = try listening.listen()
+        defer { _ = listener.close() }
+        try listening.close()
+        try listening.close()
+        let addr = try listener.local_address()
+
+        mut connecting = try net.Socket.new(net.Family.ip4)
+        mut client = try connecting.connect(addr)
+        defer { _ = client.close() }
+        try connecting.close()
+        mut server = try listener.accept()
+        defer { _ = server.close() }
+
+        try client.write("ping".as_bytes())
+        try client.shutdown(net.ShutdownMode.write)
+        let request = try io.read_all(&mut server, -1, @local)
+        try test.eq("ping".as_bytes(), request)
+    })
+    socket_suite.test("a call that fails leaves no descriptor open", fun() !void {
+        mut listener = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        defer { _ = listener.close() }
+        let taken = try listener.local_address()
+        mut closed = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        let nobody = try closed.local_address()
+        try closed.close()
+
+        -- The OS hands out the lowest free descriptor. A socket created after a failed call gets
+        -- the same one as the socket created before it, unless the call left a descriptor open.
+        mut before = try net.Socket.new(net.Family.ip4)
+        let free = before.raw_fd()
+        try before.close()
+
+        try test.err(net.Listener.listen(taken), net.NetErr.address_in_use)
+        mut after_listen = try net.Socket.new(net.Family.ip4)
+        try test.eq(free, after_listen.raw_fd(), "Listener.listen() on an address that is in use")
+        try after_listen.close()
+
+        try test.err(net.Stream.connect(nobody), net.NetErr.connection_refused)
+        mut after_connect = try net.Socket.new(net.Family.ip4)
+        try test.eq(free, after_connect.raw_fd(), "Stream.connect() that is refused")
+        try after_connect.close()
+
+        mut refused = try net.Socket.new(net.Family.ip4)
+        try test.err(refused.connect(nobody), net.NetErr.connection_refused)
+        try refused.close()
+        mut after_refused = try net.Socket.new(net.Family.ip4)
+        try test.eq(free, after_refused.raw_fd(), "Socket.connect() that is refused")
+        try after_refused.close()
+    })
+    _ = socket_suite.run()
+    #end
+}
