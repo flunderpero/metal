@@ -1,6 +1,7 @@
 use std.test
 use std.zlib
 use std.io
+use std.mem
 
 --- A reader that hands out `data` at most `step` bytes at a time. ---
 struct Trickle {
@@ -124,8 +125,9 @@ pub fun main() void {
     let compressor_suite = test.Suite.new("Compressor", @local)
     compressor_suite.test("several writes", fun() {
         let @local = Arena()
-        mut sink = io.Buffer<U8>.new(64, @local)
-        mut z = zlib.Compressor<io.Buffer<U8>>.new(&mut sink, @local)
+        mut grower = mem.ArenaGrower<U8>.new(1 << 30, 2.0, @local, None())
+        mut sink = io.Buffer.new(@local.slice(64, U8(0)), &mut grower)
+        mut z = zlib.Compressor<io.Buffer<U8, mem.ArenaGrower<U8>>>.new(&mut sink, @local)
         try z.write(b"hello ")
         try z.write(b"hello ")
         try z.write(b"hello")
@@ -137,8 +139,9 @@ pub fun main() void {
     })
     compressor_suite.test("nothing written", fun() {
         let @local = Arena()
-        mut sink = io.Buffer<U8>.new(16, @local)
-        mut z = zlib.Compressor<io.Buffer<U8>>.new(&mut sink, @local)
+        mut grower = mem.ArenaGrower<U8>.new(1 << 30, 2.0, @local, None())
+        mut sink = io.Buffer.new(@local.slice(16, U8(0)), &mut grower)
+        mut z = zlib.Compressor<io.Buffer<U8, mem.ArenaGrower<U8>>>.new(&mut sink, @local)
         try z.close()
         mut packed = [16 of U8(0)]
         let stream = try sink.read(packed[..])

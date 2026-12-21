@@ -1,6 +1,7 @@
 use std.ffi.Ptr
 use std.ffi
 use std.cmp
+use std.mem
 use std.list.List
 use std.posix
 
@@ -60,32 +61,88 @@ pub shape ReaderCloser<T> {
     pub fun ReaderCloser.close(r &mut ReaderCloser) !void
 }
 
-pub nocopy struct Buffer<T> {
-    data &mut List<T>
+pub nocopy struct Buffer<T, G mem.HasGrow<T>> {
+    data []mut T
     read_pos Int
+    write_pos Int
+    --- This function is called when the internal buffer needs to grow.
+
+        An error returned is propagated at `write`. ---
+    grow &mut G
 }
 
-pub fun Buffer.new(initial_capacity Int, @a Arena) Buffer<T> {
-    let data = List<T>.new(initial_capacity, @a)
-    Buffer(data, 0)
+pub fun Buffer.new(initial_buf []mut T, grow &mut G) Buffer {
+    Buffer(initial_buf, 0, 0, grow)
 }
 
 --- Implementation of `io.Writer`. ---
 pub fun Buffer.write(b &mut Buffer, data []T) !void {
-    b.data.push_all(data)
+    if b.write_pos + data.len > b.data.len {
+        b.data = try b.grow.grow(b.data, b.write_pos + data.len)
+    }
+    _ = b.data[b.write_pos..].set(data)
+    b.write_pos += data.len
 }
 
 --- Implementation of `io.Reader`. ---
 pub fun Buffer.read(b &mut Buffer, buf []mut T) ![] mut T {
-    let n = buf.set(b.data.as_slice()[b.read_pos..])
+    let n = buf.set(b.data[b.read_pos..b.write_pos])
     b.read_pos += n
     buf[0..n]
 }
 
+--- Return the remaining data without advancing the read position. ---
+pub fun Buffer.peek(b &Buffer) noescape []T {
+    b.data[b.read_pos..b.write_pos]
+}
+
+--- Same as read but take a view of `n` bytes into the buffer. ---
+pub fun Buffer.take(b &mut Buffer, n Int) ![] mut T {
+    let end = cmp.min(b.read_pos + n, b.write_pos)
+    let res = b.data[b.read_pos..end]
+    b.read_pos = end
+    res
+}
+
+--- Return a view into the backing slice of this buffer.
+
+    Calls to `write` while the returned slice is life will
+    not be reflected. ---
+pub fun Buffer.as_slice(b &Buffer) noescape []T {
+    b.data[0..b.write_pos]
+}
+
+--- Ensure the backing slice has at lest the given capacity and 
+    then return a slice into it.
+
+    This allows you to write directly to the backing buffer.
+    You must call `advance(n)` with the number of bytes written
+    to the backing buffer.
+
+    Important: Don't call other mutating methods like `write()` and
+    `reserve()` itself until you are done and called `advance()`. ---
+pub fun Buffer.reserve(b &mut Buffer, n Int) ![]mut T {
+    if b.write_pos + n > b.data.len {
+        b.data = try b.grow.grow(b.data, b.write_pos + n)
+    }
+    b.data[b.write_pos..b.write_pos + n]
+}
+
+--- Advance the length of the backing buffer by `n` number of bytes.
+
+    This is the counterpart to `reserve()`. 
+    Panics if `n` is larger than the underlying buffer. ---
+pub fun Buffer.advance(b &mut Buffer, n Int) void {
+    if b.write_pos + n > b.data.len {
+        panic("Buffer.advance() beyond the backing buffer")
+    }
+    b.write_pos += n
+}
+
 --- Implementation of `io.Closer`. ---
 pub fun Buffer.close(b &mut Buffer) !void {
-    b.data.reset()
     b.read_pos = 0
+    b.write_pos = 0
 }
 
 pub nocopy struct SliceWriter<T> {
