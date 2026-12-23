@@ -98,7 +98,6 @@ pub fun main() void {
         let stream = [U8(0x03), 0x00]
         try test.eq(0, (try deflate.decompress(stream[..], out[..])).len)
     })
-    #if not os.wasm
     decompress_suite.test("out that overlaps the input panics", fun() {
         try test.panics(fun() !void {
             mut buf = [32 of U8(0)]
@@ -109,7 +108,6 @@ pub fun main() void {
             _ = deflate.decompress(buf[0..10], buf[9..32])
         }, "deflate: out overlaps data", "by one byte")
     })
-    #end
     _ = decompress_suite.run()
 
     let errors_suite = test.Suite.new("decompress errors", @local)
@@ -186,7 +184,6 @@ pub fun main() void {
         let res = deflate.compress(b"hello hello hello, this does not fit", out[..])
         try test.ok(res.is_none())
     })
-    #if not os.wasm
     compress_suite.test("out that overlaps the input panics", fun() {
         try test.panics(fun() !void {
             mut buf = [32 of U8(0)]
@@ -197,7 +194,6 @@ pub fun main() void {
             _ = deflate.compress(buf[0..10], buf[9..32])
         }, "deflate: out overlaps data", "by one byte")
     })
-    #end
     _ = compress_suite.run()
 
     -- The input arrives 7 bytes at a time and the output is read 999 bytes
@@ -252,7 +248,6 @@ pub fun main() void {
         mut got = [32 of U8(0)]
         try test.err(read_to_end(&mut d,got[..], 32), deflate.DecompressErr.malformed)
     })
-    #if not os.wasm
     decompressor_suite.test("unused_input() before the end of the stream panics", fun() {
         try test.panics(fun() !void {
             let @local = Arena()
@@ -262,7 +257,6 @@ pub fun main() void {
             _ = d.unused_input()
         }, "deflate: the stream has not ended yet")
     })
-    #end
     _ = decompressor_suite.run()
 
     -- Pieces of 1, 100, 5000 and 70000 bytes in turn: smaller and bigger

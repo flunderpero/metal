@@ -4,6 +4,12 @@ use std.io
 #if not os.wasm
 use std.os
 #end
+#if os.wasm
+extern fun __test_panics_begin() Int
+extern fun __test_panics_end() never
+extern fun __test_panics_output_len() Int
+extern fun __test_panics_output_byte(i Int) Int
+#end
 
 struct Test {
     name Str
@@ -175,7 +181,6 @@ pub fun err<T>(obj !T, expected Err, msg Str = "") !void {
     }
 }
 
-#if not os.wasm
 --- Check that `f` panics and that its output contains `needle`.
 
     Pass a telling part of the panic message as `needle`. The output also contains the source
@@ -184,23 +189,62 @@ pub fun err<T>(obj !T, expected Err, msg Str = "") !void {
     `f` runs in a copy of this process. A change that it makes to memory is not visible to the test.
     See `os.fork()` for what `f` can do.
 
-    This function does not exist on wasm, because wasm has no processes. ---
+    On wasm there are no processes, so `f` ends this run of the program. The program then starts
+    again and gets the result when it arrives at this call. It must arrive at the same calls of
+    `panics` in the same order each time. `metallc run` only supports this if the environment
+    variable `METALL_WASM_RUN_TEST_PANICS` is set. ---
 pub fun panics(f fun() !void, needle Str, msg Str = "") !void {
     let @local = Arena()
-    let res = try os.fork_output(f, @local)
+    let res = try run_in_copy(f, @local)
     let output = Str.from_utf8_lossy(res.output, @local)
-    match res.status {
-        case os.Exited:
-            let err_msg = f"want a panic, but the function returned with this output: '{output}'".build(@local)
-            print_assert_err_msg(msg, err_msg)
-            return AssertErr.mismatch
-        case os.Signaled:
+    if not res.panicked {
+        let err_msg = f"want a panic, but the function returned with this output: '{output}'".build(@local)
+        print_assert_err_msg(msg, err_msg)
+        return AssertErr.mismatch
     }
     if not output.contains(needle) {
         let err_msg = f"want a panic with '{needle}', but got this output: '{output}'".build(@local)
         print_assert_err_msg(msg, err_msg)
         return AssertErr.not_found
     }
+}
+
+struct CopyResult {
+    panicked Bool
+    output []U8
+}
+
+#if not os.wasm
+fun run_in_copy(f fun() !void, @a Arena) !CopyResult {
+    let res = try os.fork_output(f, @a)
+    let panicked = match res.status {
+        case os.Exited: false
+        case os.Signaled: true
+    }
+    CopyResult(panicked, res.output)
+}
+#end
+
+#if os.wasm
+--- Run `f` and end this run of the program, or return what happened when an earlier run did that.
+
+    `__test_panics_begin` returns 0 if `f` still has to run. It returns 1 if `f` returned and 2 if
+    it panicked. ---
+fun run_in_copy(f fun() !void, @a Arena) !CopyResult {
+    let outcome = unsafe __test_panics_begin()
+    if outcome == 0 {
+        try f() else e {
+            io.println(f"failed: {e.debug_name}")
+            unsafe __test_panics_end()
+        }
+        unsafe __test_panics_end()
+    }
+    mut output = @a.slice.<U8>(unsafe __test_panics_output_len(), 0)
+    for i in 0..output.len {
+        let byte = unsafe __test_panics_output_byte(i)
+        output[i] = byte.to_u8_wrapping()
+    }
+    CopyResult(outcome == 2, output)
 }
 #end
 

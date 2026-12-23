@@ -206,7 +206,6 @@ fun main() void {
         try test.neq(first_page_addr, a.page_start.as_u64())
     })
 
-    #if not os.wasm
     -- The start of a page holds the pointer to the previous page, and that takes 16 bytes.
     suite.test("arena_create with a first page that is too small panics", fun() !void {
         try test.panics(fun() !void {
@@ -237,7 +236,6 @@ fun main() void {
             _ = arena.arena_realloc(&mut a, p, 8, 8)
         }, "realloc can only grow")
     })
-    #end
 
     _ = suite.run()
 }

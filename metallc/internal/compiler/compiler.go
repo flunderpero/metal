@@ -1023,6 +1023,14 @@ func buildWasmRunCommand(wasmPath string) ([]string, func(), error) {
 		return nil, func() {}, base.WrapErrorf(err, "write wasm harness")
 	}
 	harnessURL := "file://" + harnessPath
+	if os.Getenv("METALL_WASM_RUN_TEST_PANICS") != "" {
+		panicsPath := filepath.Join(tmpDir, "wasm_panics.ts")
+		if err := os.WriteFile(panicsPath, []byte(gen.BuildWasmPanicsTS()), 0o600); err != nil {
+			cleanup()
+			return nil, func() {}, base.WrapErrorf(err, "write wasm test support")
+		}
+		harnessURL = "file://" + panicsPath
+	}
 	// Under node, write straight to the process streams. The harness default
 	// goes through console.log, which always appends a newline and so has to
 	// buffer partial lines.

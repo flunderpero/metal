@@ -69,7 +69,6 @@ fun main() void {
             hex.encode_str(key2.as_bytes(), @local))
     })
 
-    #if not os.wasm
     suite.test("passes or parallelism below 1 panics", fun() {
         try test.panics(fun() !void {
             let password = crypto.Secret<8>.new()
@@ -111,7 +110,6 @@ fun main() void {
             _ = sut.hash.<65, 8>(&password, b"somesalt")
         }, "argon2id: the tag must be 4 to 64 bytes", "too long")
     })
-    #end
 
     _ = suite.run()
 }

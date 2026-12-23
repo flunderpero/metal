@@ -210,7 +210,6 @@ pub fun main() void {
         try test.eq(b"on 2026-12", sut.since(0), "from the start of the input")
     })
 
-    #if not os.wasm
     bytes_suite.test("expect_int with a base other than 2, 8, 10 and 16 panics", fun() !void {
         try test.panics(fun() !void {
             mut sut = Scanner.new(b"42")
@@ -223,7 +222,6 @@ pub fun main() void {
             _ = sut.take(-1)
         }, "`n` must be >= 0")
     })
-    #end
 
     _ = bytes_suite.run()
 
@@ -330,7 +328,6 @@ pub fun main() void {
         try test.eq(b"!", sut.scanner.view, "does not move")
     })
 
-    #if not os.wasm
     str_suite.test("expect_int with a base other than 2, 8, 10 and 16 panics", fun() !void {
         try test.panics(fun() !void {
             mut sut = StrScanner.new("42")
@@ -382,7 +379,6 @@ pub fun main() void {
             _ = sut.since_bytes_pos(1)
         }, "invalid utf8 range")
     })
-    #end
 
     _ = str_suite.run()
 }

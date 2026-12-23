@@ -64,7 +64,6 @@ pub fun main() void {
         try test.eq(3, base32.std_no_pad.compute_max_decoded_len(5))
         try test.eq(4, base32.std_no_pad.compute_max_decoded_len(7))
     })
-    #if not os.wasm
     encode_suite.test("out that is too small panics", fun() {
         try test.panics(fun() !void {
             mut out = [7 of U8(0)]
@@ -81,7 +80,6 @@ pub fun main() void {
             _ = base32.std.encode(buf[7..12], buf[..])
         }, "base32: out overlaps bytes", "by one byte")
     })
-    #end
     _ = encode_suite.run()
 
     let decode_suite = test.Suite.new("decode", @local)
@@ -148,14 +146,12 @@ pub fun main() void {
         mut out = [4 of U8(0)][..]
         try test.err(base32.std.decode(b"MZXW6YTB", out), base32.DecodeErr.invalid_size)
     })
-    #if not os.wasm
     decode_suite.test("out that overlaps the input at another address panics", fun() {
         try test.panics(fun() !void {
             mut buf = [16 of U8('A')]
             _ = base32.std.decode(buf[0..8], buf[1..16])
         }, "base32: out overlaps s without starting at the same address")
     })
-    #end
     _ = decode_suite.run()
 
     let decode_arr_suite = test.Suite.new("decode_arr", @local)

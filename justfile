@@ -66,7 +66,8 @@ test-lib opt="none" target="native":
         # the first match and SIGPIPEs the producer, so under `pipefail` the
         # pipeline status hid the match and a printed FAILED could still report
         # "All tests passed".
-        go run ./metallc/... run --opt {{opt}} --target {{target}} "$file" 2>&1 | tee "$out"
+        METALL_WASM_RUN_TEST_PANICS=1 \
+            go run ./metallc/... run --opt {{opt}} --target {{target}} "$file" 2>&1 | tee "$out"
         if [ "${PIPESTATUS[0]}" -ne 0 ] || grep -q "FAILED" "$out"; then
             failed=1
         fi

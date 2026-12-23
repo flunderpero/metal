@@ -155,7 +155,6 @@ fun main() void {
             hex.encode_str(okm.as_bytes(), @local))
     })
 
-    #if not os.wasm
     -- 255 blocks of SHA-256 are 8160 bytes.
     suite.test("an output of more than 255 blocks panics", fun() {
         try test.panics(fun() !void {
@@ -163,7 +162,6 @@ fun main() void {
             _ = hkdf.expand.<8161, 32, sha.SHA256>(&prk, b"")
         }, "hkdf: n is more than 255 times the size of the hash")
     })
-    #end
 
     _ = suite.run()
 }

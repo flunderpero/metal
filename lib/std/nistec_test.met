@@ -4,7 +4,6 @@ use std.crypto
 
 --- The arithmetic of the curves is tested in `p256_test.met` and `p384_test.met`. ---
 fun main() void {
-    #if not os.wasm
     let @local = Arena()
     let suite = test.Suite.new("nistec", @local)
 
@@ -42,5 +41,4 @@ fun main() void {
     })
 
     _ = suite.run()
-    #end
 }

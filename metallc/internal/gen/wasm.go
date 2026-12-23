@@ -17,3 +17,15 @@ var wasmHarnessTS string
 func BuildWasmHarnessTS() string {
 	return wasmHarnessTS
 }
+
+//go:embed wasm_panics.ts
+var wasmPanicsTS string
+
+// Return the embedded TypeScript behind `std.test.panics`.
+//
+// It wraps `runMetall` of the harness, which it imports as
+// `./wasm_harness.ts`. `run` loads it instead of the harness if
+// METALL_WASM_RUN_TEST_PANICS is set, and nothing else uses it.
+func BuildWasmPanicsTS() string {
+	return wasmPanicsTS
+}

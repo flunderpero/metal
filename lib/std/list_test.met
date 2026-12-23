@@ -143,7 +143,6 @@ fun main() void {
         sw.write(sut)
         try test.eq("[hello, there, again]", sw.as_str())
     })
-    #if not os.wasm
     -- The backing slice has room for 32 items. An index is only valid below `len`, not in all of
     -- that room.
     suite.test("get with an index out of bounds panics", fun() !void {
@@ -194,6 +193,5 @@ fun main() void {
             sut.swap(0, -1)
         }, "index out of bounds", "negative")
     })
-    #end
     _ = suite.run()
 }

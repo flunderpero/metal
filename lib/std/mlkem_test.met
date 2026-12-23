@@ -99,7 +99,6 @@ fun main() void {
         try test.err(dk.decapsulate(short[..]), mlkem.MlkemErr.invalid_ciphertext)
     })
 
-    #if not os.wasm
     suite.test("encapsulating into a ciphertext that is not 1088 bytes long panics", fun() {
         try test.panics(fun() !void {
             let seed = crypto.Key<64>.new([64 of U8(1)][..])
@@ -116,7 +115,6 @@ fun main() void {
             _ = ek.encapsulate(ciphertext[..])
         }, "mlkem: the ciphertext must be 1088 bytes", "too long")
     })
-    #end
 
     _ = suite.run()
 }

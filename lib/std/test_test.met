@@ -2,7 +2,6 @@ use std.test
 use std.io
 
 fun main() void {
-    #if not os.wasm
     let @local = Arena()
     let panics_suite = test.Suite.new("panics", @local)
     panics_suite.test("happy path", fun() !void {
@@ -14,6 +13,23 @@ fun main() void {
     panics_suite.test("a different panic message is an error", fun() !void {
         let res = test.panics(fun() !void { panic("boom") }, "something else")
         try test.err(res, test.AssertErr.not_found)
+    })
+    panics_suite.test("a change that the function makes is not visible afterwards", fun() !void {
+        mut n = 1
+        let n_ref = &mut n
+        try test.panics(fun[n_ref]() !void {
+            n_ref.* = 2
+            io.println(f"n is {n_ref.*}")
+            panic("boom")
+        }, "n is 2")
+        try test.eq(1, n)
+    })
+    -- The outer function panics only after the inner check has succeeded.
+    panics_suite.test("panics inside of panics", fun() !void {
+        try test.panics(fun() !void {
+            try test.panics(fun() !void { panic("inner") }, "inner")
+            panic("outer")
+        }, "outer")
     })
     -- The output contains the text in the next two tests. Only a panic counts, not the text alone.
     panics_suite.test("a function that returns is an error", fun() !void {
@@ -28,5 +44,4 @@ fun main() void {
         try test.err(res, test.AssertErr.mismatch)
     })
     _ = panics_suite.run()
-    #end
 }

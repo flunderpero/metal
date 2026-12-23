@@ -296,7 +296,6 @@ fun main() void {
             hex.encode_str(data, @local))
     })
 
-    #if not os.wasm
     -- A counter that started again at zero would repeat the stream. The first 64 bytes use up the
     -- block of the last counter value, so the byte after them has no block left.
     chacha_suite.test("a byte after the last block of a nonce panics", fun() {
@@ -308,7 +307,6 @@ fun main() void {
             stream.xor(data[..])
         }, "chacha20: the stream of one nonce ends after 256 GiB")
     })
-    #end
 
     _ = chacha_suite.run()
 }

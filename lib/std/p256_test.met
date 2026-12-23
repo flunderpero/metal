@@ -264,7 +264,6 @@ fun main() void {
         try test.not_ok(p256.verify(rfc6979_public[..], sample_digest[..], s_is_n[..]))
     })
 
-    #if not os.wasm
     suite.test("signing into an out without room for 72 bytes panics", fun() {
         try test.panics(fun() !void {
             let key = crypto.Key<32>.new([32 of U8(7)][..])
@@ -272,7 +271,6 @@ fun main() void {
             _ = p256.sign(&key, [32 of U8(1)][..], out[..])
         }, "nistec: out is too small for the signature")
     })
-    #end
 
     _ = suite.run()
 }

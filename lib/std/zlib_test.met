@@ -61,7 +61,6 @@ pub fun main() void {
         let stream = [U8(0x78), 0x9C, 0xCB, 0x48, 0xCD, 0xC9, 0xC9, 0x07, 0x00, 0x06, 0x2C, 0x02, 0x16]
         try test.err(zlib.decompress(stream[..], out[..]), zlib.DecompressErr.checksum_mismatch)
     })
-    #if not os.wasm
     decompress_suite.test("out that overlaps the input panics", fun() {
         try test.panics(fun() !void {
             mut buf = [32 of U8(0)]
@@ -69,7 +68,6 @@ pub fun main() void {
             _ = zlib.decompress(buf[0..13], buf[..])
         }, "out overlaps data")
     })
-    #end
     _ = decompress_suite.run()
 
     let compress_suite = test.Suite.new("compress", @local)
@@ -100,14 +98,12 @@ pub fun main() void {
         mut out = [5 of U8(0)]
         try test.ok(zlib.compress(b"", out[..]).is_none())
     })
-    #if not os.wasm
     compress_suite.test("out that overlaps the input panics", fun() {
         try test.panics(fun() !void {
             mut buf = [32 of U8(0)]
             _ = zlib.compress(buf[0..10], buf[..])
         }, "out overlaps data")
     })
-    #end
     _ = compress_suite.run()
 
     -- Header, Deflate stream and checksum arrive a byte at a time, so each

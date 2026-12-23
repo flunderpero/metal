@@ -5,7 +5,6 @@ use std.fmt
 use std.hex
 use std.crypto
 
-#if not os.wasm
 --- A hash with a block of 145 bytes, one more than HMAC has room for. ---
 struct WideHash {}
 pub fun WideHash.new() WideHash { WideHash() }
@@ -13,7 +12,6 @@ pub fun WideHash.block_len(h &WideHash) Int { 145 }
 pub fun WideHash.update(h &mut WideHash, data []U8) void {}
 pub fun WideHash.digest(h &WideHash) crypto.Digest<4> { crypto.Digest.new([4 of U8(0)]) }
 pub fun WideHash.digest_as_key(h &WideHash) crypto.Key<4> { crypto.Key<4>.new([4 of U8(0)][..]) }
-#end
 
 fun main() void {
     let @local = Arena()
@@ -138,7 +136,6 @@ fun main() void {
 
     _ = suite512.run()
 
-    #if not os.wasm
     let wide_suite = test.Suite.new("hmac on a hash with a wide block", @local)
     wide_suite.test("a block longer than 144 bytes panics", fun() {
         try test.panics(fun() !void {
@@ -147,5 +144,4 @@ fun main() void {
         }, "hmac: the block of the hash is longer than 144 bytes")
     })
     _ = wide_suite.run()
-    #end
 }

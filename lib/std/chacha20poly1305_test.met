@@ -192,7 +192,6 @@ fun main() void {
         }
     })
 
-    #if not os.wasm
     suite.test("out that is too small panics (chacha20-poly1305)", fun() {
         let key = crypto.Key<32>.new([32 of U8(1)][..])
         let sut = chacha20poly1305.ChaCha20Poly1305.new(&key)
@@ -330,7 +329,6 @@ fun main() void {
             try s.decrypt_detached([24 of U8(0)], buf[0..4], b"hello", &tag, buf[..])
         }, "aead: out overlaps aad", "decrypt_detached")
     })
-    #end
 
     _ = suite.run()
 }

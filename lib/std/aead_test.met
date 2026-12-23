@@ -17,7 +17,6 @@ fun main() void {
         aead.assert_aliasing_rules(buf[24..32], buf[8..16], buf[0..32][8..32])
     })
 
-    #if not os.wasm
     suite.test("out that is shorter than the input panics", fun() {
         try test.panics(fun() !void {
             mut out = [15 of U8(0)]
@@ -44,6 +43,5 @@ fun main() void {
             aead.assert_aliasing_rules(buf[0..16], [16 of U8(0)][..], buf[0..16])
         }, "aead: out overlaps aad", "at the same address")
     })
-    #end
     _ = suite.run()
 }

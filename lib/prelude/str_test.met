@@ -438,7 +438,6 @@ fun main() void {
         try test.eq(Ordering.less, "a".cmp("ä"))
         try test.eq(Ordering.less, "äb".cmp("äc"))
     })
-    #if not os.wasm
     suite.test("repeat with a negative count panics", fun() !void {
         try test.panics(fun() !void {
             let @local = Arena()
@@ -498,6 +497,5 @@ fun main() void {
             _ = it.next()
         }, "invalid utf8 range", "the match starts inside of ä")
     })
-    #end
     _ = suite.run()
 }

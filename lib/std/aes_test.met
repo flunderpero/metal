@@ -115,7 +115,6 @@ fun main() void {
             fmt.to_str(digest256, @local))
     })
 
-    #if not os.wasm
     suite.test("a key that is not 16, 24 or 32 bytes long panics", fun() {
         try test.panics(fun() !void {
             let key = crypto.Key<20>.new([20 of U8(0)][..])
@@ -132,7 +131,6 @@ fun main() void {
             _ = sut.xor_ctr([12 of U8(0)], 0xFFFF_FFFF, data[..])
         }, "aes: the block counter would wrap around")
     })
-    #end
 
     _ = suite.run()
 }

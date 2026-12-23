@@ -234,7 +234,6 @@ pub fun main() void {
         }
         try test.eq(input, result.as_slice())
     })
-    #if not os.wasm
     reader_suite.test("an empty read buffer panics", fun() {
         try test.panics(fun() !void {
             mut src = io.SliceReader<U8>.new(b"hello")
@@ -251,6 +250,5 @@ pub fun main() void {
             _ = try sut.read(out[..])
         }, "gearcdc: out is shorter than max_size")
     })
-    #end
     _ = reader_suite.run()
 }

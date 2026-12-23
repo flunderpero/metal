@@ -188,7 +188,6 @@ fun main() void {
         }
     })
 
-    #if not os.wasm
     suite.test("out that is too small panics", fun() {
         let key = crypto.Key<16>.new([16 of U8(1)][..])
         let sut = aesgcm.AesGcm<16>.new(&key)
@@ -257,7 +256,6 @@ fun main() void {
             try s.decrypt_detached([12 of U8(0)], buf[0..4], b"hello", &tag, buf[..])
         }, "aead: out overlaps aad", "decrypt_detached")
     })
-    #end
 
     _ = suite.run()
 }

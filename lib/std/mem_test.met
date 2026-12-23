@@ -181,7 +181,6 @@ fun main() void {
         mut current = [1, 2, 3, 4]
         try test.err(sut.grow(current[..], 7), mem.GrowErr.limit_exceeded)
     })
-    #if not os.wasm
     arena_grower_suite.test("min_len below the current length panics", fun() !void {
         try test.panics(fun() !void {
             let @local = Arena()
@@ -190,7 +189,6 @@ fun main() void {
             _ = sut.grow(current[..], 3)
         }, "ArenaGrower.grow: `min_len`")
     })
-    #end
     _ = arena_grower_suite.run()
 
     let no_grower_suite = test.Suite.new("NoGrower", @local)

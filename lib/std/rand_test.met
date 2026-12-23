@@ -106,14 +106,12 @@ fun main() void {
         try test.not_ok(a.eq(&b))
     })
 
-    #if not os.wasm
     system_suite.test("u64_less_than() with a max of 0 panics", fun() {
         try test.panics(fun() !void {
             mut sut = rand.system()
             _ = sut.u64_less_than(0)
         }, "`max` must be greater than zero")
     })
-    #end
 
     _ = system_suite.run()
 
