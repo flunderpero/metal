@@ -68,6 +68,20 @@ func WalkTypes(f *Fun, yield func(*types.Type)) {
 	})
 }
 
+// Calls yield for every expression in the body of f. The body of a function
+// that f calls, or of a closure that f makes, is not part of it.
+func WalkExprs(f *Fun, yield func(Expr)) {
+	if f.Body == nil {
+		return
+	}
+	walk(f.Body, func(n describer) bool {
+		if e, isExpr := n.(Expr); isExpr {
+			yield(e)
+		}
+		return true
+	})
+}
+
 func (n *Program) describe(v visitor) {
 	for i, c := range n.Funs {
 		v.child(fmt.Sprintf("funs[%d]", i), c)

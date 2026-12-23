@@ -398,7 +398,7 @@ fun main() void {
 ```
 
 ```error
-test.met:2:5: a closure cannot outlive the frame its captures live on (via block result): box it with Arena.closure()
+test.met:2:5: the captures of a closure cannot outlive the frame they live on (via block result): box the closure with Arena.closure()
     fun adder(base Int) fun(Int) Int {
         fun[base](n Int) Int { base + n }
         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -532,7 +532,7 @@ fun main() void {
 ```
 
 ```error
-test.met:6:9: a closure cannot outlive the iteration its captures live in (via mutation of outer variable): box it with Arena.closure()
+test.met:6:9: the captures of a closure cannot outlive the iteration they live in (via mutation of outer variable): box the closure with Arena.closure()
         for i in 0..3 {
             fs[i] = fun[i]() Int { i }
             ^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -565,30 +565,10 @@ fun main() void {
 
 ### When The Lifetime Analysis Says No
 
-A closure can use a reference it is called with, but it cannot hold on to it.
-That is why a function can call any closure with a reference to one of its own
-variables:
-
-```metall
-use std.io
-
-fun with_temp(f fun(&Int) void) void {
-    let tmp = 42
-    f(&tmp)
-}
-
-fun main() void {
-    with_temp(fun(r &Int) void { io.println(r.*) })
-}
-```
-
-```output
-42
-```
-
-`tmp` is gone when `with_temp` returns. That is safe only if `f` did not keep
-the reference. So the compiler rejects a closure that stores an argument into
-one of its captures:
+The compiler sees the whole program, so it knows which function every call
+reaches, also a call through a fun value. It checks each call against what
+that function really does. A closure may hold on to a reference it is called
+with, as long as the reference lives long enough:
 
 ```metall
 use std.io
@@ -605,40 +585,80 @@ fun main() void {
 }
 ```
 
-```error
-test.met:8:9: a closure cannot keep parameter "r" in capture "last"
-        let keep = fun[&mut last](r &Int) void {
-            last.* = r
-            ^^^^^^^^^^
-        }
+```output
+2
 ```
 
-This call would have done no harm, because `b` lives as long as `last`. But the
-compiler does not look at how a closure is called. If `keep` were passed to
-`with_temp`, `last` would end up pointing at `tmp`.
+`b` lives as long as `last`, so `keep` may store `&b` there.
 
-It never leaves you stuck, though. Write a function and pass it `last` as
-well. Now the compiler sees `last` and `b` side by side at the call, and it
-checks that `b` lives long enough:
+The same closure is an error where it is called with a reference that dies too
+early. `with_temp` calls whatever it is given with a reference to its own
+variable:
 
 ```metall
 use std.io
 
-fun keep(last &mut &Int, r &Int) void {
-    last.* = r
+fun with_temp(f fun(&Int) void) void {
+    let tmp = 42
+    f(&tmp)
 }
 
 fun main() void {
     let a = 1
-    let b = 2
     mut last = &a
-    keep(&mut last, &b)
+    with_temp(fun(r &Int) void { io.println(r.*) })
+    with_temp(fun[&mut last](r &Int) void { last.* = r })
     io.println(last.*)
 }
 ```
 
+```error
+test.met:5:7: reference escaping its allocation scope (via mutation of outer variable)
+        let tmp = 42
+        f(&tmp)
+          ^^^^
+    }
+    test.met:12:5: a fun value is handed to `test.with_temp` here
+            with_temp(fun[&mut last](r &Int) void { last.* = r })
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    trace:
+      test.met:5:7: borrowed here
+            f(&tmp)
+              ^^^^
+      test.met:5:7: passed to a called fun value here
+            f(&tmp)
+              ^^^^
+      test.met:12:45: stored into `last` here
+            with_temp(fun[&mut last](r &Int) void { last.* = r })
+                                                    ^^^^^^^^^^
+      test.met:5:5: escapes here
+            f(&tmp)
+            ^^^^^^^
+```
+
+The first call is fine, because that closure only reads `r`. The second
+closure stores `r` in `last`, and `tmp` is gone when `with_temp` returns. The
+report points at `f(&tmp)`, and it says which call handed the closure in.
+
+The fix is to keep the number and not the reference:
+
+```metall
+use std.io
+
+fun with_temp(f fun(&Int) void) void {
+    let tmp = 42
+    f(&tmp)
+}
+
+fun main() void {
+    mut last = 0
+    with_temp(fun[&mut last](r &Int) void { last.* = r.* })
+    io.println(last)
+}
+```
+
 ```output
-2
+42
 ```
 
 ## Basic Types

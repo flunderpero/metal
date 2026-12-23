@@ -18,6 +18,10 @@
 //	fun[n]() Int { n }       -- the struct holding the closure's captures: dies with the frame
 //	extern fun c() Ptr<U8>   -- memory a foreign function handed out: nothing is known about it
 //
+// A function used as a value without captures is a region as well. It is no
+// storage and never dies. It is there so that a fun value always points at
+// something that says which function it is.
+//
 // A struct is told apart by field. Its PARTS are its fields, through the
 // structs it holds by value, and each part of a local is a region of its own.
 // The parts die together and differ only in what they reach.
@@ -138,42 +142,26 @@
 //
 //	fun[&mut cell, r]() void { cell.* = r }   -- stores field `r` of the struct into what field `cell` points at
 //
-// The literal builds the struct and calls the body's effects with it as the
-// only argument. What the body does between one capture and another lands
-// there, where both are known. Every other argument arrives at a call.
+// The struct says which closure it belongs to. A function that captured
+// nothing has no struct, so it is a region of its own that says which
+// function it is. A fun value points at one of the two.
 //
-// # A body nobody can see
+//	let keep = fun[&mut cell](s &Int) void { cell.* = s }   -- {the struct of this closure}
+//	let twice = double                                      -- {the function `double`}
 //
-// A call through a fun value knows nothing about the body behind it. The fun
-// type is the whole contract, and the body may do everything the type permits.
-// It reads everything the arguments reach, hands it back, and stores it
-// wherever a `&mut`, `[]mut` or allocator lets a body store, each value only
-// where its type fits.
+// So a call through a fun value is a call to every function the value may
+// point at, with the struct as the first argument. Each one replays its
+// effects like a call by name, and the two rules decide.
 //
-// The captures of a fun value are one more argument, and the fun type does
-// not show it. So a fun value moves references only between the places its
-// type shows: nothing of an argument stays in the captures, and no reference
-// to the struct holding them comes out. What the captures point at comes out
-// only as the result, because the caller holds the fun value and knows what
-// it reaches. No call assumes anything else, and a closure body that does
-// more is rejected where it is written.
+//	keep(&z)              -- reach(slot of cell) grows by {slot of z}: STORE
 //
-//	let keep = fun[&mut cell](s &Int) void { cell.* = s }   -- rejected: `s` stays in `cell`
-//	let own = fun[v]() &Int { &v.n }                        -- rejected: a reference to the copy of `v`
-//	let give = fun[r](out &mut &Int) void { out.* = r }     -- rejected: `r` goes into an argument
-//	let get = fun[r]() &Int { r }
-//	get()                         -- points at what `r` points at
+// The whole program is compiled at once, so every function that can arrive at
+// a call is known. A fun type says nothing about lifetimes, and no call
+// assumes what a function of its type might do.
 //
-// The type of a reference or a slice is believed, so a fun value is held to
-// it: its body cannot give what a parameter points at another type through a
-// raw pointer. A raw pointer argument is not believed. What it points at may
-// be read, handed back and written as anything.
-//
-//	fun(n &U64) &Int { unsafe ffi.ref_ptr(n).cast_ptr.<Int>().cast() }      -- rejected
-//	fun(self PtrMut<void>) &Int { &unsafe self.cast_ptr.<Cell>().cast().n } -- fine, and assumed at every call
-//
-// Both are checked where a body becomes a fun value: a closure where it is
-// written, a named function where it becomes a value.
+// The literal replays what the body does among its captures, with the struct
+// as the only argument. That stands for the calls nobody sees: foreign code
+// may hold the fun value and call it.
 //
 // A function with no body is foreign, and nothing is known about what it
 // does. A call to it stores nothing, and what it hands back is memory nothing
@@ -183,35 +171,51 @@
 //	extern fun keep(dst &mut &Int, src &Int) void
 //	unsafe keep(&mut y, &z)       -- reach(slot of y) stays as it was
 //
-// `noescape` takes flows away. Nothing of a `noescape` argument gets out. A
-// call that cannot see the body assumes none of these flows, and a body that
-// has one is rejected.
+// # A function that is handed a function
 //
-//	a `noescape` argument   into the result
-//	a `noescape` argument   into another argument
+// A function is solved once for every set of functions that a call hands it
+// as values. In the graph for one closure, the struct of that closure is
+// caller storage like everything else an argument points at. It is told apart
+// by capture, and it says which closure it belongs to.
 //
-// What gets into a `noescape` argument is not restricted. Another argument
-// may be stored there as in any other argument, and every call assumes it.
+//	fun each(names []Str, f fun(&Str) void) void { .. f(&names[i]) .. }
+//	each(names, fun[&mut last](n &Str) void { last.* = n })
+//
+// In the graph of `each` for this closure, `f(&names[i])` is a call to the
+// closure. It stores an element of `names` into what `last` points at. That
+// is an effect of `each` like any other, and the call of `each` replays it.
+// A closure that only reads gets a graph of its own, in which `each` stores
+// nothing.
+//
+// The functions are found in the arguments of the call: every region that
+// says a function, as deep as a slot can name. Only a function that can end
+// up calling a fun value is solved more than once. Every other function
+// passes a fun value on or stores it, which is the same whatever the value
+// is.
+//
+// A function that no call hands a function has only the graph for none. A
+// call through its fun parameter calls nothing there, so it is judged with
+// the functions that the program really brings and with no others.
+//
+//	fun with_temp(f fun(&Int) void) void {
+//	    let tmp = 42
+//	    f(&tmp)           -- rejected in the graph for a closure that keeps its argument
+//	}
+//
+// # `noescape`
+//
+// `noescape` on a parameter is a promise of the function that declares it:
+// nothing of the argument gets into the result or into another argument. It
+// is checked on the body of that function. What a fun value captured counts
+// as part of the argument it came in with.
+//
+//	fun leak(x noescape &Int) &Int { x }                         -- rejected
+//	fun call(f noescape fun() &Int) &Int { f() }                 -- rejected for an `f` that hands back a capture
+//
+// A store into what the parameter itself reaches is no escape. The caller
+// replays it like any other effect.
 //
 //	fun(dst noescape &mut Box, src &Int) void { dst.r = src }    -- fine
-//
-// What a `noescape` argument holds may be stored anywhere inside that
-// argument as well. A call through a fun value assumes every such store that
-// the types allow, and it assumes that the body allocated in an arena the
-// argument reaches.
-//
-//	fun(p noescape &mut Pair) void { p.a = p.b }                 -- fine
-//	fun(l noescape &mut List) void { l.swap(0, 1) }              -- fine
-//	fun(l noescape &mut List) void { l.push(1) }                 -- fine
-//	fun(o noescape &mut Obj) void { o.shared.back = o.extra }    -- fine
-//
-// One store is left out of that. A reference to the storage the argument
-// points at goes nowhere, not even back into the argument. What that storage
-// points at may live longer than the storage itself, and no call assumes the
-// store. A fun value is held to this, a closure where it is written and a
-// named function where it becomes a value.
-//
-//	fun(o noescape &mut Obj) void { o.shared.back = &o.n }       -- rejected
 //
 // # Raw pointers
 //
@@ -223,8 +227,7 @@
 //	let raw = ffi.ref_ptr(&pair.a)     -- {pair.a, pair.b}, and `pair.a` reads both from now on
 //
 // A function that makes one into caller storage says so in its effects, and
-// the call makes that storage one piece for the caller. A call that cannot
-// see the body assumes it of every pointer it hands over.
+// the call makes that storage one piece for the caller.
 //
 //	fun beside(q &&Int) &Int { ffi.ref_ptr(q).offset(1).read() }
 //	beside(&pair.a)                    -- `pair` is one piece from here on
@@ -300,27 +303,29 @@ const maxDepth = 8
 // Check every function of the program and return the diagnostics.
 func Analyze(prog *mir.Program) base.Diagnostics {
 	a := &analysis{
-		graphs:      map[*mir.Fun]*graph{},
+		graphs:      map[graphKey]*graph{},
+		order:       nil,
 		regions:     0,
 		reported:    map[reportKey]bool{},
 		diags:       nil,
 		allocations: map[mir.Expr]*allocation{},
-		unseen:      &allocation{id: -1, t: nil},
+		globalFuns:  nil,
+		runsFuns:    map[*mir.Fun]bool{},
 	}
-	var funs []*mir.Fun
 	if prog.ConstInit != nil {
-		funs = append(funs, prog.ConstInit)
+		a.instance(prog.ConstInit, nil)
 	}
-	funs = append(funs, prog.Funs...)
+	for _, f := range prog.Funs {
+		a.instance(f, nil)
+	}
 	// A generic function nothing instantiated has only its pseudo-instance,
 	// which is analyzed exactly like a real one.
-	funs = append(funs, prog.Abstract...)
-	for _, f := range funs {
-		a.graphs[f] = a.newGraph(f)
+	for _, f := range prog.Abstract {
+		a.instance(f, nil)
 	}
-	a.solve(funs)
-	for _, f := range funs {
-		g := a.graphs[f]
+	a.findRunners()
+	a.solve()
+	for _, g := range a.order {
 		g.report = true
 		g.walkBody()
 		g.verifyReach()
@@ -330,12 +335,17 @@ func Analyze(prog *mir.Program) base.Diagnostics {
 	return a.diags
 }
 
-// The program-wide state: one graph per function and the diagnostics.
+// The program-wide state: the graphs of every function and the diagnostics.
 //
 // No region is shared between graphs. What one function knows about another
 // is that function's effects and nothing else.
 type analysis struct {
-	graphs  map[*mir.Fun]*graph
+	// A function has one graph for every set of functions that a call hands
+	// it as values. The graph for none is the one every function has.
+	graphs map[graphKey]*graph
+	// Every graph in the order it was made. They are solved and reported in
+	// that order.
+	order   []*graph
 	regions int
 	// Dropping a repeat of one message at one span is what turns one escape
 	// in a generic body into one diagnostic across its instances.
@@ -343,9 +353,61 @@ type analysis struct {
 	diags    base.Diagnostics
 	// Every expression met so far that allocates in an arena.
 	allocations map[mir.Expr]*allocation
-	// What a body nobody can see allocated in an arena it was handed. One
-	// name for all of them keeps what callers replay small.
-	unseen *allocation
+	// The functions that the module-level lets hold as values. The lets are
+	// one region in every graph, so this is how a function stored there by
+	// one graph reaches a call in another.
+	globalFuns []*mir.Fun
+	// The functions that can end up calling a fun value (findRunners). Only
+	// they do something else for another function handed in.
+	runsFuns map[*mir.Fun]bool
+}
+
+// Find every function that can end up calling a fun value: its body calls
+// one, or it calls a function or makes a closure that can.
+//
+// Every other function only passes a fun value on or stores it. That is the
+// same for any function the value may be, so one graph answers every call.
+//
+//	fun each(l &List, f fun(&Str) void) void { .. f(item) .. }   -- calls `f`
+//	fun push(l &mut List, f fun(&Str) void) void { .. }          -- stores `f`: one graph
+//
+// This runs before the first walk, when every function has its one graph.
+func (a *analysis) findRunners() {
+	callers := map[*mir.Fun][]*mir.Fun{}
+	var found []*mir.Fun
+	for _, g := range a.order {
+		f := g.fun
+		mir.WalkExprs(f, func(e mir.Expr) {
+			switch e := e.(type) {
+			case *mir.CallIndirect:
+				if !a.runsFuns[f] {
+					a.runsFuns[f] = true
+					found = append(found, f)
+				}
+			case *mir.Call:
+				callers[e.Fun] = append(callers[e.Fun], f)
+			case *mir.ClosureMake:
+				callers[e.Fun] = append(callers[e.Fun], f)
+			}
+		})
+	}
+	for len(found) > 0 {
+		f := found[len(found)-1]
+		found = found[:len(found)-1]
+		for _, caller := range callers[f] {
+			if !a.runsFuns[caller] {
+				a.runsFuns[caller] = true
+				found = append(found, caller)
+			}
+		}
+	}
+}
+
+// Names one graph: the function, and the functions handed to it as values.
+type graphKey struct {
+	fun *mir.Fun
+	// What handed.key says. Empty when no function is handed in.
+	handed string
 }
 
 // An expression that allocates in an arena. What it allocated keeps this name
@@ -356,6 +418,9 @@ type allocation struct {
 	id int
 	// What it allocates.
 	t *types.Type
+	// The closure whose captures it allocates. Nil for every other
+	// allocation.
+	fun *mir.Fun
 }
 
 type reportKey struct {
@@ -373,11 +438,16 @@ type reportKey struct {
 //
 //	fun pick(s []Int, t []Int, n Int) []Int { if n <= 0 { t } else { pick(t, s, n - 1) } }
 //	-- round 1: returns t's storage. round 2: the self call swaps, returns both. stable
-func (a *analysis) solve(funs []*mir.Fun) {
+//
+// A walk makes the graph of a called function when the call hands it functions
+// no call handed it before. That graph is solved in the same round, and the
+// rounds go on until none is made.
+func (a *analysis) solve() {
 	for {
 		grew := false
-		for _, f := range funs {
-			g := a.graphs[f]
+		made := len(a.order)
+		for i := 0; i < len(a.order); i++ { //nolint:intrange // a walk appends the graphs it makes
+			g := a.order[i]
 			for {
 				g.changed = false
 				g.walkBody()
@@ -389,7 +459,7 @@ func (a *analysis) solve(funs []*mir.Fun) {
 				grew = true
 			}
 		}
-		if !grew {
+		if !grew && len(a.order) == made {
 			return
 		}
 	}
@@ -427,6 +497,10 @@ type Region struct {
 	// This flag is set once a report says that a pointer at the region
 	// outlives it. A check that finds the same pointer later stays silent.
 	escaped bool
+	// The function that a fun value pointing here calls. Storage that holds
+	// the captures of a closure says so, and a function that captured nothing
+	// is a region of its own (kindFun). Nil for all other storage.
+	fun *mir.Fun
 }
 
 type regionKind uint8
@@ -443,15 +517,16 @@ const (
 	kindCaller       regionKind = 9  // caller storage behind a parameter
 	kindGlobal       regionKind = 10 // a module-level let
 	kindUnknown      regionKind = 11 // memory a foreign function handed out
+	kindFun          regionKind = 12 // a function that captured nothing, as a value
 )
 
 func (a *analysis) newRegion(kind regionKind, scope *mir.Block) *Region {
 	a.regions++
 	return &Region{
 		id: a.regions, kind: kind, scope: scope,
-		at:   slot{index: -1, part: 0, behind: 0, depth: 0, alloc: nil, allocPart: 0},
+		at:   slot{index: -1, part: 0, behind: 0, depth: 0, alloc: nil, allocPart: 0, fun: nil},
 		path: nil, whole: nil, reach: Regions{}, anchor: nil, bounded: false, fstring: false,
-		object: nil, escaped: false,
+		object: nil, escaped: false, fun: nil,
 	}
 }
 
@@ -696,9 +771,24 @@ func (v Reach) union(other Reach) Reach {
 type graph struct {
 	*analysis
 	fun *mir.Fun
+	// The functions that a call hands to this graph as values. Nil in the graph
+	// that every function has, the one for no function handed in. The capture
+	// struct of function n is caller storage, named like one more parameter:
+	// its index is len(fun.Params)+n.
+	handed *handed
+	// The capture structs that each region points at from the start, because a
+	// function handed in sits at the slot the region points at. The caller
+	// handed them over like that, so no store of the body put them there.
+	seated map[*Region]Regions
+	// Whether any region of this graph says a function. The arguments of a
+	// call bring no function along in a graph that has none.
+	funs bool
+	// The regions that are known to lead to no function (leadsToFun). It is
+	// emptied whenever a region comes to reach more.
+	noFun map[*Region]bool
 	// The regions of this function, each keyed by what it stands for: a MIR
 	// node (the arena, env, confined result or temporary that node creates),
-	// or a switch candidate (its arm).
+	// a switch candidate (its arm), or a function used as a value.
 	regions map[any]*Region
 	// The slot of every local and the struct of captures every closure literal
 	// builds on the frame, one region per part of its type.
@@ -733,9 +823,62 @@ type graph struct {
 	effects *FunEffects
 }
 
-func (a *analysis) newGraph(f *mir.Fun) *graph {
+// A function that the arguments of a call bring in as a value, and the
+// parameter it comes in under.
+//
+//	each(names, fun[&mut total](n &Str) void { .. })    -- the closure, under parameter 1
+type handedFun struct {
+	param int
+	fun   *mir.Fun
+}
+
+// One place a handed-in function is found at: the slot of the called function
+// that is its capture struct.
+//
+//	fun each(l &List, f fun(&Str) void)    -- {1,0}: what `f` points at is the capture struct
+//	fun run(fs &FileSystem)                -- field `read` of {0,1}: what that field points at
+type seat struct {
+	at slot
+	// The position of the function in handed.funs.
+	fun int
+}
+
+// The functions that the arguments of one call bring in as values.
+type handed struct {
+	funs  []handedFun
+	seats []seat
+	// The two lists as text. Two calls with the same text run the same graph.
+	key string
+	// The call, and the graph it is in. A graph keeps what the first call
+	// handed it, so a report can say how its functions got there.
+	by *graph
+	at mir.Expr
+}
+
+// Return the graph of a function for the functions a call hands it as values.
+// It is made on first demand. A nil `in` is a call that hands it none.
+//
+// A function handed in is caller storage like everything else an argument
+// points at. Its capture struct is told apart by capture, the way the struct
+// behind a reference parameter is told apart by field, and it says which
+// function it belongs to. So the body calls it like a closure of its own.
+//
+//	fun each(l &List, f fun(&Str) void) void { .. f(item) .. }
+//	each(names, fun[&mut total](n &Str) void { total.* = n })
+//	-- the graph of `each` for this closure: `f` points at a struct with the capture `total`
+//
+// A function that captured nothing has no struct. It is a region of its own.
+func (a *analysis) instance(f *mir.Fun, in *handed) *graph { //nolint:funlen // one graph, built in one linear pass
+	key := graphKey{fun: f, handed: ""}
+	if in != nil {
+		key.handed = in.key
+	}
+	if made, has := a.graphs[key]; has {
+		return made
+	}
 	g := &graph{
-		analysis: a, fun: f, regions: map[any]*Region{}, slots: map[any][]*Region{},
+		analysis: a, fun: f, handed: nil, seated: map[*Region]Regions{}, funs: false, noFun: map[*Region]bool{},
+		regions: map[any]*Region{}, slots: map[any][]*Region{},
 		allocs: map[allocKey][]*Region{},
 		global: a.newRegion(kindGlobal, nil), unknown: a.newRegion(kindUnknown, nil),
 		chains: nil,
@@ -743,8 +886,11 @@ func (a *analysis) newGraph(f *mir.Fun) *graph {
 		returns: nil, changed: false, report: false,
 		open: nil, effects: newFunEffects(len(parts(f.Return))),
 	}
+	a.graphs[key] = g
+	a.order = append(a.order, g)
 	g.global.reach = Regions{g.global: nil}
 	g.unknown.reach = Regions{g.unknown: nil}
+	var holders []*Region
 	for i, p := range f.Params {
 		if !carries(p.Type) {
 			continue
@@ -753,13 +899,86 @@ func (a *analysis) newGraph(f *mir.Fun) *graph {
 		// a closure body is a reference to the struct holding its captures,
 		// and it is a parameter like any other.
 		held := g.slot(p)
+		holders = append(holders, held...)
 		for j, pt := range parts(p.Type) {
 			if carries(pt.t) {
 				held[j].reach = g.callerStorage(i, j, pt.t)
 			}
 		}
 	}
+	if in == nil {
+		return g
+	}
+	g.handed = in
+	heads := make([]Regions, len(in.funs))
+	for n, h := range in.funs {
+		if captures(h.fun) == nil {
+			heads[n] = Regions{g.funRegion(h.fun): nil}
+			continue
+		}
+		heads[n] = g.callerStorage(len(f.Params)+n, 0, h.fun.Params[0].Type)
+		for r := range heads[n] {
+			r.fun = h.fun
+		}
+	}
+	g.funs = true
+	links := map[slot]*Region{}
+	for _, chain := range g.chains {
+		for _, r := range chain {
+			links[r.at] = r
+			holders = append(holders, r)
+		}
+	}
+	// A seat is the slot that the capture struct of a function is to the
+	// caller. Whatever points at that slot points at the struct as well.
+	for _, s := range in.seats {
+		link, has := links[s.at]
+		if !has {
+			panic(base.Errorf("lifetime: %s has no slot %v for a function handed in", f.Name, s.at))
+		}
+		for _, r := range holders {
+			if _, points := r.reach[link]; !points {
+				continue
+			}
+			r.reach.add(heads[s.fun])
+			if g.seated[r] == nil {
+				g.seated[r] = Regions{}
+			}
+			g.seated[r].add(heads[s.fun])
+		}
+	}
 	return g
+}
+
+// The struct holding the captures of a closure body. It is nil for a function
+// that captures nothing.
+func captures(f *mir.Fun) *types.Type {
+	if !f.Closure {
+		return nil
+	}
+	env := base.Cast[types.RefType](f.Params[0].Type.Kind).Elem
+	if len(base.Cast[types.StructType](env.Kind).Fields) == 0 {
+		return nil
+	}
+	return env
+}
+
+// The region that stands for a function used as a value without captures.
+//
+// It is no storage. Nothing is stored there and it never dies. A fun value
+// points at it so that a call through the value knows which function runs.
+//
+//	let f = double       -- {the function `double`}
+//	f(2)                 -- a call to `double`
+func (g *graph) funRegion(f *mir.Fun) *Region {
+	if made, has := g.regions[f]; has {
+		return made
+	}
+	r := g.newRegion(kindFun, nil)
+	r.fun, r.at.fun = f, f
+	g.regions[f] = r
+	g.funs = true
+	return r
 }
 
 // The caller storage one part of an argument points at: a chain the body
@@ -782,7 +1001,7 @@ func (g *graph) callerStorage(index, part int, t *types.Type) Regions {
 			chain[d] = g.newRegion(kindCaller, nil)
 		}
 		for d, r := range chain {
-			r.at = slot{index, part, behind, d, nil, 0}
+			r.at = slot{index: index, part: part, behind: behind, depth: d, alloc: nil, allocPart: 0, fun: nil}
 			r.reach[chain[min(d+1, maxDepth)]] = nil
 		}
 		g.chains = append(g.chains, chain)
@@ -793,6 +1012,11 @@ func (g *graph) callerStorage(index, part int, t *types.Type) Regions {
 
 // Compute reach for the body once, from the top.
 func (g *graph) walkBody() {
+	for _, f := range g.globalFuns {
+		if g.global.reach.add(Regions{g.funRegion(f): nil}) {
+			clear(g.noFun)
+		}
+	}
 	g.returns = g.returns.union(g.reachBlock(g.fun.Body))
 }
 
@@ -863,7 +1087,7 @@ func (g *graph) allocated(site mir.Expr, alloc *allocation, in Regions) []Region
 				continue
 			}
 			kind = kindCaller
-		case kindSlot, kindTemp, kindAlloc, kindEnv, kindGlobal:
+		case kindSlot, kindTemp, kindAlloc, kindEnv, kindGlobal, kindFun:
 			continue
 		case kindConfined, kindConfinedRead, kindArm, kindUnknown:
 			for j := range out {
@@ -875,16 +1099,16 @@ func (g *graph) allocated(site mir.Expr, alloc *allocation, in Regions) []Region
 		made, has := g.allocs[key]
 		if !has {
 			made = g.newParts(kind, parts(alloc.t), r.scope)
+			g.funs = g.funs || alloc.fun != nil
 			for i, p := range made {
-				// The arena reaches what it handed out, which is all a body that
-				// only sees the arena, behind a fun value, can hand back.
-				r.reach[p] = nil
+				p.fun = alloc.fun
 				if kind == kindCaller {
 					p.at = r.at
 					p.at.alloc, p.at.allocPart = alloc, i
 				}
 			}
 			g.changed = true
+			clear(g.noFun)
 			g.allocs[key] = made
 		}
 		for j, p := range made {
@@ -907,7 +1131,7 @@ type allocKey struct {
 // struct value apart are reachByPart's, and are read whole here.
 func (g *graph) reach(e mir.Expr) Regions { //nolint:gocyclo,funlen // one case per MIR node
 	switch e := e.(type) {
-	case *mir.Block, *mir.Load, *mir.StructMake, *mir.If, *mir.Switch, *mir.Call:
+	case *mir.Block, *mir.Load, *mir.StructMake, *mir.If, *mir.Switch, *mir.Call, *mir.CallIndirect:
 		return g.reachByPart(e).all()
 	case *mir.Store:
 		dst := g.storage(e.Place)
@@ -962,47 +1186,10 @@ func (g *graph) reach(e mir.Expr) Regions { //nolint:gocyclo,funlen // one case 
 		val = g.leave(val, func(r *Region) bool { return r.scope != nil }, escReturn, e.Value.Span())
 		g.returns = g.returns.union(val)
 		return Regions{}
-	case *mir.CallIndirect:
-		return g.reachCallIndirect(e)
 	case *mir.ClosureMake:
 		return g.reachClosureMake(e)
 	case *mir.FunValue:
-		// A call through the value cannot see the body, so the body is held
-		// to what such a call assumes of a `noescape` argument. The value
-		// has its function's type wherever it ends up, so it is held to that
-		// even where the fun type asked for does not say `noescape`. A
-		// function with no body is foreign and has none to hold to it.
-		if callee := g.graphs[e.Fun]; g.report && callee != nil {
-			for i, p := range e.Fun.Params {
-				if e.Fun.IsNoescape(i) && callee.effects.storesItself(i) {
-					g.reportAt(e.Span(), fmt.Sprintf(
-						"`%s` stores a reference to the storage its noescape parameter %q points at back into %q, "+
-							"so it cannot be a fun value",
-						e.Fun.Name, p.Name, p.Name), nil)
-				}
-			}
-			// A call through the value believes the types of the parameters.
-			handedBack, stored, retagged := callee.unshownFlows()
-			for _, src := range handedBack {
-				g.reportAt(e.Span(), fmt.Sprintf(
-					"`%s` hands back what its parameter %q points at under another type, "+
-						"so it cannot be a fun value",
-					e.Fun.Name, e.Fun.Params[src.index].Name), nil)
-			}
-			for _, flow := range stored {
-				g.reportAt(e.Span(), fmt.Sprintf(
-					"`%s` stores %s into parameter %q under another type, so it cannot be a fun value",
-					e.Fun.Name, storedName(e.Fun, flow[1]), e.Fun.Params[flow[0].index].Name), nil)
-			}
-			for _, target := range retagged {
-				g.reportAt(e.Span(), fmt.Sprintf(
-					"`%s` reassigns a union that the type of its parameter %q does not show, "+
-						"so it cannot be a fun value",
-					e.Fun.Name, e.Fun.Params[target.index].Name), nil)
-			}
-		}
-		// A named fun captures nothing, so its value points at no storage.
-		return Regions{}
+		return Regions{g.funRegion(e.Fun): nil}
 	case *mir.ArenaCreate:
 		r := g.regionAt(e, kindArena, g.cur)
 		return Regions{r: &Hop{prev: nil, span: e.Span(), what: "arena created here", inside: nil}}
@@ -1130,6 +1317,8 @@ func (g *graph) reachByPart(e mir.Expr) Reach {
 			args[i] = g.reachByPart(arg)
 		}
 		return g.call(e, e.Fun, args, e.Args)
+	case *mir.CallIndirect:
+		return g.reachCallIndirect(e)
 	}
 	return Reach{g.reach(e)}
 }
@@ -1258,6 +1447,7 @@ func (g *graph) store(dst, val Regions, channel string, site base.Span, step str
 		}
 		if d.reach.add(kept) {
 			g.changed = true
+			clear(g.noFun)
 		}
 		g.markMixed(d, kept)
 	}
@@ -1274,12 +1464,6 @@ func (g *graph) store(dst, val Regions, channel string, site base.Span, step str
 //
 //	fun link(o &mut Obj) void { o.pair.long.back = o.pair.short.back }
 //	link(&mut local)      -- the node `long` points at may hold what the node `short` points at holds
-//
-// The same goes for a link that is an arena to the caller and something else
-// beside it. It reaches what was allocated in it from the start too.
-//
-//	fun fill(hs []mut Holder) void { hs[0].slot.r = hs[0].@a.new(7) }
-//	fill(hs[..])          -- what `slot` points at may hold what was allocated in `@a`
 func (g *graph) markMixed(d *Region, val Regions) {
 	if d.kind != kindCaller || d.at.alloc != nil {
 		return
@@ -1287,9 +1471,7 @@ func (g *graph) markMixed(d *Region, val Regions) {
 	next := d.at
 	next.depth = min(next.depth+1, maxDepth)
 	for _, x := range val.sorted() {
-		in := x.at
-		in.alloc, in.allocPart = nil, 0
-		if x.kind != kindCaller || (x.at != next && (x.at.alloc == nil || in != d.at)) {
+		if x.kind != kindCaller || x.at != next {
 			continue
 		}
 		if g.effects.Writes[d.at] == nil {
@@ -1307,9 +1489,8 @@ func (g *graph) markMixed(d *Region, val Regions) {
 // holds only because a rejected store does not happen. A reach that is set
 // without going through the store rule keeps to it in one of two ways. A
 // parameter's slot and a caller chain reach storage that outlives every
-// block. An arena reaching what it handed out and a confined result reaching
-// what is read through it reach storage that dies with them. This function
-// says so out loud on every program compiled.
+// block. A confined result reaching what is read through it reaches storage
+// that dies with it. This function says so out loud on every program compiled.
 func (g *graph) verifyReach() {
 	g.everyRegion(func(r *Region) {
 		for _, x := range r.reach.sorted() {
@@ -1443,7 +1624,11 @@ func (g *graph) reachSliceMake(e *mir.SliceMake) Regions {
 func (g *graph) allocate(site mir.Expr, arena mir.Expr, t *types.Type, val Reach) Regions {
 	alloc := g.allocations[site]
 	if alloc == nil {
-		alloc = &allocation{id: len(g.allocations) + 1, t: t}
+		alloc = &allocation{id: len(g.allocations) + 1, t: t, fun: nil}
+		// What a closure literal allocates is the struct holding its captures.
+		if lit, isClosure := site.(*mir.ClosureMake); isClosure {
+			alloc.fun = lit.Fun
+		}
 		g.allocations[site] = alloc
 	}
 	made := g.allocated(site, alloc, g.reach(arena))
@@ -1662,10 +1847,20 @@ type confinedRead struct {
 // allocates. alloc is nil where the slot names the storage itself.
 //
 //	fun make(@a Arena) &mut Pair { @a.new(..) }   -- returns parts `a` and `b` of what `@a.new` allocated in {0,0}
+//
+// The capture struct of a function that a call hands in as a value is named
+// like one more argument. Its index counts on after the declared parameters
+// (graph.handed).
+//
+// A slot can also name a function that captured nothing. That is no storage
+// of any argument, so `fun` says which function and index is -1.
+//
+//	fun pick() fun(Int) Int { double }            -- returns the function `double`
 type slot struct {
 	index, part, behind, depth int
 	alloc                      *allocation
 	allocPart                  int
+	fun                        *mir.Fun
 }
 
 // The storage the slot names in one argument at a call site, given what the
@@ -1732,41 +1927,47 @@ func sortedSlots[V any](m map[slot]V) []slot {
 		}
 		return a.id
 	}
+	name := func(f *mir.Fun) string {
+		if f == nil {
+			return ""
+		}
+		return f.Name
+	}
 	slices.SortFunc(out, func(a, b slot) int {
 		return cmp.Or(a.index-b.index, a.part-b.part, a.behind-b.behind, a.depth-b.depth,
-			id(a.alloc)-id(b.alloc), a.allocPart-b.allocPart)
+			id(a.alloc)-id(b.alloc), a.allocPart-b.allocPart, strings.Compare(name(a.fun), name(b.fun)))
 	})
 	return out
 }
 
 // Read the effects off the solved graph. Reports whether they grew.
 //
-// Only caller regions are recorded. A scoped region of this function is one
-// the caller must never be told about. A module's let is immutable, so a
-// caller learns nothing from hearing of it. Nothing is known about memory a
-// foreign function handed out, so there is nothing to tell.
+// Only caller regions and functions are recorded. A scoped region of this
+// function is one the caller must never be told about. A module's let is
+// immutable, so a caller learns nothing from hearing of it. Nothing is known
+// about memory a foreign function handed out, so there is nothing to tell.
 func (g *graph) extractEffects() bool {
 	eff := g.effects
 	size := len(eff.Retags) + len(eff.Lumps)
 	for j, slots := range eff.Returns {
 		for x := range g.returns.part(j) {
-			if x.kind == kindCaller {
+			if x.kind == kindCaller || x.kind == kindFun {
 				slots[x.at] = true
 			}
 		}
 		size += len(slots)
 	}
-	// A link of a chain reaches the next link, and arena memory what it handed
-	// out, without any store.
+	// A link of a chain reaches the next link without any store, and the
+	// capture struct of a function that sits there.
 	//
 	// Two regions can stand for one slot: what one expression allocated when
 	// it ran for two calls. The steps of the first one are kept, so a report
 	// names the same store every time the program is compiled.
 	writes := func(r, implied *Region) {
 		for _, x := range r.reach.sorted() {
-			in := x.at
-			in.alloc, in.allocPart = nil, 0
-			if x.kind != kindCaller || x == implied || (x.at.alloc != nil && in == r.at) {
+			named := x.kind == kindCaller || x.kind == kindFun
+			_, seated := g.seated[r][x]
+			if !named || x == implied || seated {
 				continue
 			}
 			if eff.Writes[r.at] == nil {
@@ -1797,6 +1998,12 @@ func (g *graph) extractEffects() bool {
 	}
 	grew := size > eff.size
 	eff.size = size
+	for _, x := range g.global.reach.sorted() {
+		if x.kind == kindFun && !slices.Contains(g.globalFuns, x.fun) {
+			g.globalFuns = append(g.globalFuns, x.fun)
+			grew = true
+		}
+	}
 	return grew
 }
 
@@ -1813,8 +2020,8 @@ func (g *graph) extractEffects() bool {
 //
 // A function with no body is foreign, and nothing is known about what it does.
 func (g *graph) call(site mir.Expr, f *mir.Fun, args []Reach, argExprs []mir.Expr) Reach {
-	callee := g.graphs[f]
-	if callee == nil {
+	h := g.handOver(site, f, args)
+	if h == nil {
 		// A foreign function is not assumed to store one argument into
 		// another, and what it hands back has no lifetime. The `unsafe` at
 		// the call answers for where that really points.
@@ -1823,14 +2030,29 @@ func (g *graph) call(site mir.Expr, f *mir.Fun, args []Reach, argExprs []mir.Exp
 		}
 		return Reach{Regions{g.unknown: nil}}
 	}
-	eff := callee.effects
-	// A slot the body named, narrated by the argument that carried it in.
+	eff := h.callee.effects
+	// A slot the body named, narrated by the argument that carried it in. No
+	// argument carried in a function that captured nothing. A closure body has
+	// no name the reader wrote.
 	passed := fmt.Sprintf("passed to `%s` here", f.Name)
+	returned := fmt.Sprintf("returned from `%s` here", f.Name)
+	if f.Closure {
+		passed, returned = "passed to a called fun value here", "returned by a called fun value here"
+	}
+	// The effects name the same slot many times, so each is bound once.
+	names := map[slot]Regions{}
 	bound := func(s slot) Regions {
-		return g.bindSlot(site, s, args[s.index], f.Params[s.index].Type).step(argExprs[s.index].Span(), passed)
+		if named, done := names[s]; done {
+			return named
+		}
+		named := g.named(site, h, s)
+		if p := h.callee.param(s); p >= 0 {
+			named = named.step(argExprs[p].Span(), passed)
+		}
+		names[s] = named
+		return named
 	}
 	out := make(Reach, len(eff.Returns))
-	returned := fmt.Sprintf("returned from `%s` here", f.Name)
 	for j, part := range eff.Returns {
 		out[j] = Regions{}
 		for _, s := range sortedSlots(part) {
@@ -1853,6 +2075,216 @@ func (g *graph) call(site mir.Expr, f *mir.Fun, args []Reach, argExprs []mir.Exp
 		}
 	}
 	return out
+}
+
+// One call, as the graph of the called function sees it.
+type handover struct {
+	// The graph the call runs: the one for the functions that the arguments
+	// bring in as values.
+	callee *graph
+	// What each argument may point at.
+	args []Reach
+	// The capture struct of each function handed in, in the order of
+	// callee.handed.funs.
+	envs []Regions
+}
+
+// Find the graph that a call to f runs, and what the call hands to it. The
+// result is nil for a foreign function, which has no graph.
+//
+// The graph depends on the functions that the arguments bring in as values. A
+// region that holds the captures of a closure says which closure, and so does
+// the region of a function that captured nothing. Every argument is read as
+// deep as a slot can name, and each such region found on the way is a function
+// handed in. The slot it was found at is where it sits.
+//
+//	each(names, fun[&mut total](n &Str) void { .. })   -- the closure sits at {1,0}
+//	run(&fs)                                           -- one closure per field of `fs`, each at {0,1}
+//
+// A capture struct is read the same way, because a capture can be a fun value
+// too. Its slots are named with the index its function gets in the graph.
+//
+//	spawn(fun[job]() void { job() })                   -- `job` sits at field `job` of {1,1}
+//
+// A reference or a slice points at a value of its type, and no value is a fun
+// value's capture struct. So where the type of the pointer is known, only a
+// fun value, a raw pointer or a value of a type parameter counts as one that
+// points at a function.
+//
+// A function that cannot end up calling a fun value does the same with any
+// function it is handed, so nothing is looked for and its one graph runs.
+func (g *graph) handOver(site mir.Expr, f *mir.Fun, args []Reach) *handover { //nolint:funlen // one linear search
+	if _, known := g.graphs[graphKey{fun: f, handed: ""}]; !known {
+		return nil
+	}
+	if !g.funs || !g.runsFuns[f] {
+		return &handover{callee: g.instance(f, nil), args: args, envs: nil}
+	}
+	var funs []handedFun
+	var envs []Regions
+	index := map[handedFun]int{}
+	seated := map[seat]bool{}
+	var todo []int
+	read := func(i, param int, t *types.Type, arg Reach) {
+		if !g.leadsToFun(arg.all()) {
+			return
+		}
+		for j, p := range parts(t) {
+			for b, behind := range partsBehind(p.t) {
+				typed := []*types.Type{p.t, behind.t}
+				found := arg.part(j).selectPart(behind.path)
+				for d := 0; d <= maxDepth && len(found) > 0; d++ {
+					if d == maxDepth {
+						found = found.reachable()
+					}
+					at := slot{index: i, part: j, behind: b, depth: d, alloc: nil, allocPart: 0, fun: nil}
+					pointsAtFun := d >= len(typed) || typed[d] == nil || holdsFun(typed[d])
+					for _, r := range found.sorted() {
+						if r.fun == nil || !pointsAtFun {
+							continue
+						}
+						h := handedFun{param: param, fun: r.fun}
+						n, known := index[h]
+						if !known {
+							n = len(funs)
+							index[h] = n
+							funs = append(funs, h)
+							envs = append(envs, Regions{})
+						}
+						seated[seat{at: at, fun: n}] = true
+						if _, has := envs[n][r]; !has {
+							envs[n][r] = found[r]
+							todo = append(todo, n)
+						}
+					}
+					found = found.deref()
+				}
+			}
+		}
+	}
+	for i, p := range f.Params {
+		read(i, i, p.Type, args[i])
+	}
+	for len(todo) > 0 {
+		n := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		if captures(funs[n].fun) != nil {
+			read(len(f.Params)+n, funs[n].param, funs[n].fun.Params[0].Type, Reach{envs[n]})
+		}
+	}
+	if len(funs) == 0 {
+		return &handover{callee: g.instance(f, nil), args: args, envs: nil}
+	}
+	// The functions were found in an order that depends on this call site. Two
+	// calls that hand in the same functions at the same slots run one graph,
+	// so the functions get one order here: by parameter, then by name.
+	order := make([]int, len(funs))
+	for n := range order {
+		order[n] = n
+	}
+	slices.SortFunc(order, func(x, y int) int {
+		return cmp.Or(funs[x].param-funs[y].param, strings.Compare(funs[x].fun.Name, funs[y].fun.Name))
+	})
+	rank := make([]int, len(funs))
+	in := &handed{funs: make([]handedFun, len(funs)), seats: nil, key: "", by: g, at: site}
+	out := &handover{callee: nil, args: args, envs: make([]Regions, len(funs))}
+	var key strings.Builder
+	for n, found := range order {
+		rank[found] = n
+		in.funs[n], out.envs[n] = funs[found], envs[found]
+		fmt.Fprintf(&key, "%d %s;", funs[found].param, funs[found].fun.Name)
+	}
+	for s := range seated {
+		if s.at.index >= len(f.Params) {
+			s.at.index = len(f.Params) + rank[s.at.index-len(f.Params)]
+		}
+		s.fun = rank[s.fun]
+		in.seats = append(in.seats, s)
+	}
+	slices.SortFunc(in.seats, func(x, y seat) int {
+		return cmp.Or(x.at.index-y.at.index, x.at.part-y.at.part, x.at.behind-y.at.behind, x.at.depth-y.at.depth,
+			x.fun-y.fun)
+	})
+	for _, s := range in.seats {
+		fmt.Fprintf(&key, "%d.%d.%d.%d=%d;", s.at.index, s.at.part, s.at.behind, s.at.depth, s.fun)
+	}
+	in.key = key.String()
+	out.callee = g.instance(f, in)
+	return out
+}
+
+// Reports whether a function can be reached from the given storage.
+//
+// A search that finds none remembers every region it went through, so the
+// next one stops there.
+func (g *graph) leadsToFun(from Regions) bool {
+	var seen map[*Region]bool
+	todo := make([]*Region, 0, len(from))
+	for r := range from {
+		todo = append(todo, r)
+	}
+	for len(todo) > 0 {
+		r := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		if g.noFun[r] || seen[r] {
+			continue
+		}
+		if r.fun != nil {
+			return true
+		}
+		if seen == nil {
+			seen = map[*Region]bool{}
+		}
+		seen[r] = true
+		for x := range r.reach {
+			todo = append(todo, x)
+		}
+	}
+	for r := range seen {
+		g.noFun[r] = true
+	}
+	return false
+}
+
+// The storage that a slot of the called function names at the call site.
+//
+// A slot of a parameter is read out of the argument. A slot of the capture
+// struct of a function handed in is read out of that struct the same way. A
+// function that captured nothing is itself.
+func (g *graph) named(site mir.Expr, h *handover, s slot) Regions {
+	f := h.callee.fun
+	switch {
+	case s.fun != nil:
+		return Regions{g.funRegion(s.fun): nil}
+	case s.index < len(f.Params):
+		return g.bindSlot(site, s, h.args[s.index], f.Params[s.index].Type)
+	}
+	n := s.index - len(f.Params)
+	return g.bindSlot(site, s, Reach{h.envs[n]}, h.callee.handed.funs[n].fun.Params[0].Type)
+}
+
+// The parameter that the storage a slot names came in under. It is -1 for a
+// function that captured nothing, which no argument carried in.
+func (g *graph) param(s slot) int {
+	switch {
+	case s.fun != nil:
+		return -1
+	case s.index < len(g.fun.Params):
+		return s.index
+	}
+	return g.handed.funs[s.index-len(g.fun.Params)].param
+}
+
+// Reports whether a value of the type can be a fun value or hold one by value.
+// A raw pointer and a value of a type parameter can be anything.
+func holdsFun(t *types.Type) bool {
+	return slices.ContainsFunc(pointerLeaves(t), func(leaf *types.Type) bool {
+		switch leaf.Kind.(type) {
+		case types.FunType, types.PtrType, types.TypeParamType:
+			return true
+		}
+		return false
+	})
 }
 
 // Replay every store of a body at the site that can name its slots.
@@ -1880,10 +2312,14 @@ func (g *graph) replayWrites(site mir.Expr, eff *FunEffects, bound func(slot) Re
 // Make a closure: build the struct holding its captures, replay what the body
 // does among them, and return a reference to the struct.
 //
-// The literal is the one place that knows both the body and what was
-// captured. A call through the fun value knows neither, so what the body
-// writes from one capture into what another points at is replayed here, with
-// the body's first parameter bound to the struct.
+// The struct says which closure it belongs to, so a call through the fun
+// value is a call to this body. A closure that captured nothing has no
+// struct, and its value is the function alone.
+//
+// Not every call is one this analysis sees: foreign code may hold the fun
+// value and call it. Such a call hands over nothing the program knows, so all
+// it can do is move what the captures hold. That is replayed here, with the
+// body's first parameter bound to the struct and the others to nothing.
 //
 //	fun[&mut cell, r]() void { cell.* = r }   -- reach(slot of cell) grows by reach(r), under STORE
 //
@@ -1900,9 +2336,7 @@ func (g *graph) replayWrites(site mir.Expr, eff *FunEffects, bound func(slot) Re
 //	}
 func (g *graph) reachClosureMake(e *mir.ClosureMake) Regions { //nolint:funlen // one literal, built in one linear pass
 	if len(e.Env.Fields) == 0 {
-		// A closure that captured nothing has no struct: nothing can be read
-		// out of it and nothing written into it.
-		return Regions{}
+		return Regions{g.funRegion(e.Fun): nil}
 	}
 	captured := "captured by a closure here"
 	if e.FString {
@@ -1939,8 +2373,9 @@ func (g *graph) reachClosureMake(e *mir.ClosureMake) Regions { //nolint:funlen /
 		}
 		moved := storage[0].scope != held
 		env = Regions{}
+		g.funs = true
 		for j, r := range storage {
-			r.scope, r.bounded, r.fstring = held, bounded, e.FString
+			r.scope, r.bounded, r.fstring, r.fun = held, bounded, e.FString, e.Fun
 			g.store(Regions{r: nil}, each.part(j), escMutation, e.Span(), "")
 			env[r] = &Hop{prev: nil, span: e.Span(), what: captured, inside: nil}
 		}
@@ -1966,324 +2401,107 @@ func (g *graph) reachClosureMake(e *mir.ClosureMake) Regions { //nolint:funlen /
 			})
 		}
 	}
-	// The other arguments are not at hand here, so a slot of one is bound to
-	// nothing. Nothing is lost by that. A body that stores a capture into one
-	// of them is rejected, and so is a body that stores one of them into a
-	// capture (checkFlows).
+	args := make([]Reach, len(e.Fun.Params))
+	args[0] = Reach{env}
+	h := g.handOver(e, e.Fun, args)
+	names := map[slot]Regions{}
 	bound := func(s slot) Regions {
-		if s.index != 0 {
-			return Regions{}
+		if _, done := names[s]; !done {
+			names[s] = g.named(e, h, s)
 		}
-		return g.bindSlot(e, s, Reach{env}, e.Fun.Params[0].Type)
+		return names[s]
 	}
-	eff := g.graphs[e.Fun].effects
-	g.replayWrites(e, eff, bound)
-	for _, target := range sortedSlots(eff.Lumps) {
+	g.replayWrites(e, h.callee.effects, bound)
+	for _, target := range sortedSlots(h.callee.effects.Lumps) {
 		g.lump(bound(target))
 	}
 	return env
 }
 
-// Call a fun value.
+// Call a fun value: a call to every function the value may be.
 //
-// The value's type is the whole contract, and the value points at the struct
-// holding its captures. Nothing here asks which literal is behind the value.
+// The value points at the struct holding the captures of a closure, or at a
+// function that captured nothing, and both say which function they are. A
+// closure body takes the struct as its first argument, so the call binds it
+// like any other argument.
 //
-//	let upper = fun[@outer](s Str) Str { s.repeat(1, @outer) }
-//	upper("ab".repeat(2, @inner))   -- nothing of `s` stays in `@outer`, so `@inner` may be shorter
-func (g *graph) reachCallIndirect(e *mir.CallIndirect) Regions {
+//	let keep = fun[&mut cell](s &Int) void { cell.* = s }
+//	keep(&z)              -- reach(slot of cell) grows by {slot of z}: STORE
+//
+// The type checker lets a function arrive only at a fun type with its own
+// parameter and return types. A region that says another function got into
+// the value through storage that is one piece, and it is no function this
+// call runs.
+//
+// A fun value read out of memory a foreign function handed out is a foreign
+// function, and nothing is known about what it does.
+func (g *graph) reachCallIndirect(e *mir.CallIndirect) Reach {
 	callee := g.reach(e.Callee)
-	args := make([]Regions, len(e.Args))
+	args := make([]Reach, len(e.Args)+1)
+	exprs := make([]mir.Expr, len(e.Args)+1)
+	exprs[0] = e.Callee
 	for i, arg := range e.Args {
-		args[i] = g.reach(arg)
+		args[i+1], exprs[i+1] = g.reachByPart(arg), arg
 	}
 	ft := base.Cast[types.FunType](e.Callee.Type().Kind)
-	out := g.unknownCall(e, ft, callee, args, e.Args)
+	var out Reach
+	var called []*mir.Fun
+	for _, r := range callee.sorted() {
+		f := r.fun
+		if f == nil || slices.Contains(called, f) || !arrives(f, ft) {
+			continue
+		}
+		called = append(called, f)
+		if !f.Closure {
+			out = out.union(g.call(e, f, args[1:], exprs[1:]))
+			continue
+		}
+		env := Regions{}
+		for x, hop := range callee {
+			if x.fun == f {
+				env[x] = hop
+			}
+		}
+		args[0] = Reach{env}
+		out = out.union(g.call(e, f, args, exprs))
+	}
+	if _, foreign := callee[g.unknown]; foreign && carries(e.Type()) {
+		out = out.union(Reach{Regions{g.unknown: nil}})
+	}
 	if ft.NoescapeReturn && carries(e.Type()) {
-		out.add(g.confine(e, out))
-	}
-	return out
-}
-
-// Call a fun value, whose body nobody can see, and return what it may hand
-// back: the worst it could do with these arguments, given only its type. It
-// reads everything they reach, hands all of it back, and stores all of it
-// wherever a type lets a body store, each value only where its type fits.
-//
-//	fun run(keep fun(&mut &Int, &Int) void) void { .. }
-//	keep(&mut y, &z)      -- reach(slot of y) grows by {slot of z}: STORE
-//	                      -- and not by {slot of y}: a `&mut &Int` is no `&Int`
-//
-// callee is the fun value called. It points at the struct holding the
-// captures, which is one more argument. The fun type does not show it, so
-// what the captures point at comes out only as the result. Nothing of it is
-// stored into an argument, nothing of an argument stays in the captures, and
-// no reference to the struct itself comes out.
-//
-//	let get = fun[r]() &Int { r }
-//	get()                 -- points at what `get` reaches
-//
-// A body can also make a raw pointer out of every pointer it is handed, so
-// the storage each one points into is one piece from here on.
-//
-//	fun run(f fun(&&Int) &Int) &Int { f(&pair.a) }   -- may hand back what `pair.b` holds
-func (g *graph) unknownCall( //nolint:funlen // one linear rule, split by comments
-	site mir.Expr, ft types.FunType, callee Regions, args []Regions, argExprs []mir.Expr,
-) Regions {
-	const stored = "written through a called fun value here"
-	all := g.newAccess(false)
-	// Every body can reach memory a foreign function handed out: it calls one,
-	// or reads a pointer that one returned. So such memory may be handed back,
-	// and it may end up wherever the body can write.
-	//
-	//	fun fill(init fun(&mut Stack) void, s &mut Stack) void { init(s) }
-	//	                      -- `s.top` may point at such memory afterwards
-	all.note(g.unknown, nil, nil)
-	// Nothing of a `noescape` argument gets out, so none of it is read here.
-	for i, a := range args {
-		if ft.IsNoescape(i) {
-			continue
-		}
-		a = a.step(argExprs[i].Span(), "passed to a called fun value here")
-		for _, leaf := range pointerLeaves(ft.Params[i]) {
-			for _, r := range a.sorted() {
-				all.walk(leaf, r, a[r], true, true)
-			}
-		}
-	}
-	// The body reads its captures as well, and what they point at comes out
-	// only as the result. The struct holding them is read one dereference in:
-	// no reference to the struct itself comes out. Nothing is stored into the
-	// captures here, and nothing of them into an argument. A closure body that
-	// does one of these is rejected where it is written (checkFlows), and what
-	// it does among its own captures was replayed there too.
-	captures := callee.deref().reachable()
-	// An unknown body can re-tag any union it can write to, which is every
-	// argument whose type leads to one, and everything a fun value carries.
-	retags := Regions{}
-	for i, a := range args {
-		if reachesUnion(ft.Params[i]) {
-			retags.add(a.reachable())
-		}
-	}
-	retags.add(captures)
-	g.markRetag(site, retags)
-	for _, w := range all.writable.sorted() {
-		for _, t := range all.holds[w] {
-			g.store(Regions{w: nil}, all.fitting(t), escMutation, site.Span(), stored)
-		}
-	}
-	everything := all.fitting(nil)
-	for _, w := range all.arenas.sorted() {
-		g.store(Regions{w: nil}, everything, escMutation, site.Span(), stored)
-	}
-	// A `noescape` argument is read on its own, and what is read there is
-	// stored nowhere but in the argument itself. The storage the argument
-	// points at is not read: a reference to it goes nowhere, and a body that
-	// stores one is rejected where it is written (storesItself).
-	for i, a := range args {
-		if !ft.IsNoescape(i) {
-			continue
-		}
-		object := g.newAccess(true)
-		for _, leaf := range pointerLeaves(ft.Params[i]) {
-			for _, r := range a.sorted() {
-				object.walk(leaf, r, a[r], false, true)
-			}
-		}
-		// What the other arguments reach may be stored in the object, and so
-		// may what the object itself holds, each value only where its type
-		// fits.
-		//
-		//	fun fill(f fun(noescape &mut Box, &Int) void, b &mut Box, x &Int) void { f(b, x) }
-		//	-- `b.r` may point at what `x` points at afterwards
-		//	fun apply(f fun(noescape &mut Obj) void, o &mut Obj) void { f(o) }
-		//	-- `o.shared.back` may point at what `o.extra` points at afterwards
-		for _, w := range object.writable.sorted() {
-			for _, t := range object.holds[w] {
-				g.store(Regions{w: nil}, all.fitting(t), escMutation, site.Span(), stored)
-				g.store(Regions{w: nil}, object.fitting(t), escMutation, site.Span(), stored)
-			}
-		}
-		// What the object reaches may come to point at something allocated in
-		// an arena the object reaches, and what is allocated there may hold
-		// what the object holds and what the other arguments reach.
-		//
-		//	fun fill(f fun(noescape &mut StrWriter) void, sw &mut StrWriter) void { f(sw) }
-		//	-- the writer's buffer may be a new one in the writer's arena afterwards
-		//
-		// What the body allocated is storage this call made, in every arena
-		// the object reaches.
-		grown := g.allocated(site, g.unseen, object.arenas)[0]
-		held := object.fitting(nil)
-		held.add(grown)
-		held.add(everything)
-		g.store(grown, held, escMutation, site.Span(), stored)
-		for _, w := range object.writable.sorted() {
-			g.store(Regions{w: nil}, grown, escMutation, site.Span(), stored)
-		}
-	}
-	if !carries(site.Type()) {
-		return Regions{}
-	}
-	handed := all.fitting(site.Type()).union(captures)
-	return handed.step(site.Span(), "returned by a called fun value here")
-}
-
-// This is what a body nobody can see can do with the storage it is handed.
-//
-// It is worked out from the types alone. It says what the body can read, what
-// it can write into, and where it can allocate.
-type access struct {
-	g *graph
-	// These two hold the storage the body can read and every type it reached
-	// that storage through. The type says where a value pointing there may be
-	// stored. A nil type fits anywhere.
-	read   Regions
-	readAs map[*Region][]*types.Type
-	// These two hold the storage the body may write into through a `&mut` or
-	// a `[]mut`, and every type it was reached as holding. Two arguments of
-	// different types may point at the same storage.
-	writable Regions
-	holds    map[*Region][]*types.Type
-	// This is the storage reached through an allocator. A body can allocate
-	// there, so it takes anything.
-	arenas Regions
-	// Reaching one storage through one type twice adds nothing. Reaching it
-	// readably after reaching it unreadably does, so the two are different
-	// visits.
-	seen map[visit]bool
-	// This says whether the walk stays inside one object. Memory a foreign
-	// function handed out and the module's lets are no part of an object.
-	inObject bool
-}
-
-type visit struct {
-	t                *types.Type
-	r                *Region
-	readable, inside bool
-}
-
-func (g *graph) newAccess(inObject bool) *access {
-	return &access{
-		g: g, read: Regions{}, readAs: map[*Region][]*types.Type{},
-		writable: Regions{}, holds: map[*Region][]*types.Type{}, arenas: Regions{},
-		seen: map[visit]bool{}, inObject: inObject,
-	}
-}
-
-// Record storage the body can read and the type it reached it through.
-//
-// A region noted without its type would silently fit nowhere, so both are
-// written here and nowhere else.
-func (acc *access) note(r *Region, hop *Hop, as *types.Type) {
-	if _, has := acc.read[r]; !has {
-		acc.read[r] = hop
-	}
-	acc.readAs[r] = append(acc.readAs[r], as)
-}
-
-// Follow one pointer-shaped component of a value into the storage r it
-// points at, and on into everything reached from there.
-//
-// readable says whether the pointer itself is read, inside whether what it
-// points at is. t is the type of the pointer. It is nil in storage a fun
-// value captured, where all of it is followed.
-func (acc *access) walk(t *types.Type, r *Region, hop *Hop, readable, inside bool) {
-	key := visit{t, r, readable, inside}
-	if acc.seen[key] || (acc.inObject && (r == acc.g.unknown || r == acc.g.global)) {
-		return
-	}
-	acc.seen[key] = true
-	if readable {
-		acc.note(r, hop, t)
-	}
-	if t == nil {
-		for _, x := range r.reach.sorted() {
-			acc.walk(nil, x, spliceHops(r.reach[x], hop), readable, inside)
-		}
-		return
-	}
-	elem, mut, pointer := pointee(t)
-	_, allocator := t.Kind.(types.AllocatorType)
-	_, raw := t.Kind.(types.PtrType)
-	switch {
-	case raw:
-		// A raw pointer may hold anything: the body can cast it to a pointer
-		// of any type. So everything behind it is storage of no type, and each
-		// struct in it is one piece. All of it may be written with anything,
-		// and an arena in it may be allocated in. Storage of the caller may be
-		// an arena as well. A `Ptr` is no exception: a `&mut` may sit behind
-		// it.
-		//
-		//	fun(self PtrMut<void>) &Int { &unsafe self.cast_ptr.<Cell>().cast().n }
-		//
-		// Reading follows the same rule as behind a reference. A reference to
-		// the storage the pointer points at is read only where the pointer is
-		// read. That storage may point back at itself, and then such a
-		// reference is part of what it holds.
-		behind := Regions{r: hop}.reachable()
-		acc.g.lump(behind)
-		held := Regions{}
-		if inside {
-			held = Regions{r: hop}.deref().reachable()
-		}
-		for _, x := range behind.sorted() {
-			if acc.inObject && (x == acc.g.unknown || x == acc.g.global) {
-				continue
-			}
-			_, deeper := held[x]
-			if deeper || (readable && x == r) {
-				acc.note(x, behind[x], nil)
-			}
-			acc.writable[x] = behind[x]
-			acc.holds[x] = append(acc.holds[x], nil)
-			if x.kind == kindArena || x.kind == kindCaller {
-				acc.arenas[x] = behind[x]
-			}
-		}
-	case pointer:
-		acc.g.lump(Regions{r: hop})
-		if mut && carries(elem) {
-			acc.writable[r] = hop
-			acc.holds[r] = append(acc.holds[r], elem)
-		}
-		for _, leaf := range pointerLeaves(elem) {
-			for _, x := range r.reach.sorted() {
-				acc.walk(leaf, x, r.reach[x], inside, inside)
-			}
-		}
-	case allocator:
-		acc.arenas[r] = hop
-	case isFunType(t):
-		// A fun value the body received can be handed back whole, so its
-		// captures travel with it. It can also be called there, and what its
-		// captures point at may come out of that call. No type describes
-		// that, so it is walked without one. It is only read: a fun value
-		// keeps nothing it is called with. The struct holding the captures
-		// is noted as the fun value alone, because no call hands out a
-		// reference to it.
-		for _, x := range r.reach.sorted() {
-			acc.walk(nil, x, spliceHops(r.reach[x], hop), readable, readable)
-		}
-	}
-}
-
-// Return the regions a value of type t may point at.
-//
-// Those are the regions the body reached through a type that fits one of t's
-// pointer leaves. A nil t is storage that takes everything.
-func (acc *access) fitting(t *types.Type) Regions {
-	out := Regions{}
-	for _, r := range acc.read.sorted() {
-		for _, as := range acc.readAs[r] {
-			if as == nil || t == nil || fits(as, t) {
-				out[r] = acc.read[r]
-				break
-			}
+		confined := g.confine(e, out.all())
+		for j := range out {
+			out[j].add(confined)
 		}
 	}
 	return out
+}
+
+// Reports whether a function can be the one that a call through a fun value of
+// the given type runs.
+//
+// A foreign function always can. A generic one is one function for all its
+// type arguments, so its own types do not say which fun types it fits.
+//
+//	extern("strlen") fun strlen_of<T>(s ffi.Ptr<T>) Int
+//	let len = strlen_of.<U8>          -- a `fun(Ptr<U8>) Int` that is `strlen_of`
+func arrives(f *mir.Fun, as types.FunType) bool {
+	if f.Body == nil {
+		return true
+	}
+	params := f.Params
+	if f.Closure {
+		params = params[1:]
+	}
+	if len(params) != len(as.Params) || f.Return != as.Return {
+		return false
+	}
+	for i, p := range params {
+		if p.Type != as.Params[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // Report every flow of the body that its signature forbids.
@@ -2295,308 +2513,42 @@ func (acc *access) fitting(t *types.Type) Regions {
 //	fun leak(x noescape &Int) &Int { x }
 //	fun keep(dst &mut Box, src noescape &Int) void { dst.* = Box(src) }
 //
-// A closure moves references only between the places its fun type shows, and
-// the captures are none of them. So it keeps no parameter in what it
-// captured, and it stores nothing it captured into a parameter, `noescape` or
-// not. A caller of the fun value could account for neither. The report is
-// made at the step of the body that stored, and it narrates a store a called
-// function made.
+// What a fun value captured is part of the argument it came in with.
 //
-//	fun[&mut cell](s &Int) void { cell.* = s }
-//	fun[&mut cell](s &Int) void { set(cell, s) }
-//	fun[r](out &mut &Int) void { out.* = r }
+//	fun call(f noescape fun() &Int) &Int { f() }    -- rejected for an `f` that hands back a capture
 //
-// A closure hands out no reference to the struct holding its captures either,
-// as its result or into a parameter: a caller of the fun value does not know
-// where that struct lives. The report is made at the `&` that made the
-// reference.
-//
-//	fun[v]() &Int { &v.n }
-//	fun[v](out &mut &Int) void { out.* = &v.n }
-//
-// A closure is also held to the types of its parameters (unshownFlows), and
-// it stores no reference to the storage a `noescape` parameter points at back
-// into that parameter (storesItself).
-//
-//	fun(n &U64) &Int { unsafe ffi.ref_ptr(n).cast_ptr.<Int>().cast() }
-//	fun(o noescape &mut Obj) void { o.shared.back = &o.n }
-//
-// Every call assumes the flows that are left: between the arguments, from
-// the arguments into the result, from what the captures point at into the
-// result, and from what a `noescape` argument holds back into it.
-func (g *graph) checkFlows() { //nolint:funlen // one linear list of checks, split by comments
+// A store into what the parameter itself reaches is no escape: the caller
+// replays it like any other effect.
+func (g *graph) checkFlows() {
 	f := g.fun
 	for _, slots := range g.effects.Returns {
 		for _, src := range sortedSlots(slots) {
-			if f.IsNoescape(src.index) {
-				from := f.Params[src.index]
-				g.reportAt(from.Origin.Span,
-					fmt.Sprintf("noescape parameter %q must not escape through the return value", from.Name), nil)
+			if p := g.param(src); p >= 0 && f.IsNoescape(p) {
+				g.reportAt(
+					f.Params[p].Origin.Span,
+					fmt.Sprintf(
+						"noescape parameter %q must not escape through the return value",
+						f.Params[p].Name,
+					),
+					nil,
+				)
 			}
-		}
-	}
-	for _, chain := range g.chains {
-		own := chain[0]
-		if !f.Closure || own.at.index != 0 {
-			continue
-		}
-		span := f.Params[0].Origin.Span
-		if own.anchor != nil {
-			span = *own.anchor
-		}
-		for _, slots := range g.effects.Returns {
-			if slots[own.at] {
-				g.reportAt(span, fmt.Sprintf("a closure cannot hand back a reference to its capture %q",
-					captureName(f, own.at)), nil)
-			}
-		}
-		for _, target := range sortedSlots(g.effects.Writes) {
-			steps, stored := g.effects.Writes[target][own.at]
-			if stored && target.index > 0 {
-				g.reportAt(span, fmt.Sprintf("a closure cannot store a reference to its capture %q into parameter %q",
-					captureName(f, own.at), f.Params[target.index].Name), traceLines(steps, span))
-			}
-		}
-	}
-	if f.Closure {
-		handedBack, stored, retagged := g.unshownFlows()
-		for _, src := range handedBack {
-			p := f.Params[src.index]
-			g.reportAt(p.Origin.Span, fmt.Sprintf(
-				"a closure cannot hand back what parameter %q points at under another type", p.Name), nil)
-		}
-		for _, flow := range stored {
-			g.reportAt(f.Params[flow[1].index].Origin.Span, fmt.Sprintf(
-				"a closure cannot store %s into parameter %q under another type",
-				storedName(f, flow[1]), f.Params[flow[0].index].Name), nil)
-		}
-		for _, target := range retagged {
-			p := f.Params[target.index]
-			g.reportAt(p.Origin.Span, fmt.Sprintf(
-				"a closure cannot reassign a union that the type of parameter %q does not show", p.Name), nil)
-		}
-	}
-	for i, p := range f.Params {
-		// A store into what the parameter itself reaches is no escape: the
-		// caller replays it like any other effect. A closure is called by
-		// callers that cannot, and they assume no store of a reference to
-		// the storage the parameter points at.
-		if f.Closure && f.IsNoescape(i) && g.effects.storesItself(i) {
-			g.reportAt(p.Origin.Span, fmt.Sprintf(
-				"a closure cannot store a reference to the storage noescape parameter %q points at back into %q",
-				p.Name, p.Name), nil)
 		}
 	}
 	for _, target := range sortedSlots(g.effects.Writes) {
 		for _, src := range sortedSlots(g.effects.Writes[target]) {
-			if src.index == target.index {
-				continue
-			}
-			steps := g.effects.Writes[target][src]
-			if f.Closure && target.index == 0 {
-				span := storeSpan(steps, f.Params[src.index].Origin.Span)
-				g.reportAt(span, fmt.Sprintf("a closure cannot keep parameter %q in capture %q",
-					f.Params[src.index].Name, captureName(f, target)), traceLines(steps, span))
-				continue
-			}
-			// A reference to the struct holding the captures was reported
-			// above. This is what the captures point at.
-			if f.Closure && src.index == 0 && src.depth > 0 {
-				into := f.Params[target.index]
-				span := storeSpan(steps, into.Origin.Span)
-				g.reportAt(span, fmt.Sprintf("a closure cannot store %s into parameter %q",
-					storedName(f, src), into.Name), traceLines(steps, span))
-				continue
-			}
-			if f.IsNoescape(src.index) {
-				from := f.Params[src.index]
-				g.reportAt(from.Origin.Span,
-					fmt.Sprintf("noescape parameter %q must not escape through other parameters", from.Name), nil)
+			if p := g.param(src); p >= 0 && p != g.param(target) && f.IsNoescape(p) {
+				g.reportAt(
+					f.Params[p].Origin.Span,
+					fmt.Sprintf(
+						"noescape parameter %q must not escape through other parameters",
+						f.Params[p].Name,
+					),
+					nil,
+				)
 			}
 		}
 	}
-}
-
-// Return the place a report of a store points at.
-//
-// That is the last step of the stored value that has a text, which is the
-// store itself. A store a called function made has no text of its own. The
-// step before it is the argument handed to that function. A store into a
-// place without a name adds no step at all, so it can only be reported at the
-// parameter.
-func storeSpan(steps *Hop, parameter base.Span) base.Span {
-	last := steps
-	for last != nil && last.what == "" {
-		last = last.prev
-	}
-	if last == nil {
-		return parameter
-	}
-	return last.span
-}
-
-// The effects of the body that the types of its parameters do not show: every
-// slot handed back, every pair of a slot stored into and the slot stored
-// there, and every slot that receives a whole-union write.
-//
-// A call through a fun value believes the type of a reference or a slice, and
-// it assumes an effect only where the types fit. A body that re-types what a
-// parameter points at through a raw pointer can do more, and no caller of the
-// fun value would hear of it.
-//
-//	fun(n &U64) &Int { unsafe ffi.ref_ptr(n).cast_ptr.<Int>().cast() }
-//	fun(n &mut Int, r &Int) void { unsafe ffi.ref_ptr_mut(n).offset(1).cast_ptr.<&Int>().write(r) }
-//
-// The parameters are read here the way such a call reads its arguments, on
-// storage no body has touched, and every effect is held against that reading.
-// Nothing of a `noescape` parameter gets out, so it is written and not read.
-// What the body allocated is read as the arena it is in.
-//
-// A reference that a `noescape` parameter holds may go back into that
-// parameter. For that store the parameter is read a second time, the way a
-// call reads the object it hands over.
-//
-//	fun(p noescape &mut Pair) void {
-//	    let n = unsafe ffi.ref_ptr_mut(&mut p.a.n).cast_ptr.<&Int>()
-//	    unsafe n.write(p.b.y)       -- `p.a.n` is a `U64`, so no call assumes an `&Int` stored there
-//	}
-//
-// The captures have rules of their own. A store into what the body allocated
-// is one every call assumes.
-//
-//nolint:funlen // two readings and three linear lists
-func (g *graph) unshownFlows() (handedBack []slot, stored [][2]slot, retagged []slot) {
-	f := g.fun
-	fresh := g.newGraph(f)
-	acc := fresh.newAccess(false)
-	object := fresh.newAccess(true)
-	at := map[slot]*Region{}
-	for _, chain := range fresh.chains {
-		for _, r := range chain {
-			at[r.at] = r
-		}
-		i := chain[0].at.index
-		if f.Closure && i == 0 {
-			continue
-		}
-		read := !f.IsNoescape(i)
-		for _, leaf := range pointerLeaves(f.Params[i].Type) {
-			acc.walk(leaf, chain[0], nil, read, read)
-			if !read {
-				object.walk(leaf, chain[0], nil, false, true)
-			}
-		}
-	}
-	readable := func(src slot) bool {
-		captures := f.Closure && src.index == 0
-		return !captures && !f.IsNoescape(src.index)
-	}
-	shown := func(reading *access, src slot, into *types.Type) bool {
-		src.alloc, src.allocPart = nil, 0
-		return slices.ContainsFunc(reading.readAs[at[src]], func(as *types.Type) bool {
-			return as == nil || into == nil || fits(as, into)
-		})
-	}
-	for _, slots := range g.effects.Returns {
-		for _, src := range sortedSlots(slots) {
-			if readable(src) && !shown(acc, src, f.Return) {
-				handedBack = append(handedBack, src)
-			}
-		}
-	}
-	for _, target := range sortedSlots(g.effects.Writes) {
-		capture := f.Closure && target.index == 0
-		if target.alloc != nil || capture {
-			continue
-		}
-		for _, src := range sortedSlots(g.effects.Writes[target]) {
-			reading := acc
-			if !readable(src) {
-				// A reference that a `noescape` parameter holds may go back
-				// into that parameter, and a call assumes it only where the
-				// types fit. What the body allocated in the parameter goes
-				// anywhere in it. A reference to the storage the parameter
-				// points at goes nowhere.
-				if src.index != target.index || src.alloc != nil || src.depth == 0 {
-					continue
-				}
-				reading = object
-			}
-			fitsOne := slices.ContainsFunc(acc.holds[at[target]], func(into *types.Type) bool {
-				return shown(reading, src, into)
-			})
-			if !fitsOne {
-				stored = append(stored, [2]slot{target, src})
-			}
-		}
-	}
-	for _, target := range sortedSlots(g.effects.Retags) {
-		capture := f.Closure && target.index == 0
-		if !capture && !reachesUnion(f.Params[target.index].Type) {
-			retagged = append(retagged, target)
-		}
-	}
-	return handedBack, stored, retagged
-}
-
-// What a body stored, said for a report of the store.
-//
-//	what parameter "s" points at
-//	what capture "r" points at
-//	what it allocated in parameter "@a"
-func storedName(f *mir.Fun, src slot) string {
-	in := fmt.Sprintf("parameter %q", f.Params[src.index].Name)
-	if f.Closure && src.index == 0 {
-		in = fmt.Sprintf("capture %q", captureName(f, src))
-	}
-	if src.alloc != nil {
-		return "what it allocated in " + in
-	}
-	return "what " + in + " points at"
-}
-
-// The name of the capture that a slot of a closure body's first parameter is
-// in.
-//
-// MIR builds the struct with one field per capture, and a part's first field
-// is the capture it is in.
-func captureName(f *mir.Fun, s slot) string {
-	env := base.Cast[types.RefType](f.Params[0].Type.Kind).Elem
-	return base.Cast[types.StructType](env.Kind).Fields[parts(env)[s.behind].path[0].field].Name
-}
-
-// Reports whether the body stores a reference to the storage parameter i
-// points at into storage it reached through parameter i.
-//
-//	struct Obj { n Int, shared &mut Shared }
-//	fun(o noescape &mut Obj) void { o.shared.back = &o.n }
-//
-// Whether the `Shared` dies before the `Obj` does, only a caller knows. A
-// function called by name leaves that to the call, which replays the store
-// against its own lifetimes. A call through a fun value has no body to
-// replay, and it does not assume this store: the storage a `noescape`
-// argument points at is the one thing of the argument that such a call does
-// not read. So a fun value must not hold the store, not even into what it
-// allocates.
-//
-//	fun(o noescape &mut Obj) void { o.shared.keep = o.@a.new(Box(&o.n)) }
-//
-// Every other reference found behind the parameter may go back into it. A
-// call assumes that wherever the types fit (unshownFlows).
-//
-//	fun(o noescape &mut Obj) void { o.shared.back = o.extra }
-func (eff *FunEffects) storesItself(i int) bool {
-	for target, srcs := range eff.Writes {
-		if target.index != i {
-			continue
-		}
-		for src := range srcs {
-			if src.index == i && src.alloc == nil && src.depth == 0 {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // Reports whether a value of the type can hold a pointer: a reference, an
@@ -2697,20 +2649,6 @@ func partsBehind(t *types.Type) []part {
 	return parts(nil)
 }
 
-// What a pointer-shaped type points at and whether it may write there.
-// pointer is false for every other type.
-func pointee(t *types.Type) (elem *types.Type, mut, pointer bool) {
-	switch k := t.Kind.(type) {
-	case types.RefType:
-		return k.Elem, k.Mut, true
-	case types.SliceType:
-		return k.Elem, k.Mut, true
-	case types.PtrType:
-		return k.Elem, k.Mut, true
-	}
-	return nil, false, false
-}
-
 // Reports whether writing a value of the type overwrites a union tag held
 // inline in the destination: the union itself, or an aggregate carrying one
 // by value. Overwriting a reference replaces the pointer, not the union it
@@ -2731,187 +2669,9 @@ func embedsUnion(t *types.Type) bool {
 	return false
 }
 
-// Reports whether a value of the type gives access, through any number of
-// dereferences or projections, to storage holding a whole union. A callee
-// handed such a value can re-tag that union, which a body nobody can read
-// has to be assumed to do. A fun value counts: its captures are storage no
-// signature describes. A raw pointer counts as well, because it may hold
-// anything.
-func reachesUnion(t *types.Type) bool {
-	return reachesUnionSeen(t, map[*types.Type]bool{})
-}
-
-// A type already on the walk adds nothing the rest of it will not find, so
-// seen ends the fold on a self-referential one.
-func reachesUnionSeen(t *types.Type, seen map[*types.Type]bool) bool {
-	if t == nil || seen[t] {
-		return false
-	}
-	seen[t] = true
-	switch k := t.Kind.(type) {
-	case types.UnionType, types.TypeParamType, types.FunType, types.PtrType:
-		return true
-	case types.RefType:
-		return reachesUnionSeen(k.Elem, seen)
-	case types.SliceType:
-		return reachesUnionSeen(k.Elem, seen)
-	case types.ArrayType:
-		return reachesUnionSeen(k.Elem, seen)
-	case types.StructType:
-		for _, f := range k.Fields {
-			if reachesUnionSeen(f.Type, seen) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// Reports whether a value reached through a value of type `as` can be stored
-// in a value of type `into`: one of into's pointer leaves is `as` itself, or a
-// pointer to something `as` points at by value, a field or an element, and
-// no more mutable than `as`.
-//
-// A leaf that cannot be written through may also show that field or element
-// as less than it is. The type checker converts a reference that way.
-//
-// Memory reached through an allocator fits every pointer: anything may have
-// been allocated in it. That includes a closure the body boxed there, which
-// is the one way a fun value it hands back can hold a value it was given.
-//
-// A fun value fits every place of a fun type. The type checker lets one stand
-// where a fun type with fewer promises is asked for, and telling those apart
-// here would only repeat its rule.
-//
-// Every value fits a raw pointer. The type of a raw pointer says nothing about
-// what it points at, because it can be cast to a raw pointer of any other
-// type.
-//
-//	fits(&mut Cell, PtrMut<void>)   true   `ffi.ref_ptr_mut(c).cast_ptr.<void>()` points at the cell
-//	fits(&mut &Int, &Int)     false   a `&mut &Int` is not an `&Int`, and points at no Int
-//	fits(&&mut Int, &&Int)    true    the checker accepts `let r &&Int = a` for an `a &&mut Int`
-//	fits(&&Int, &&mut Int)    false   an `&Int` is never read as a `&mut Int`
-//	fits(&Int, fun() Int)     false   an `&Int` does not point at the captures of a fun value
-//	fits(fun(noescape &Int) Int, fun(&Int) Int)   true   the checker accepts `keep = g`
-//	fits(&mut Node, &Int)     true    `&n.v` is an `&Int` into the node
-//	fits(&mut [4]Int, []Int)  true    `arr[..]` is a slice of the array
-//	fits(Arena, &Int)         true    `@a.new(1)` is an `&Int` into the arena
-func fits(as, into *types.Type) bool {
-	// An extern keeps its owner's type parameters abstract, so a value
-	// reached through one is whatever the instance made it and could be
-	// anything.
-	if _, abstract := as.Kind.(types.TypeParamType); abstract {
-		return true
-	}
-	if _, allocator := as.Kind.(types.AllocatorType); allocator {
-		return true
-	}
-	asElem, asMut, asPointer := pointee(as)
-	for _, leaf := range pointerLeaves(into) {
-		if leaf == as || (isFunType(as) && isFunType(leaf)) {
-			return true
-		}
-		if _, raw := leaf.Kind.(types.PtrType); raw {
-			return true
-		}
-		if !asPointer {
-			continue
-		}
-		leafElem, leafMut, _ := pointee(leaf)
-		if leafElem == nil || (leafMut && !asMut) {
-			continue
-		}
-		held := byValue(asElem)
-		if _, isSlice := leaf.Kind.(types.SliceType); isSlice {
-			held = arrayElems(as)
-		}
-		for _, h := range held {
-			if h == leafElem || (!leafMut && readsAs(h, leafElem)) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// Reports whether a value of type held can be read as a value of type shown.
-//
-// Nothing can be written through a `&` or a `[]`. So the type checker lets
-// one show what it points at as less than it is: a `&mut` as a `&`, a `[]mut`
-// as a `[]`, a subset of an enum as its root, and a fun value as one that
-// promises less. A body can take several such steps in a row, so they count
-// as one here.
-//
-//	readsAs(&mut Int, &Int)           true    `&&mut Int` converts to `&&Int`
-//	readsAs([]mut &mut Int, []&Int)   true    `&[]mut &mut Int` converts to `&[]&mut Int`, and that to `&[]&Int`
-//	readsAs(Sub, Root)                true    `&Sub` converts to `&Root`
-//	readsAs(&Int, &mut Int)           false   an `&Int` cannot be written through
-func readsAs(held, shown *types.Type) bool {
-	if held == shown || (isFunType(held) && isFunType(shown)) {
-		return true
-	}
-	switch h := held.Kind.(type) {
-	case types.EnumType:
-		return h.Root == shown
-	case types.RefType:
-		s, isRef := shown.Kind.(types.RefType)
-		return isRef && !s.Mut && readsAs(h.Elem, s.Elem)
-	case types.SliceType:
-		s, isSlice := shown.Kind.(types.SliceType)
-		return isSlice && !s.Mut && readsAs(h.Elem, s.Elem)
-	}
-	return false
-}
-
-// The types a value of type t holds by value: t itself, then its fields,
-// elements and variants at any depth, never through a pointer.
-func byValue(t *types.Type) []*types.Type {
-	out := []*types.Type{t}
-	switch k := t.Kind.(type) {
-	case types.StructType:
-		for _, f := range k.Fields {
-			out = append(out, byValue(f.Type)...)
-		}
-	case types.ArrayType:
-		out = append(out, byValue(k.Elem)...)
-	case types.UnionType:
-		for _, v := range k.Variants {
-			out = append(out, byValue(v)...)
-		}
-	}
-	return out
-}
-
-// The element types a slice can be cut from storage of pointer type t: its
-// own elements when t is a slice, and those of every array it holds by value.
-func arrayElems(t *types.Type) []*types.Type {
-	var out []*types.Type
-	if k, isSlice := t.Kind.(types.SliceType); isSlice {
-		out = append(out, k.Elem)
-	}
-	elem, _, pointer := pointee(t)
-	if !pointer {
-		return out
-	}
-	for _, v := range byValue(elem) {
-		if k, isArray := v.Kind.(types.ArrayType); isArray {
-			out = append(out, k.Elem)
-		}
-	}
-	return out
-}
-
 func isSliceType(t *types.Type) bool {
 	_, ok := t.Kind.(types.SliceType)
 	return ok
-}
-
-func isFunType(t *types.Type) bool {
-	switch t.Kind.(type) {
-	case types.FunType, types.TypeParamType:
-		return true
-	}
-	return false
 }
 
 // The channel a store reports through: a write through a dereference says
@@ -3036,7 +2796,8 @@ func (g *graph) escapeSeen(r *Region, hop *Hop, channel string, site base.Span, 
 		span := site
 		switch {
 		case r.kind == kindEnv:
-			// Whatever the captures die with is what the closure cannot outlive.
+			// The message names the captures and not the closure. The value that
+			// leaves may also be a reference into them that a call handed back.
 			inLoop := r.scope != g.fun.Body
 			switch {
 			case r.fstring && inLoop:
@@ -3046,9 +2807,11 @@ func (g *graph) escapeSeen(r *Region, hop *Hop, channel string, site base.Span, 
 				message = "an f-string cannot outlive the function it is written in (%s): " +
 					"build a Str from it with .build(@a)"
 			case inLoop:
-				message = "a closure cannot outlive the iteration its captures live in (%s): box it with Arena.closure()"
+				message = "the captures of a closure cannot outlive the iteration they live in (%s): " +
+					"box the closure with Arena.closure()"
 			default:
-				message = "a closure cannot outlive the frame its captures live on (%s): box it with Arena.closure()"
+				message = "the captures of a closure cannot outlive the frame they live on (%s): " +
+					"box the closure with Arena.closure()"
 			}
 			message = fmt.Sprintf(message, channel)
 		case r.anchor != nil:
@@ -3087,6 +2850,10 @@ func spliceHops(capture, closure *Hop) *Hop {
 
 // Append one diagnostic, dropping a repeat of the same message at the same
 // span.
+//
+// The graph that a function has for no function handed in reports first. So a
+// report of another graph is one that the functions handed in bring about,
+// and it starts with how they got there.
 func (g *graph) reportAt(span base.Span, message string, notes []string) {
 	key := reportKey{span: span, message: message}
 	if g.reported[key] {
@@ -3094,8 +2861,60 @@ func (g *graph) reportAt(span base.Span, message string, notes []string) {
 	}
 	g.reported[key] = true
 	d := base.NewDiagnostic(span, "%s", message)
-	d.Notes = notes
+	d.Notes = append(g.handedNotes(), notes...)
 	g.diags = append(g.diags, *d)
+}
+
+// Say how the functions of this graph were handed in: one note for every call
+// on the way, the outermost first.
+//
+//	pass_on(keep, &mut last)     -- `keep` is handed to `pass_on` here
+//	each(f, dst)                 -- `keep` is handed to `each` here
+//
+// A closure has no name the reader wrote, and neither has the closure an
+// f-string is lowered to. Both are a fun value here.
+func (g *graph) handedNotes() []string {
+	var notes []string
+	for at := g; at.handed != nil; at = at.handed.by {
+		var funs []*mir.Fun
+		var what []string
+		unnamed := 0
+		for _, h := range at.handed.funs {
+			if slices.Contains(funs, h.fun) {
+				continue
+			}
+			funs = append(funs, h.fun)
+			if h.fun.Closure {
+				unnamed++
+			} else {
+				what = append(what, fmt.Sprintf("`%s`", h.fun.Name))
+			}
+		}
+		switch {
+		case unnamed == 1:
+			what = append(what, "a fun value")
+		case unnamed > 1:
+			what = append(what, fmt.Sprintf("%d fun values", unnamed))
+		}
+		list, verb := what[len(what)-1], "is"
+		if len(what) > 1 {
+			list = strings.Join(what[:len(what)-1], ", ") + " and " + list
+		}
+		if len(funs) > 1 {
+			verb = "are"
+		}
+		label := fmt.Sprintf("%s %s handed to `%s` here", list, verb, at.fun.Name)
+		if literal, isLiteral := at.handed.at.(*mir.ClosureMake); isLiteral {
+			label = fmt.Sprintf("a closure captures %s here", list)
+			if literal.FString {
+				label = fmt.Sprintf("an f-string interpolates %s here", list)
+			}
+		} else if at.fun.Closure {
+			label = fmt.Sprintf("%s %s handed to a called fun value here", list, verb)
+		}
+		notes = append(noteLines(at.handed.at.Span(), label), notes...)
+	}
+	return notes
 }
 
 // Render the steps of a history as a trace, oldest first.
