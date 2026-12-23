@@ -1,6 +1,9 @@
 --- A testing framework. ---
 use std.list.List
 use std.io
+#if not os.wasm
+use std.os
+#end
 
 struct Test {
     name Str
@@ -171,6 +174,35 @@ pub fun err<T>(obj !T, expected Err, msg Str = "") !void {
             return AssertErr.not_an_error
     }
 }
+
+#if not os.wasm
+--- Check that `f` panics and that its output contains `needle`.
+
+    Pass a telling part of the panic message as `needle`. The output also contains the source
+    location of the panic and everything that `f` prints, so a short `needle` can match by accident.
+
+    `f` runs in a copy of this process. A change that it makes to memory is not visible to the test.
+    See `os.fork()` for what `f` can do.
+
+    This function does not exist on wasm, because wasm has no processes. ---
+pub fun panics(f fun() !void, needle Str, msg Str = "") !void {
+    let @local = Arena()
+    let res = try os.fork_output(f, @local)
+    let output = Str.from_utf8_lossy(res.output, @local)
+    match res.status {
+        case os.Exited:
+            let err_msg = f"want a panic, but the function returned with this output: '{output}'".build(@local)
+            print_assert_err_msg(msg, err_msg)
+            return AssertErr.mismatch
+        case os.Signaled:
+    }
+    if not output.contains(needle) {
+        let err_msg = f"want a panic with '{needle}', but got this output: '{output}'".build(@local)
+        print_assert_err_msg(msg, err_msg)
+        return AssertErr.not_found
+    }
+}
+#end
 
 fun print_assert_err_msg(user_provided Str, err Str) void {
     let @local = Arena()

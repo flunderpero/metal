@@ -1,0 +1,32 @@
+use std.test
+use std.io
+
+fun main() void {
+    #if not os.wasm
+    let @local = Arena()
+    let panics_suite = test.Suite.new("panics", @local)
+    panics_suite.test("happy path", fun() !void {
+        try test.panics(fun() !void { panic("boom") }, "boom")
+    })
+    panics_suite.test("a part of the message is enough", fun() !void {
+        try test.panics(fun() !void { panic("the index 7 is too large") }, "is too large")
+    })
+    panics_suite.test("a different panic message is an error", fun() !void {
+        let res = test.panics(fun() !void { panic("boom") }, "something else")
+        try test.err(res, test.AssertErr.not_found)
+    })
+    -- The output contains the text in the next two tests. Only a panic counts, not the text alone.
+    panics_suite.test("a function that returns is an error", fun() !void {
+        let res = test.panics(fun() !void { io.println("boom") }, "boom")
+        try test.err(res, test.AssertErr.mismatch)
+    })
+    panics_suite.test("a function that returns an error is an error", fun() !void {
+        let res = test.panics(fun() !void {
+            io.println("boom")
+            return io.IOErr.other
+        }, "boom")
+        try test.err(res, test.AssertErr.mismatch)
+    })
+    _ = panics_suite.run()
+    #end
+}

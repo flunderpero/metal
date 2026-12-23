@@ -135,29 +135,22 @@ fun main() void {
         try p.writer.close()
     })
     pipe_suite.test("using a closed end panics", fun() !void {
-        let @local = Arena()
-        let read = try os.fork_output(fun() !void {
+        try test.panics(fun() !void {
             mut p = try os.pipe()
             try p.reader.close()
             mut buf = [1 of U8(0)]
             _ = try p.reader.read(buf[..])
-        }, @local)
-        let read_text = Str.from_utf8_lossy(read.output, @local)
-        try test.contains_str(read_text, "os: pipe reader is closed")
-        let write = try os.fork_output(fun() !void {
+        }, "os: pipe reader is closed")
+        try test.panics(fun() !void {
             mut p = try os.pipe()
             try p.writer.close()
             try p.writer.write("hello".as_bytes())
-        }, @local)
-        let write_text = Str.from_utf8_lossy(write.output, @local)
-        try test.contains_str(write_text, "os: pipe writer is closed")
-        let redirect = try os.fork_output(fun() !void {
+        }, "os: pipe writer is closed")
+        try test.panics(fun() !void {
             mut p = try os.pipe()
             try p.writer.close()
             try p.writer.redirect(1)
-        }, @local)
-        let redirect_text = Str.from_utf8_lossy(redirect.output, @local)
-        try test.contains_str(redirect_text, "os: pipe writer is closed")
+        }, "os: pipe writer is closed")
     })
     _ = pipe_suite.run()
 
