@@ -148,7 +148,7 @@ func (c *Checker) checkArrayConstruct(e *hir.ArrayConstruct, hint *types.Type) (
 	// nocopy type rules out. What is copied is the value as written, before
 	// it is wrapped into the element type: `[4 of None()]` copies a None.
 	fill := c.info.Types[e.Fill]
-	if !c.isCopyable(fill) {
+	if !c.info.IsCopyable(c.reg, fill) {
 		c.errorf(e, "cannot fill an array with nocopy type %s; use unsafe [N uninit T] and set each element",
 			c.qualify(fill))
 		return c.reg.Error, false
@@ -354,7 +354,7 @@ func (c *Checker) checkForIn(e *hir.ForIn) (*types.Type, bool) { //nolint:funlen
 		}
 		// The loop advances the iterator in place, so it has to own it. A
 		// nocopy iterand would have to be copied out of wherever it lives.
-		if !c.isCopyable(t) {
+		if !c.info.IsCopyable(c.reg, t) {
 			c.errorf(e.Iter, "cannot iterate over nocopy iterator %s", c.qualify(t))
 			return c.checkForInBodyAlone(e)
 		}
@@ -372,7 +372,7 @@ func (c *Checker) checkForIn(e *hir.ForIn) (*types.Type, bool) { //nolint:funlen
 		}
 		bindType = c.reg.Ref(elem, e.Mut, e.Origin())
 	} else {
-		if !c.isCopyable(elem) {
+		if !c.info.IsCopyable(c.reg, elem) {
 			c.errorAt(e.Binding.Span,
 				"cannot copy value of nocopy type %s; iterate by reference with `for &`", c.qualify(elem))
 			return c.checkForInBodyAlone(e)

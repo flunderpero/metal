@@ -21,47 +21,38 @@ import (
 // mistake `nocopy` exists to catch. Borrowing a place with `&` is always fine:
 // a reference is not a second owner.
 //
-// A name that owns its value and is named only once hands the value on where
-// it is named, like a fresh value does: nothing reads the name afterwards, so
-// the value never has a second owner. A use inside a loop that the name is
-// declared outside of runs more than once, so it stays a copy:
+// A name that owns its value is a place that can give it away. A by-value use
+// of the name moves the value out of it, like a fresh value is handed on. The
+// name holds nothing afterwards, so a use of it that may run after the move
+// is the error:
 //
 //	let h = Handle(1)
-//	take(h)               -- the only use of h: moves
-//	let g = Handle(2)
-//	take(g)               -- copies, g is named again below
-//	g.peek()
+//	h.peek()
+//	take(h)               -- moves the value out of h
+//	h.peek()              -- error: h was moved
 //
-// How often a name is named is known once the function declaring it is
-// checked, so the verdict on a by-value use of one waits until then.
+// A field can give its value away too when structs hold it by value all the
+// way from such a name. Nothing else owns the struct, so nothing else misses
+// the field:
+//
+//	let pair = Pair(Handle(1), Handle(2))
+//	take(pair.left)       -- moves the value out of pair.left
+//	take(r.left)          -- error when r is a `&Pair`: a copy, r does not own the Pair
 
 // checkNocopy reports an expression that would copy a value whose type forbids
 // it, and returns whether the use is allowed.
 //
-// A use whose verdict waits counts as allowed here. A copy it turns out to be
-// is reported once the function declaring the name is checked.
+// A by-value use of a name that owns its value, or of a field of such a name,
+// is a move, which is allowed here.
 func (c *Checker) checkNocopy(e hir.Expr) bool {
 	allowed := true
-	for _, copied := range c.findNocopyCopies(e, false, nil) {
-		if c.deferMove(copied, copied.Span(), c.info.Types[copied]) {
+	for _, copied := range c.findNocopyCopies(e, nil) {
+		if c.recordMove(copied, copied.Span(), c.info.Types[copied]) {
 			continue
 		}
 		allowed = c.checkCopy(copied.Span(), c.info.Types[copied]) && allowed
 	}
 	return allowed
-}
-
-// checkNocopyReturn reports a returned nocopy value that is copied instead of
-// moved out of the dying frame.
-//
-// It is more permissive than checkNocopy: the frame is going away, so handing
-// out a whole local or a by-value parameter transfers the only ownership
-// there was. Reading one out through a reference does not, because whatever
-// the reference points at stays alive and keeps owning the value.
-func (c *Checker) checkNocopyReturn(e hir.Expr) {
-	for _, copied := range c.findNocopyCopies(e, true, nil) {
-		c.checkCopy(copied.Span(), c.info.Types[copied])
-	}
 }
 
 // Report a nocopy value that is needed as a place although it is none, and
@@ -90,59 +81,51 @@ func (c *Checker) checkNocopyTemporary(e hir.Expr) bool {
 //
 //	match r.* { case Res res: res.id }   -- r is a `&?Res`: res is a copy
 //
-// A subject that is a name named nowhere else hands its value on to the
-// binding, so its verdict waits like any by-value use of a name.
+// A subject that is a name owning its value, or a field of such a name, moves
+// it into the binding, like any by-value use of it.
 func (c *Checker) checkPayloadCopy(at base.Span, subject hir.Expr, t *types.Type) bool {
-	copies := c.findNocopyCopies(subject, false, nil)
-	if len(copies) == 0 || (len(copies) == 1 && c.deferMove(copies[0], at, t)) {
+	copies := c.findNocopyCopies(subject, nil)
+	if len(copies) == 0 || (len(copies) == 1 && c.recordMove(copies[0], at, t)) {
 		return true
 	}
 	return c.checkCopy(at, t)
 }
 
-// A by-value use of a name, which moves the value if it is the name's only use
-// and copies it otherwise. Where the copy would be reported is kept, so a copy
-// it turns out to be reads in the order the checker found it.
-type pendingMove struct {
-	binding *Binding
-	// The loops enclosing the use.
-	loops int
-	fun   *hir.Fun
-	at    base.Span
-	t     *types.Type
-	// The position among the diagnostics a copy is reported at, and its place
-	// among the copies a generic body makes.
-	diag int
-	seq  int
+// A by-value use of a name that owns its value, or of a field of such a name.
+type Move struct {
+	// The function the use is written in, and where the value is taken.
+	fun *hir.Fun
+	at  base.Span
+	// The type of what the use takes: the place's own, or the payload that a
+	// `match` or a `try` takes out of it.
+	t *types.Type
+	// The position of the use among the copies a generic body makes.
+	seq int
 }
 
-// Count a node that names a binding. A node is counted once however often it
-// is checked.
-func (c *Checker) countUse(at hir.Node, b *Binding) {
-	if c.countedUses[at] {
-		return
-	}
-	c.countedUses[at] = true
-	c.nameUses[b]++
-}
-
-// Defer the verdict on a copy that is a by-value use of a name owning its
-// value, and report whether it was deferred.
-func (c *Checker) deferMove(copied hir.Expr, at base.Span, t *types.Type) bool {
-	ident, isIdent := copied.(*hir.Ident)
-	if !isIdent || !isOwnedName(c.info.Bindings[ident]) {
+// Record a by-value use as a move, and report whether it is one.
+//
+// It is one when the use names a place whose name owns its value: the name
+// itself, or a field that structs hold by value all the way from it.
+//
+// A `match` takes one payload per arm out of its subject, and a `try` takes
+// the payload it yields and the one it hands back. The use is recorded with
+// the payload that is hardest to copy: one that cannot be copied, before one
+// that a type param may keep from being copied, before one that can.
+func (c *Checker) recordMove(copied hir.Expr, at base.Span, t *types.Type) bool {
+	place, _, isPlace := c.findPlace(copied)
+	if !isPlace || !isOwnedName(place.name) {
 		return false
 	}
+	if known, isKnown := c.moves[copied]; isKnown {
+		copyable, knownCopyable := c.info.IsCopyable(c.reg, t), c.info.IsCopyable(c.reg, known.t)
+		harder := (knownCopyable && !copyable) || (!c.mayBeNocopy(known.t) && c.mayBeNocopy(t))
+		if !harder {
+			return true
+		}
+	}
 	c.copySeq++
-	c.pendingMoves = append(c.pendingMoves, pendingMove{
-		binding: c.info.Bindings[ident],
-		loops:   c.loops,
-		fun:     c.funDecl,
-		at:      at,
-		t:       t,
-		diag:    len(c.diags),
-		seq:     c.copySeq,
-	})
+	c.moves[copied] = Move{fun: c.funDecl, at: at, t: t, seq: c.copySeq}
 	return true
 }
 
@@ -160,34 +143,13 @@ func isOwnedName(b *Binding) bool {
 	}
 }
 
-// Settle the uses deferred since from: one that is its name's only use moves
-// the value, every other one is the copy it looked like.
-func (c *Checker) settleMoves(from int) {
-	pending := slices.Clone(c.pendingMoves[from:])
-	c.pendingMoves = c.pendingMoves[:from]
-	// Backwards, so a diagnostic put in leaves the positions recorded before
-	// it where they were.
-	for i := len(pending) - 1; i >= 0; i-- {
-		p := pending[i]
-		if c.nameUses[p.binding] == 1 && p.loops == c.bindingLoops[p.binding] {
-			continue
-		}
-		if !c.isCopyable(p.t) {
-			d := *base.NewDiagnostic(p.at, "cannot copy value of nocopy type %s", c.qualify(p.t))
-			c.diags = slices.Insert(c.diags, p.diag, d)
-			continue
-		}
-		c.registerTypeParamCopiesAt(p.fun, p.at, p.t, p.seq)
-	}
-}
-
 // Report a copy of a value whose type forbids it, and return whether the copy
 // is allowed.
 //
 // A copy that a type param allows only by standing for a copyable type is
 // registered instead, to be held against what each instance binds it to.
 func (c *Checker) checkCopy(at base.Span, t *types.Type) bool {
-	if !c.isCopyable(t) {
+	if !c.info.IsCopyable(c.reg, t) {
 		c.errorAt(at, "cannot copy value of nocopy type %s", c.qualify(t))
 		return false
 	}
@@ -195,42 +157,50 @@ func (c *Checker) checkCopy(at base.Span, t *types.Type) bool {
 	return true
 }
 
-// isCopyable reports whether a value of the type may be duplicated: false for a
-// declaration marked nocopy and for anything that contains one by value.
+// Reports whether a value of the type may be duplicated.
 //
-// A reference, a slice, or a raw pointer to a nocopy value is copyable: it
-// duplicates the way to the value, never the value.
-func (c *Checker) isCopyable(t *types.Type) bool {
+// It may not for a declaration marked nocopy and for anything that contains
+// one by value. A reference, a slice, or a raw pointer to a nocopy value is
+// copyable: it duplicates the way to the value, never the value.
+func (info *Info) IsCopyable(reg *types.Registry, t *types.Type) bool {
 	switch k := t.Kind.(type) {
 	case types.StructType:
-		if c.isDeclaredNocopy(t) {
+		if info.isDeclaredNocopy(reg, t) {
 			return false
 		}
 		for _, f := range k.Fields {
-			if !c.isCopyable(f.Type) {
+			if !info.IsCopyable(reg, f.Type) {
 				return false
 			}
 		}
 		return true
 	case types.UnionType:
-		if c.isDeclaredNocopy(t) {
+		if info.isDeclaredNocopy(reg, t) {
 			return false
 		}
 		for _, v := range k.Variants {
-			if !c.isCopyable(v) {
+			if !info.IsCopyable(reg, v) {
 				return false
 			}
 		}
 		return true
 	case types.ArrayType:
-		return c.isCopyable(k.Elem)
+		return info.IsCopyable(reg, k.Elem)
 	default:
 		return true
 	}
 }
 
+// Reports whether a value of the type may be one that cannot be copied.
+//
+// Either IsCopyable does not hold for it, or it holds a type param by value,
+// whose argument decides that for each instance.
+func (c *Checker) mayBeNocopy(t *types.Type) bool {
+	return !c.info.IsCopyable(c.reg, t) || len(findHeldTypeParams(t, nil)) > 0
+}
+
 // Find the type params and associated types a value of the type holds by
-// value, whose arguments decide whether isCopyable holds for an instance.
+// value, whose arguments decide whether IsCopyable holds for an instance.
 func findHeldTypeParams(t *types.Type, found []*types.Type) []*types.Type {
 	switch k := t.Kind.(type) {
 	case types.TypeParamType, types.AssocType:
@@ -252,29 +222,16 @@ func findHeldTypeParams(t *types.Type, found []*types.Type) []*types.Type {
 	}
 }
 
-// isDeclaredNocopy reports whether the declaration a nominal type came from
-// carries the nocopy keyword. A generic instance inherits the answer from the
-// base type it came from.
-func (c *Checker) isDeclaredNocopy(t *types.Type) bool {
-	decl, known := c.typeDecls[t]
-	if !known {
-		baseType, _, isInstance := c.reg.InstanceArgs(t)
-		if !isInstance {
-			return false
-		}
-		decl, known = c.typeDecls[baseType]
-		if !known {
-			return false
-		}
+// Reports whether the declaration a nominal type came from carries the nocopy
+// keyword.
+//
+// A generic instance inherits the answer from the base type it came from.
+func (info *Info) isDeclaredNocopy(reg *types.Registry, t *types.Type) bool {
+	if info.Nocopy[t] {
+		return true
 	}
-	switch d := decl.(type) {
-	case *hir.Struct:
-		return d.Nocopy
-	case *hir.Union:
-		return d.Nocopy
-	default:
-		return false
-	}
+	baseType, _, isInstance := reg.InstanceArgs(t)
+	return isInstance && info.Nocopy[baseType]
 }
 
 // Find the parts of an expression that would copy a nocopy value out of
@@ -291,12 +248,9 @@ func (c *Checker) isDeclaredNocopy(t *types.Type) bool {
 //
 //	let h = if ok { Handle(1) } else { return Handle(2) }   -- fresh
 //	let h = if ok { r.* } else { Handle(2) }                -- copies r.*
-//
-// A returned name moves out of the frame that dies with it, unless it names a
-// module-level constant, which outlives every frame.
-func (c *Checker) findNocopyCopies(e hir.Expr, returned bool, found []hir.Expr) []hir.Expr {
+func (c *Checker) findNocopyCopies(e hir.Expr, found []hir.Expr) []hir.Expr {
 	t := c.info.Types[e]
-	if isNever(t) || (c.isCopyable(t) && len(findHeldTypeParams(t, nil)) == 0) {
+	if isNever(t) || !c.mayBeNocopy(t) {
 		return found
 	}
 	switch e := e.(type) {
@@ -311,37 +265,33 @@ func (c *Checker) findNocopyCopies(e hir.Expr, returned bool, found []hir.Expr) 
 		// The try checks taking its payload out of the subject where it is
 		// written, so what it hands on is accounted for already.
 		return found
-	case *hir.Ident:
-		if _, isGlobal := c.info.Bindings[e].Decl.(*hir.GlobalLet); returned && !isGlobal {
-			return found
-		}
 	case *hir.Block:
 		if len(e.Exprs) == 0 {
 			return found
 		}
-		return c.findNocopyCopies(e.Exprs[len(e.Exprs)-1], returned, found)
+		return c.findNocopyCopies(e.Exprs[len(e.Exprs)-1], found)
 	case *hir.If:
-		found = c.findNocopyCopies(e.Then, returned, found)
+		found = c.findNocopyCopies(e.Then, found)
 		if e.Else == nil {
 			return found
 		}
-		return c.findNocopyCopies(e.Else, returned, found)
+		return c.findNocopyCopies(e.Else, found)
 	case *hir.Match:
 		for _, arm := range e.Arms {
-			found = c.findNocopyCopies(arm.Body, returned, found)
+			found = c.findNocopyCopies(arm.Body, found)
 		}
 		if e.Else == nil {
 			return found
 		}
-		return c.findNocopyCopies(e.Else.Body, returned, found)
+		return c.findNocopyCopies(e.Else.Body, found)
 	case *hir.ValueWhen:
 		for _, arm := range e.Arms {
-			found = c.findNocopyCopies(arm.Body, returned, found)
+			found = c.findNocopyCopies(arm.Body, found)
 		}
 		if e.Else == nil {
 			return found
 		}
-		return c.findNocopyCopies(e.Else, returned, found)
+		return c.findNocopyCopies(e.Else, found)
 	}
 	return append(found, e)
 }
@@ -477,7 +427,7 @@ func (c *Checker) reportNocopyTypeArgs() {
 		}
 		m := c.buildUseSubst(use)
 		for _, copied := range c.typeParamCopies[use.Fun] {
-			if arg := c.reg.Substitute(copied.Held, m); !c.isCopyable(arg) {
+			if arg := c.reg.Substitute(copied.Held, m); !c.info.IsCopyable(c.reg, arg) {
 				c.errorf(use.At, "cannot copy value of nocopy type %s: %s copies its %s at %s",
 					c.qualify(arg), name, copied.Held, copied.At)
 			}

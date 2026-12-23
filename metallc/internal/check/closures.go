@@ -171,13 +171,16 @@ func (c *Checker) checkClosure(e *hir.Closure, hint *types.Type) (*types.Type, b
 		// it.
 		body, ok := c.check(d.Body, nil)
 		c.leaveScope()
+		if ok {
+			c.checkNocopy(findLastExprOrBlock(d.Body))
+		}
+		c.settleMoves(d.Body)
 		if !ok {
 			// Nothing fixes the literal's return type, so there is no fun
 			// type to hand the context.
 			return c.reg.Error, false
 		}
 		ret = body
-		c.checkNocopyReturn(findLastExprOrBlock(d.Body))
 		// A `return` yields from this literal, not from the function around
 		// it, so its type joins the last expression's in the result.
 		// Inference sees only the last one, so the rest are joined in here.
@@ -214,8 +217,9 @@ func (c *Checker) checkClosure(e *hir.Closure, hint *types.Type) (*types.Type, b
 			c.reportTypeMismatch(findLastExprOrBlock(d.Body), "type mismatch", ret, got)
 		}
 		if ok && !isVoid(ret) {
-			c.checkNocopyReturn(findLastExprOrBlock(d.Body))
+			c.checkNocopy(findLastExprOrBlock(d.Body))
 		}
+		c.settleMoves(d.Body)
 	}
 
 	sig := c.reg.Fun(types.FunType{
@@ -274,7 +278,6 @@ func (c *Checker) resolveCapture(capture *hir.Capture) (*Binding, *types.Type, b
 		c.errorf(capture, "cannot reference %q from outer scope", capture.Name)
 		return nil, nil, false
 	}
-	c.countUse(capture, outer)
 	if isError(outer.Type) {
 		// The declaration this name resolves to has an error reported where
 		// it was written, and capturing it hands the error type on.
@@ -297,7 +300,7 @@ func (c *Checker) resolveCapture(capture *hir.Capture) (*Binding, *types.Type, b
 	case hir.CaptureByValue:
 		// A by-value capture copies the outer binding into the closure's
 		// context, which leaves two owners of a nocopy value.
-		if !c.isCopyable(outer.Type) {
+		if !c.info.IsCopyable(c.reg, outer.Type) {
 			c.errorf(capture, "cannot copy value of nocopy type %s", c.qualify(outer.Type))
 			return nil, nil, false
 		}

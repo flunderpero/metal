@@ -136,6 +136,17 @@ type Info struct {
 	// module, in source order: the functions that also get an unmangled
 	// entry point for a C or JavaScript host.
 	Exports []Export
+	// This set holds the struct and union types that are declared `nocopy`.
+	// An instance of a generic one is found under its base type.
+	Nocopy map[*types.Type]bool
+	// This map holds the uses of names that a move has to answer for, for
+	// every body that moves a value out of a name. The key is the body: a
+	// function's or a closure's, or a statement that stands alone.
+	MoveUses map[hir.Expr][]MoveUse
+	// This set holds the values that an expression has read and still holds
+	// while a later part of it moves a name. MIR lowering gives each one a
+	// local of its own, which the MoveUse recorded for it names.
+	Held map[hir.Expr]bool
 }
 
 // CheckedCall is the checker's verdict on one call: everything MIR lowering
@@ -325,17 +336,10 @@ type Checker struct {
 	// copy found first stays first however late it is registered.
 	copySeq int
 
-	// How often each binding is named, by an identifier or a capture, and the
-	// nodes already counted, so a node checked twice still counts once.
-	nameUses    map[*Binding]int
-	countedUses map[hir.Node]bool
-	// How many loops enclose the point being checked, and how many enclosed
-	// each binding where it was declared.
-	loops        int
-	bindingLoops map[*Binding]int
-	// By-value uses of names that copy the value unless they turn out to be
-	// the name's only use, settled once the declaring function is checked.
-	pendingMoves []pendingMove
+	// The by-value uses of names that own their value, and of fields of such
+	// names. Each one moves the value out of its place. Once the body around
+	// it is checked, everything that may run after the move is held to it.
+	moves map[hir.Expr]Move
 
 	// module is the name of the module whose declarations are being checked,
 	// the namespace open-enum-subset variant debug names are qualified with.
@@ -423,7 +427,7 @@ func (c *Checker) CheckExpr(e hir.Expr) *types.Type {
 	// declare enums like a module can, so both are finished here and
 	// downstream lowering sees a complete Info.
 	c.checkDemandedPreludeBodies()
-	c.settleMoves(0)
+	c.settleMoves(e)
 	c.completeTypeParamCopies()
 	c.reportNocopyTypeArgs()
 	c.updateEnumTags()
@@ -498,6 +502,9 @@ func New(reg *types.Registry) *Checker { //nolint:funlen // one initializer per 
 			FunTypeParams:   map[*hir.Fun][]*types.Type{},
 			FunValues:       map[hir.Expr]*Instantiation{},
 			Exports:         nil,
+			Nocopy:          map[*types.Type]bool{},
+			MoveUses:        map[hir.Expr][]MoveUse{},
+			Held:            map[hir.Expr]bool{},
 		},
 		diags:              nil,
 		scope:              &scope{parent: nil, bindings: map[string]*Binding{}, funBoundary: false},
@@ -515,11 +522,7 @@ func New(reg *types.Registry) *Checker { //nolint:funlen // one initializer per 
 		genericUses:        nil,
 		shapeUses:          nil,
 		copySeq:            0,
-		nameUses:           map[*Binding]int{},
-		countedUses:        map[hir.Node]bool{},
-		loops:              0,
-		bindingLoops:       map[*Binding]int{},
-		pendingMoves:       nil,
+		moves:              map[hir.Expr]Move{},
 		module:             "",
 		typeParams:         map[hir.Node][]*types.Type{},
 		typeParamsResolved: map[hir.Node]bool{},
@@ -550,7 +553,6 @@ func (c *Checker) Diagnostics() base.Diagnostics { return c.diags }
 func (c *Checker) CheckModules(mods ...*hir.Module) {
 	c.checkModules(mods...)
 	c.checkDemandedPreludeBodies()
-	c.settleMoves(0)
 	c.completeTypeParamCopies()
 	c.reportNocopyTypeArgs()
 	c.updateEnumTags()
@@ -596,7 +598,6 @@ func (c *Checker) CheckProgram(prelude *hir.Module, mods []*hir.Module, program 
 	c.checkModules(program)
 	c.leaveScope()
 	c.checkDemandedPreludeBodies()
-	c.settleMoves(0)
 	c.completeTypeParamCopies()
 	c.reportNocopyTypeArgs()
 	c.updateEnumTags()
@@ -854,7 +855,6 @@ func (c *Checker) bindAt(span base.Span, b *Binding) {
 		c.errorAt(span, "symbol already defined: %s", b.Name)
 		return
 	}
-	c.bindingLoops[b] = c.loops
 	c.scope.bind(b)
 }
 
@@ -944,10 +944,16 @@ func (c *Checker) declareTypes(decls []hir.Decl) []TypeDecl {
 		switch d := d.(type) {
 		case *hir.Struct:
 			baseType = c.declareStruct(d)
+			if d.Nocopy {
+				c.info.Nocopy[baseType] = true
+			}
 		case *hir.Union:
 			c.checkSyncUnsafe(d, d.Sync, d.Unsafe, "union")
 			baseType = c.reg.New(d.Origin(), types.UnionType{Name: d.Name.Name, Variants: nil, TypeArgs: nil})
 			c.bindType(d.Name.Name, baseType, d)
+			if d.Nocopy {
+				c.info.Nocopy[baseType] = true
+			}
 		case *hir.Enum:
 			baseType = c.reg.New(d.Origin(), types.EnumType{
 				Name: d.Name.Name, Module: c.module, Backing: nil, Params: nil,
@@ -2437,14 +2443,11 @@ func (c *Checker) checkFunBody(d *hir.Fun) {
 		c.genericParams = append(c.genericParams, c.info.FunTypeParams[d])
 	}
 	// The body opens a scope of its own so a local may shadow a parameter.
-	pending := len(c.pendingMoves)
 	got, bodyOK := c.check(d.Body, sig.Return)
 	if bodyOK {
-		c.checkNocopyReturn(findLastExprOrBlock(d.Body))
+		c.checkNocopy(findLastExprOrBlock(d.Body))
 	}
-	// The parameters and every name the body declares are named only inside
-	// the body, so how often each one is named is known now.
-	c.settleMoves(pending)
+	c.settleMoves(d.Body)
 	if generic {
 		c.genericFun--
 		c.genericParams = c.genericParams[:len(c.genericParams)-1]

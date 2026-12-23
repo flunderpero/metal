@@ -124,6 +124,57 @@ type Fun struct {
 	NoescapeReturn bool
 	TailReturn     TailReturn
 	Origin         base.Origin
+	// The uses of a local that a move of a value has to answer for. Like the
+	// noescape flags they exist only for lifetime analysis: the emitted code
+	// does not depend on them.
+	MoveUses []MoveUse
+}
+
+// This record holds a use of a local that a move of a value has to answer for.
+//
+// The use may run once the value is gone, or the expression that moves the
+// value read it before and still holds it (Earlier).
+//
+//	let r = &conn
+//	send(conn)       -- MovedAt, of Moved `conn`
+//	r.close()        -- UsedAt, of User `r`
+//
+// A field of a local can move by itself. Path holds the fields that lead
+// from the local to it then, each after a dot:
+//
+//	send(pair.left)  -- Moved `pair`, Path ".left"
+//
+// The move is such a use too, because the value goes on with what it points
+// at (Self). User and Moved are the same local then.
+//
+// A value that the moving expression holds has no name. User is the local
+// that lowering made for it then (Held):
+//
+//	keep(conn.label(), conn)   -- UsedAt and User are of `conn.label()`
+//
+// A generic function may move a value only for some of its type arguments.
+// Such a move names the use that is to blame for it (AskedAt), and the
+// instance that this use asked for (Instance). The use is the first one,
+// coming from code that is not generic, that gives a function a type that
+// cannot be copied:
+//
+//	fun forward<T>(x T) void { send(x) }   -- a move in `forward<Conn>` only
+//	fun relay<T>(x T) void { forward(x) }  -- hands its own type on
+//	relay(Conn(3))                         -- AskedAt, of Instance `relay<Conn>`
+type MoveUse struct {
+	Moved   *Local
+	Path    string
+	MovedAt base.Span
+	User    *Local
+	UsedAt  base.Span
+	Earlier bool
+	Held    bool
+	Self    bool
+	// This field is nil for a move that the function makes whatever its type
+	// arguments are. It is also nil where nothing calls the code and no
+	// function got a type that cannot be copied, so no use is to blame.
+	Instance *Fun
+	AskedAt  base.Span
 }
 
 // The implicit return of a function body's last expression: where it is,

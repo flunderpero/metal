@@ -948,13 +948,15 @@ test.met:5:29: method holder.Holder<Int>.secret is not public
 
 **a nocopy value moves into a generic container and out again with `mem.replace`**
 
-`push` names `value` once, so the `Handle` moves into the stack, and so does
-`two`, which `main` names only where it pushes it. `pop` takes each one out of
-its slot with `mem.replace`, which leaves a `None` behind, so the handles come
-out in reverse order. Replacing the field of `b` hands back the old handle and
+`push` moves `value` into the stack, and `main` moves `two` into `push`. `pop`
+takes each one out of its slot with `mem.replace`, which leaves a `None`
+behind, so the handles come out in reverse order. Replacing the field of `b`
+hands back the old handle and
 leaves the new one in the field. `is_some`, `is_none`, `is_ok` and `is_err`
 only borrow, so `slot` and `res` are asked about while a handle is inside, and
-`mem.replace` still takes the handle out of `slot` afterwards.
+`mem.replace` still takes the handle out of `slot` afterwards. The last
+`mem.replace` gets its place from `pick(&mut seven)` and moves `eight` into it,
+so `was` is the 7 and `seven` holds the 8.
 
 ```metall
 use std.mem
@@ -987,6 +989,8 @@ struct Box { h Handle }
 
 fun take(h Handle) Int { h.id }
 
+fun pick(h &mut Handle) &mut Handle { h }
+
 fun main() void {
     let @a = Arena()
     mut s = Stack<Handle>.new(4, @a)
@@ -1009,6 +1013,11 @@ fun main() void {
     let res !Handle = Handle(6)
     DebugIntern.print_bool(res.is_ok())
     DebugIntern.print_bool(res.is_err())
+    mut seven = Handle(7)
+    let eight = Handle(8)
+    let was = mem.replace(pick(&mut seven), eight)
+    DebugIntern.print_int(take(was))
+    DebugIntern.print_int(seven.id)
 }
 ```
 
@@ -1022,4 +1031,107 @@ true
 true
 true
 false
+7
+8
+```
+
+**a nocopy value that was borrowed and changed through its name arrives where it is moved**
+
+Each number printed is a `Handle` that reached `take` or a `Box` after its
+name was used for something else first. `configured` changes `h` twice before
+it moves it. `picked` moves `h` in a branch that returns and borrows it
+otherwise. `refilled` moves `h`, assigns it again, and does both once more in
+every iteration of the loop. In `deferred` the `defer` moves `h` when the
+block is left, which is after `peek(&h)` ran. `wrap` borrows its `T` and then
+moves it into the `Box`. `parted` moves `p.left`, reads `p.right` while that
+field is gone, and moves `p.left` again once it has a new value.
+
+```metall
+nocopy struct Handle { id Int }
+
+struct Box<T> { v T }
+
+struct Pair {
+    left Handle
+    right Handle
+}
+
+fun Handle.bump(h &mut Handle) void {
+    h.id += 1
+}
+
+fun take(h Handle) Int { h.id }
+
+fun peek(h &Handle) Int { h.id }
+
+fun size_of<T>(v &T) Int { 1 }
+
+fun configured() Int {
+    mut h = Handle(1)
+    h.bump()
+    h.id = h.id + peek(&h)
+    take(h)
+}
+
+fun picked(c Bool) Int {
+    let h = Handle(5)
+    if c {
+        return take(h)
+    }
+    peek(&h) + 1
+}
+
+fun refilled() Int {
+    mut h = Handle(10)
+    mut sum = take(h)
+    h = Handle(20)
+    for i in 0..2 {
+        sum = sum + take(h)
+        h = Handle(30 + i)
+    }
+    sum + take(h)
+}
+
+fun deferred() Int {
+    mut sum = 0
+    {
+        let h = Handle(7)
+        defer { sum = sum + take(h) }
+        sum = sum + peek(&h) * 10
+    }
+    sum
+}
+
+fun wrap<T>(v T) Box<T> {
+    DebugIntern.print_int(size_of(&v))
+    Box(v)
+}
+
+fun parted() Int {
+    mut p = Pair(Handle(1), Handle(2))
+    let first = take(p.left) + peek(&p.right) * 10
+    p.left = Handle(3)
+    first + take(p.left) * 100
+}
+
+fun main() void {
+    DebugIntern.print_int(configured())
+    DebugIntern.print_int(picked(true))
+    DebugIntern.print_int(picked(false))
+    DebugIntern.print_int(refilled())
+    DebugIntern.print_int(deferred())
+    DebugIntern.print_int(wrap(Handle(9)).v.id)
+    DebugIntern.print_int(parted())
+}
+```
+
+```output
+4
+5
+6
+91
+77
+1
+9
+321
 ```

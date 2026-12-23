@@ -234,6 +234,52 @@ Fun(name="test.main",return=void,main=true)
       args[2]=BoolConst(value=true): Bool
 ```
 
+**An argument that a call holds while a later argument moves a nocopy name gets a local of its own**
+
+`conn.buf` is a slice, and `keep` gets it together with the value that moves
+out of `conn`. The slice is stored in `__f0` and the call loads `__f0`, so the
+slice has a local that can be asked what it points at.
+
+```metall module
+nocopy struct Conn { buf []U8 }
+
+fun keep(buf []U8, c Conn) void {}
+
+fun hand_on(conn Conn) void {
+    keep(conn.buf, conn)
+}
+```
+
+```mir
+Fun(name="test.keep",return=void)
+  params[0]=Local(name="buf",type=[]U8)
+  params[1]=Local(index=1,name="c",type=Conn)
+  locals[0]=Local(name="buf",type=[]U8)
+  locals[1]=Local(index=1,name="c",type=Conn)
+  body=Block(scope=true)
+
+Fun(name="test.hand_on",return=void)
+  params[0]=Local(name="conn",type=Conn)
+  locals[0]=Local(name="conn",type=Conn)
+  locals[1]=Local(index=1,name="__f0",type=[]U8)
+  body=Block(scope=true)
+    exprs[0]=Call(fun=test.keep)
+      args[0]=Block(): []U8
+        exprs[0]=Store()
+          place=LocalPlace(): []U8
+            local=Local(index=1,name="__f0",type=[]U8)
+          value=Load(): []U8
+            place=FieldPlace(): []U8
+              base=LocalPlace(): Conn
+                local=Local(name="conn",type=Conn)
+        exprs[1]=Load(): []U8
+          place=LocalPlace(): []U8
+            local=Local(index=1,name="__f0",type=[]U8)
+      args[1]=Load(): Conn
+        place=LocalPlace(): Conn
+          local=Local(name="conn",type=Conn)
+```
+
 ## Constants
 
 **A namespaced constant is inlined from its initializer**

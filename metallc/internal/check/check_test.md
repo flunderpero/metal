@@ -3357,9 +3357,9 @@ test.met:3:21: type mismatch: expected Str, got Int
 
 `Nope` does not exist, so `tag` has no type and no mismatch is reported for
 the argument that fills it. The rest of `store` is written independently of
-that typo: `h` is a `Handle` taken by value, `Handle` is `nocopy`, and passing
-it is a copy because `h` is read again afterwards. `missing_tag` is an
-expression of its own and is reported for the name it does not have.
+that typo: `h` is a `Handle` taken by value and `Handle` is `nocopy`, so
+passing `h` moves it and `h.id` on the next line is reported. `missing_tag` is
+an expression of its own and is reported for the name it does not have.
 
 ```metall module
 nocopy struct Handle { id Int }
@@ -3380,17 +3380,20 @@ test.met:3:25: unknown type: Nope
                             ^^^^
     
 
-test.met:7:11: cannot copy value of nocopy type test.Handle
-        let h = Handle(1)
-        store(h, missing_tag)
-              ^
-        DebugIntern.print_int(h.id)
-
 test.met:7:14: unknown identifier: missing_tag
         let h = Handle(1)
         store(h, missing_tag)
                  ^^^^^^^^^^^
         DebugIntern.print_int(h.id)
+
+test.met:8:27: `h` cannot be used: its value was moved
+        store(h, missing_tag)
+        DebugIntern.print_int(h.id)
+                              ^
+    }
+    test.met:7:11: moved here
+            store(h, missing_tag)
+                  ^
 ```
 
 **An unknown parameter type does not change how many parameters a function takes**
@@ -6513,10 +6516,11 @@ fun main() void {}
 A nocopy value has exactly one owner, so every use that would duplicate it is
 an error. Movement is not duplication: a value nothing else still owns may be
 handed on freely. A FRESH value (a construction, a call result) has no other
-owner yet. A PLACE (a name, a field read) is owned by whatever it was read
-out of, and reading it out again would leave two owners of one resource. A
-name that is named only once owns nothing after that one use, so the use
-hands its value on like a fresh value does.
+owner yet. A PLACE (a field read, an element, what a reference points at) is
+owned by whatever it was read out of, and reading it out again would leave
+two owners of one resource. A local name or a parameter owns its value. Using
+it by value moves the value out of it, like a fresh value is handed on. The
+name holds nothing afterwards, so using it again is an error.
 
 **A fresh nocopy value may be bound, passed, and stored**
 
@@ -6640,12 +6644,11 @@ test.met:14:15: cannot copy value of nocopy type test.Handle
         }
 ```
 
-**Binding a nocopy name to a second name is a copy**
+**Reading a nocopy name after binding it to a second name is an error**
 
-`h` is a place, owned by the binding it was read out of, and it is read again
-below, so `let h2 = h` would leave two owners of one `Handle`. That copy is
-the whole story: `h2` is still a name the rest of the function may use, so
-reading it below is not reported.
+`h.id` on the last line is an error. `let h2 = h` moves the `Handle` out of
+`h`, and the report shows that line as the place where the value went. `h2`
+owns the value now, so reading `h2.id` is fine.
 
 ```metall module
 nocopy struct Handle { id Int }
@@ -6658,22 +6661,26 @@ fun main() void {
 ```
 
 ```error
-test.met:5:14: cannot copy value of nocopy type test.Handle
-        let h = Handle(1)
+test.met:6:27: `h` cannot be used: its value was moved
         let h2 = h
-                 ^
         DebugIntern.print_int(h.id + h2.id)
+                              ^
+    }
+    test.met:5:14: moved here
+            let h2 = h
+                     ^
 ```
 
-**Passing, constructing, and capturing a nocopy place are all copies**
+**Every use of a nocopy name after its move is an error, whatever the use is**
 
-Each line names `h` where a second owner would be made, so each line is
-reported on its own, and `[h, h]` twice. The capture list still binds `h`
-inside the closure, so reading it in the body is not reported again.
+`take(h)` moves the `Handle` out of `h`. Each line after it uses `h` again and
+is reported on its own, `[h, h]` twice: a constructor argument, an array
+element, a receiver taken by value (`get`), a receiver that is only borrowed
+(`peek`), an argument of a generic function. Every report shows `take(h)` as
+the place where the value went, also after another by-value use in between.
 
-A receiver is an argument too: `get` takes its `self` by value and copies,
-`peek` borrows and does not. `id_of` copies whatever it is given, whichever
-type that turns out to be.
+A by-value capture is no move. It copies `h` into the closure, so it is
+reported as a copy.
 
 ```metall module
 nocopy struct Handle { id Int }
@@ -6701,29 +6708,32 @@ fun main() void {
 ```
 
 ```error
-test.met:15:32: cannot copy value of nocopy type test.Handle
-        let h = Handle(1)
-        DebugIntern.print_int(take(h))
-                                   ^
-        let w = Wrapper(h)
-
-test.met:16:21: cannot copy value of nocopy type test.Handle
+test.met:16:21: `h` cannot be used: its value was moved
         DebugIntern.print_int(take(h))
         let w = Wrapper(h)
                         ^
         let arr = [h, h]
+    test.met:15:32: moved here
+            DebugIntern.print_int(take(h))
+                                       ^
 
-test.met:17:16: cannot copy value of nocopy type test.Handle
+test.met:17:16: `h` cannot be used: its value was moved
         let w = Wrapper(h)
         let arr = [h, h]
                    ^
         let f = fun[h]() Int { h.id }
+    test.met:15:32: moved here
+            DebugIntern.print_int(take(h))
+                                       ^
 
-test.met:17:19: cannot copy value of nocopy type test.Handle
+test.met:17:19: `h` cannot be used: its value was moved
         let w = Wrapper(h)
         let arr = [h, h]
                       ^
         let f = fun[h]() Int { h.id }
+    test.met:15:32: moved here
+            DebugIntern.print_int(take(h))
+                                       ^
 
 test.met:18:17: cannot copy value of nocopy type test.Handle
         let arr = [h, h]
@@ -6731,25 +6741,40 @@ test.met:18:17: cannot copy value of nocopy type test.Handle
                     ^
         DebugIntern.print_int(h.get())
 
-test.met:19:27: cannot copy value of nocopy type test.Handle
+test.met:19:27: `h` cannot be used: its value was moved
         let f = fun[h]() Int { h.id }
         DebugIntern.print_int(h.get())
                               ^
         DebugIntern.print_int(h.peek())
+    test.met:15:32: moved here
+            DebugIntern.print_int(take(h))
+                                       ^
 
-test.met:21:33: cannot copy value of nocopy type test.Handle
+test.met:20:27: `h` cannot be used: its value was moved
+        DebugIntern.print_int(h.get())
+        DebugIntern.print_int(h.peek())
+                              ^
+        DebugIntern.print_int(id_of(h))
+    test.met:15:32: moved here
+            DebugIntern.print_int(take(h))
+                                       ^
+
+test.met:21:33: `h` cannot be used: its value was moved
         DebugIntern.print_int(h.peek())
         DebugIntern.print_int(id_of(h))
                                     ^
     }
+    test.met:15:32: moved here
+            DebugIntern.print_int(take(h))
+                                       ^
 ```
 
-**A nocopy name named only once hands its value on**
+**Using a nocopy name by value moves its value, whatever the use is**
 
-Each name below is named exactly once, so nothing reads it after that use and
-the value never has a second owner: bound to a second name, passed, stored in
-a struct, an array and a union, taken as a by-value receiver, assigned to a
-place, matched by value, unwrapped with `try`, and passed on by a parameter.
+Nothing is reported. Each name below owns a `Handle` and is used by value
+once, and no name is used after that: bound to a second name, passed, stored
+in a struct, an array and a union, taken as a by-value receiver, assigned to
+a place, matched by value, unwrapped with `try`, and passed on by a parameter.
 
 ```metall module
 nocopy struct Handle { id Int }
@@ -6795,13 +6820,41 @@ fun main() void {
 ```error
 ```
 
-**A nocopy name named anywhere else is copied where it is handed on**
+**A nocopy name can be borrowed, changed and read before it is moved**
 
-A borrow after the hand-off and a deferred read both name the value again, so
-`take(a)` and `take(b)` would leave it with a second owner. A use inside a
-loop runs once per round, so `take(c)` copies a name declared before the
-loop. `d` is declared inside the loop, a new name every round, and its one use
-hands it on.
+Nothing is reported. `h` is changed through `bump`, assigned a field, read
+and borrowed, and only then `take(h)` moves it. Nothing uses `h` after that.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun Handle.bump(h &mut Handle) void {
+    h.id += 1
+}
+
+fun peek(h &Handle) Int { h.id }
+
+fun take(h Handle) Int { h.id }
+
+fun main() void {
+    mut h = Handle(1)
+    h.bump()
+    h.id = h.id + peek(&h)
+    DebugIntern.print_int(take(h))
+}
+```
+
+```error
+```
+
+**Using a nocopy name is an error wherever its move may already have run**
+
+All three reports are about code that runs after a move. `peek(&a)` runs
+after `take(a)`. The `defer` runs when `main` ends, which is after `take(b)`,
+although it is written before it. `take(c)` runs once per iteration and `c` is
+declared before the loop, so the second iteration finds `c` moved by the
+first. `d` is declared inside the loop and gets a new `Handle` in every
+iteration, so `take(d)` is fine.
 
 ```metall module
 nocopy struct Handle { id Int }
@@ -6827,32 +6880,39 @@ fun main() void {
 ```
 
 ```error
-test.met:9:32: cannot copy value of nocopy type test.Handle
-        let a = Handle(1)
+test.met:10:33: `a` cannot be used: its value was moved
         DebugIntern.print_int(take(a))
-                                   ^
         DebugIntern.print_int(peek(&a))
+                                    ^
+        let b = Handle(2)
+    test.met:9:32: moved here
+            DebugIntern.print_int(take(a))
+                                       ^
 
-test.met:13:32: cannot copy value of nocopy type test.Handle
+test.met:12:41: `b` cannot be used: its value was moved
+        let b = Handle(2)
         defer { DebugIntern.print_int(peek(&b)) }
+                                            ^
         DebugIntern.print_int(take(b))
-                                   ^
-        let c = Handle(3)
+    test.met:13:32: moved here
+            DebugIntern.print_int(take(b))
+                                       ^
 
-test.met:16:36: cannot copy value of nocopy type test.Handle
+test.met:16:36: `c` cannot be moved here: an earlier iteration of the loop moved its value
         for i in 0..2 {
             DebugIntern.print_int(take(c))
                                        ^
             let d = Handle(4)
 ```
 
-**A generic body that names a by-value parameter once can take a nocopy type**
+**A generic body that moves a by-value parameter can take a nocopy type**
 
-`wrap` names `v` once, where it builds the `Box`, and `forward` names its `v`
-once, where it hands it to `wrap`. `or_else` names `o` once, where `try` takes
-its payload, and `fallback` once, where it returns it. None of them copies a
-`T`, so all take a `Res`. `twice` names `v` twice, so it is reported where
-`Res` is put in for its `T`.
+Only `twice(Res(2))` is reported. `wrap` moves `v` into the `Box`, and
+`forward` moves its `v` into `wrap`. `or_else` moves `o` where `try` takes its
+payload, and `fallback` where it returns it. None of them uses a parameter
+after its move, so none copies a `T` and all take a `Res`. `twice` uses `v` a
+second time. For a `T` that can be copied that is a copy, so `twice` itself is
+fine, and it is reported where `Res` is put in for its `T`.
 
 ```metall module
 nocopy struct Res { id Int }
@@ -6885,13 +6945,1503 @@ test.met:18:13: cannot copy value of nocopy type test.Res: twice copies its T at
         DebugIntern.print_int(b.v.id + e.id)
 ```
 
-**An unknown field or parameter type does not excuse copying a nocopy value**
+**A generic body that uses a by-value parameter after moving it cannot take a nocopy type**
 
-`Handle` is `nocopy`, so it can never be copied. `Pair(h, h)` copies `h`
-twice and `take(h, h)` copies it twice more, and all four are reported.
-`Nope` does not exist, which is an error about `Pair` and `take` and is
-reported at each mention, but it says nothing about `h`. What a value lands
-in cannot make handing it over stop being a copy.
+Only `late(Res(2))` is reported, with the place where `late` copies its `T`.
+`early` borrows `v` and then moves it into the `Box`, which every type allows.
+`late` moves `v` into the `Box` first and borrows it afterwards. For a `T`
+that can be copied the `Box` gets a copy and `v` still holds its value, so
+`late(3)` is fine. A `Res` cannot be copied.
+
+```metall module
+nocopy struct Res { id Int }
+
+struct Box<T> { v T }
+
+fun size_of<T>(v &T) Int { 1 }
+
+fun early<T>(v T) Box<T> {
+    DebugIntern.print_int(size_of(&v))
+    Box(v)
+}
+
+fun late<T>(v T) Box<T> {
+    let b = Box(v)
+    DebugIntern.print_int(size_of(&v))
+    b
+}
+
+fun main() void {
+    let a = early(Res(1))
+    let b = late(Res(2))
+    let c = late(3)
+    DebugIntern.print_int(a.v.id + b.v.id + c.v)
+}
+```
+
+```error
+test.met:20:13: cannot copy value of nocopy type test.Res: late copies its T at test.met:13:17
+        let a = early(Res(1))
+        let b = late(Res(2))
+                ^^^^^^^^^^^^
+        let c = late(3)
+```
+
+**A generic body that uses a `match` subject after an arm took its `T` cannot take a nocopy type**
+
+`twice(b)` is reported. The arm `case T v` takes the `T` out of `o`, and
+`count(&o)` uses `o` after that. With `Either<Bool>` that copies a `Bool`,
+which is fine. With `Either<Handle>` the `Handle` would have two owners. The
+arm before it takes an `Int` out of `o`, which can always be copied and does
+not change what the second arm does.
+
+```metall module
+nocopy struct Handle { id Int }
+
+union Either<T> = Int | T
+
+fun sink<T>(v T) Int { 2 }
+
+fun count<T>(o &Either<T>) Int { 3 }
+
+fun twice<T>(o Either<T>) Int {
+    match o {
+        case Int i: i
+        case T v: sink(v) + count(&o)
+    }
+}
+
+fun main() void {
+    let a Either<Bool> = true
+    let b Either<Handle> = Handle(1)
+    DebugIntern.print_int(twice(a) + twice(b))
+}
+```
+
+```error
+test.met:19:38: cannot copy value of nocopy type test.Handle: twice copies its T at test.met:12:16
+        let b Either<Handle> = Handle(1)
+        DebugIntern.print_int(twice(a) + twice(b))
+                                         ^^^^^^^^
+    }
+```
+
+**A nocopy name moved in one branch of an `if` cannot be used after the `if`**
+
+Only `peek(&h)` in `after` is reported. The branch that moves `h` may have
+run by then. In `either` the two branches never run together, so one may
+move `h` while the other borrows it. In `both` each branch moves `h`, and
+nothing uses it after the `if`.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun take(h Handle) Int { h.id }
+
+fun peek(h &Handle) Int { h.id }
+
+fun either(c Bool) Int {
+    let h = Handle(1)
+    if c {
+        take(h)
+    } else {
+        peek(&h)
+    }
+}
+
+fun both(c Bool) Int {
+    let h = Handle(2)
+    if c { take(h) } else { take(h) + 1 }
+}
+
+fun after(c Bool) Int {
+    let h = Handle(3)
+    if c {
+        DebugIntern.print_int(take(h))
+    }
+    peek(&h)
+}
+```
+
+```error
+test.met:26:11: `h` cannot be used: its value was moved
+        }
+        peek(&h)
+              ^
+    }
+    test.met:24:36: moved here
+                DebugIntern.print_int(take(h))
+                                           ^
+```
+
+**A branch that leaves does not move a nocopy name for the code after it**
+
+Nothing is reported. The branch in `returns` moves `h` and returns, so
+`peek(&h)` after the `if` only runs when the branch did not. In `jumps` the
+two branches that move `h` end in `continue` and `break`, and `h` is declared
+inside the loop, so the next iteration has a new one.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun take(h Handle) Int { h.id }
+
+fun peek(h &Handle) Int { h.id }
+
+fun returns(c Bool) Int {
+    let h = Handle(1)
+    if c {
+        return take(h)
+    }
+    peek(&h)
+}
+
+fun jumps() Int {
+    mut sum = 0
+    for i in 0..4 {
+        let h = Handle(i)
+        if i == 1 {
+            sum = sum + take(h)
+            continue
+        }
+        if i == 3 {
+            sum = sum + take(h)
+            break
+        }
+        sum = sum + peek(&h)
+    }
+    sum
+}
+```
+
+```error
+```
+
+**A `continue` after a move carries the move into the next iteration**
+
+Both uses of `h` are reported. `h` is declared before the loop. The branch
+moves it and jumps to the next iteration, which then either moves `h` a second
+time or borrows it.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun take(h Handle) Int { h.id }
+
+fun peek(h &Handle) Int { h.id }
+
+fun main() void {
+    let h = Handle(1)
+    mut sum = 0
+    for i in 0..2 {
+        if i == 0 {
+            sum = sum + take(h)
+            continue
+        }
+        sum = sum + peek(&h)
+    }
+    DebugIntern.print_int(sum)
+}
+```
+
+```error
+test.met:12:30: `h` cannot be moved here: an earlier iteration of the loop moved its value
+            if i == 0 {
+                sum = sum + take(h)
+                                 ^
+                continue
+
+test.met:15:27: `h` cannot be used: its value was moved
+            }
+            sum = sum + peek(&h)
+                              ^
+        }
+    test.met:12:30: moved here
+                    sum = sum + take(h)
+                                     ^
+```
+
+**A loop cannot move a nocopy name twice without assigning it in between**
+
+`take(h)` in `drain` and in `inner` is reported. The condition of the loop in
+`drain` runs before every iteration and moves `h` each time. In `inner` the
+outer loop declares `h` once per iteration, and the inner loop moves it
+twice. `refill` moves `h` in the loop body and assigns it again before the
+condition reads it, so `h` has a value in every iteration and after the loop.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun take(h Handle) Int { h.id }
+
+fun peek(h &Handle) Int { h.id }
+
+fun refill() Int {
+    mut h = Handle(1)
+    mut sum = 0
+    for peek(&h) < 4 {
+        let next = peek(&h) + 1
+        sum = sum + take(h)
+        h = Handle(next)
+    }
+    sum + take(h)
+}
+
+fun drain() Int {
+    let h = Handle(2)
+    mut n = 0
+    for take(h) > n {
+        n = n + 1
+    }
+    n
+}
+
+fun inner() Int {
+    mut sum = 0
+    for i in 0..2 {
+        let h = Handle(i)
+        for j in 0..2 {
+            sum = sum + take(h)
+        }
+    }
+    sum
+}
+```
+
+```error
+test.met:21:14: `h` cannot be moved here: an earlier iteration of the loop moved its value
+        mut n = 0
+        for take(h) > n {
+                 ^
+            n = n + 1
+
+test.met:32:30: `h` cannot be moved here: an earlier iteration of the loop moved its value
+            for j in 0..2 {
+                sum = sum + take(h)
+                                 ^
+            }
+```
+
+**Assigning a moved nocopy name gives it a value again**
+
+Only `h.id = 3` in `field` is reported. In `whole` each `h = Handle(...)`
+puts a new value into `h` after a move, so the uses after it are fine, also
+in the loop, where every iteration moves `h` and then assigns it again.
+Assigning a field of `h` puts no value into `h`.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun take(h Handle) Int { h.id }
+
+fun peek(h &Handle) Int { h.id }
+
+fun whole() Int {
+    mut h = Handle(1)
+    mut sum = take(h)
+    h = Handle(2)
+    sum = sum + peek(&h)
+    for i in 0..2 {
+        sum = sum + take(h)
+        h = Handle(3)
+    }
+    sum + take(h)
+}
+
+fun field() Int {
+    mut h = Handle(4)
+    let n = take(h)
+    h.id = 3
+    n
+}
+```
+
+```error
+test.met:22:5: `h` cannot be used: its value was moved
+        let n = take(h)
+        h.id = 3
+        ^
+        n
+    test.met:21:18: moved here
+            let n = take(h)
+                         ^
+```
+
+**A move on the right side of `and` may have run**
+
+Only `peek(&h)` in `after` is reported. `take(h)` runs when `c` is true, so
+`h` may be moved once the `if` is over. In `last` nothing uses `h` after the
+`and`.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun take(h Handle) Int { h.id }
+
+fun peek(h &Handle) Int { h.id }
+
+fun last(c Bool) Bool {
+    let h = Handle(1)
+    c and take(h) == 1
+}
+
+fun after(c Bool) Int {
+    let h = Handle(2)
+    if c and take(h) == 2 {
+        return 1
+    }
+    peek(&h)
+}
+```
+
+```error
+test.met:17:11: `h` cannot be used: its value was moved
+        }
+        peek(&h)
+              ^
+    }
+    test.met:14:19: moved here
+            if c and take(h) == 2 {
+                          ^
+```
+
+**A nocopy name cannot be used twice in one expression once the first use moved it**
+
+Both lines are reported. The operands of `+` run from left to right, so
+`take(h)` has moved `h` when `peek(&h)` or the second `take(h)` runs.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun take(h Handle) Int { h.id }
+
+fun peek(h &Handle) Int { h.id }
+
+fun main() void {
+    let h = Handle(1)
+    DebugIntern.print_int(take(h) + peek(&h))
+    let g = Handle(2)
+    DebugIntern.print_int(take(g) + take(g))
+}
+```
+
+```error
+test.met:9:43: `h` cannot be used: its value was moved
+        let h = Handle(1)
+        DebugIntern.print_int(take(h) + peek(&h))
+                                              ^
+        let g = Handle(2)
+    test.met:9:32: moved here
+            DebugIntern.print_int(take(h) + peek(&h))
+                                       ^
+
+test.met:11:42: `g` cannot be used: its value was moved
+        let g = Handle(2)
+        DebugIntern.print_int(take(g) + take(g))
+                                             ^
+    }
+    test.met:11:32: moved here
+            DebugIntern.print_int(take(g) + take(g))
+                                       ^
+```
+
+**A call cannot move a nocopy name after an earlier argument took a reference to it**
+
+`h` in `both(&h, h)` is reported. A call reads its arguments from left to
+right and hands all of them on together. `both` would get a reference to `h`
+next to the value that just moved out of `h`.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun both(r &Handle, h Handle) void {}
+
+fun main() void {
+    let h = Handle(1)
+    both(&h, h)
+}
+```
+
+```error
+test.met:7:14: `h` cannot be moved: an earlier part of the same expression may point at it
+        let h = Handle(1)
+        both(&h, h)
+                 ^
+    }
+    test.met:7:10: held here
+            both(&h, h)
+                 ^^
+```
+
+**A nocopy name cannot be moved inside a later argument of a call that took a reference to it**
+
+`h` in `wrap(h)` is reported. `both` has read `&h` by the time `wrap(h)` moves
+`h`.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun both(r &Handle, h Handle) void {}
+
+fun wrap(h Handle) Handle { h }
+
+fun main() void {
+    let h = Handle(1)
+    both(&h, wrap(h))
+}
+```
+
+```error
+test.met:9:19: `h` cannot be moved: an earlier part of the same expression may point at it
+        let h = Handle(1)
+        both(&h, wrap(h))
+                      ^
+    }
+    test.met:9:10: held here
+            both(&h, wrap(h))
+                 ^^
+```
+
+**A nocopy name cannot be moved inside a block that is a later argument of a call that took a reference to it**
+
+`h` in `let moved = h` is reported. `both` has read `&h` by the time the block
+moves `h`.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun both(r &Handle, h Handle) void {}
+
+fun main() void {
+    let h = Handle(1)
+    both(&h, {
+        let moved = h
+        moved
+    })
+}
+```
+
+```error
+test.met:8:21: `h` cannot be moved: an earlier part of the same expression may point at it
+        both(&h, {
+            let moved = h
+                        ^
+            moved
+    test.met:7:10: held here
+            both(&h, {
+                 ^^
+```
+
+**A struct construction cannot move a nocopy name after an earlier field took a reference to it**
+
+`h` in `Pair(&h, h)` is reported. The `Pair` would hold a reference to `h`
+next to the value that moved out of `h`.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Pair {
+    r &Handle
+    h Handle
+}
+
+fun main() void {
+    let h = Handle(1)
+    let pair = Pair(&h, h)
+}
+```
+
+```error
+test.met:10:25: `h` cannot be moved: an earlier part of the same expression may point at it
+        let h = Handle(1)
+        let pair = Pair(&h, h)
+                            ^
+    }
+    test.met:10:21: held here
+            let pair = Pair(&h, h)
+                            ^^
+```
+
+**A method call cannot move the nocopy name it is called on**
+
+`h` in `h.send_to(h)` is reported. `h.send_to` hands a reference to `h` to the
+method, and the argument moves `h`.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun Handle.send_to(h &Handle, other Handle) void {}
+
+fun main() void {
+    let h = Handle(1)
+    h.send_to(h)
+}
+```
+
+```error
+test.met:7:15: `h` cannot be moved: an earlier part of the same expression may point at it
+        let h = Handle(1)
+        h.send_to(h)
+                  ^
+    }
+    test.met:7:5: held here
+            h.send_to(h)
+            ^^^^^^^^^
+```
+
+**An expression can move a nocopy name after an earlier part read a plain value out of it**
+
+Nothing is reported. `a.id` and `peek(&b)` are `Int`s. An `Int` cannot point
+at anything, so `a` and `b` can move later in the same call.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun peek(h &Handle) Int { h.id }
+
+fun both(id Int, h Handle) void {}
+
+fun main() void {
+    let a = Handle(1)
+    both(a.id, a)
+    let b = Handle(2)
+    both(peek(&b), b)
+}
+```
+
+```error
+```
+
+**An expression can move a nocopy name after an earlier part read a struct of plain values out of it**
+
+Nothing is reported. `h.spot()` is a `Spot` of two `Int`s, and such a struct
+cannot point at `h`.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Spot {
+    x Int
+    y Int
+}
+
+fun Handle.spot(h &Handle) Spot { Spot(h.id, h.id) }
+
+fun place(spot Spot, h Handle) void {}
+
+fun main() void {
+    let h = Handle(1)
+    place(h.spot(), h)
+}
+```
+
+```error
+```
+
+**A method that takes a plain value can take the nocopy name that the value was read out of**
+
+Nothing is reported. `Tag.plus` takes its `Tag` by value, so `h.tag.plus(h)`
+holds a copy of two `Int`s while it moves `h`.
+
+```metall module
+struct Tag {
+    x Int
+    y Int
+}
+
+nocopy struct Handle { tag Tag }
+
+fun Tag.plus(t Tag, h Handle) void {}
+
+fun main() void {
+    let h = Handle(Tag(1, 2))
+    h.tag.plus(h)
+}
+```
+
+```error
+```
+
+**A method that borrows a field of a nocopy name cannot take that name**
+
+`h` in `h.tag.merge(h)` is reported. `Tag.merge` takes a `&Tag`, so the call
+holds a reference into `h` while it moves `h`.
+
+```metall module
+struct Tag {
+    x Int
+    y Int
+}
+
+nocopy struct Handle { tag Tag }
+
+fun Tag.merge(t &Tag, h Handle) void {}
+
+fun main() void {
+    let h = Handle(Tag(1, 2))
+    h.tag.merge(h)
+}
+```
+
+```error
+test.met:12:17: `h` cannot be moved: an earlier part of the same expression may point at it
+        let h = Handle(Tag(1, 2))
+        h.tag.merge(h)
+                    ^
+    }
+    test.met:12:5: held here
+            h.tag.merge(h)
+            ^^^^^^^^^^^
+```
+
+**A generic body that moves its `T` while an earlier part of the expression may point at it cannot take a nocopy type**
+
+`twice(Handle(1))` is reported. `both(&x, x)` holds `&x` while it takes `x`.
+For an `Int` it takes a copy, so `twice(5)` is fine. A `Handle` cannot be
+copied.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun both<T>(r &T, x T) Int { 1 }
+
+fun twice<T>(x T) Int {
+    both(&x, x)
+}
+
+fun main() void {
+    DebugIntern.print_int(twice(5))
+    DebugIntern.print_int(twice(Handle(1)))
+}
+```
+
+```error
+test.met:11:27: cannot copy value of nocopy type test.Handle: twice copies its T at test.met:6:14
+        DebugIntern.print_int(twice(5))
+        DebugIntern.print_int(twice(Handle(1)))
+                              ^^^^^^^^^^^^^^^^
+    }
+```
+
+**A `defer` cannot use a nocopy name that is moved before the `defer` runs**
+
+Both `defer` lines are reported. A `defer` runs when its block is left. In
+`passed` that is after `take(h)`. In `returned` it is after `h` was moved out
+as the result. The `defer` in `unrelated` does not use `h`, so returning `h`
+is fine.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun take(h Handle) Int { h.id }
+
+fun peek(h &Handle) Int { h.id }
+
+fun passed() Int {
+    let h = Handle(1)
+    defer { DebugIntern.print_int(peek(&h)) }
+    take(h)
+}
+
+fun returned() Handle {
+    let h = Handle(2)
+    defer { DebugIntern.print_int(peek(&h)) }
+    h
+}
+
+fun unrelated() Handle {
+    mut h = Handle(3)
+    defer { DebugIntern.print_int(0) }
+    h.id = 4
+    h
+}
+```
+
+```error
+test.met:9:41: `h` cannot be used: its value was moved
+        let h = Handle(1)
+        defer { DebugIntern.print_int(peek(&h)) }
+                                            ^
+        take(h)
+    test.met:10:10: moved here
+            take(h)
+                 ^
+
+test.met:15:41: `h` cannot be used: its value was moved
+        let h = Handle(2)
+        defer { DebugIntern.print_int(peek(&h)) }
+                                            ^
+        h
+    test.met:16:5: moved here
+            h
+            ^
+```
+
+**A `defer` that moves a nocopy name moves it when its block is left**
+
+Only `peek(&h)` in `outer` is reported. In `own` the `defer` moves the `h`
+of its own block after `peek(&h)` ran, and nothing can use `h` once the block
+is left. In `outer` the inner block ends before `peek(&h)`, and its `defer`
+has moved `h` by then.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun take(h Handle) Int { h.id }
+
+fun peek(h &Handle) Int { h.id }
+
+fun own() Int {
+    mut sum = 0
+    {
+        let h = Handle(1)
+        defer { sum = sum + take(h) }
+        sum = sum + peek(&h)
+    }
+    sum
+}
+
+fun outer() Int {
+    let h = Handle(2)
+    {
+        defer { DebugIntern.print_int(take(h)) }
+    }
+    peek(&h)
+}
+```
+
+```error
+test.met:22:11: `h` cannot be used: its value was moved
+        }
+        peek(&h)
+              ^
+    }
+    test.met:20:44: moved here
+                defer { DebugIntern.print_int(take(h)) }
+                                                   ^
+```
+
+**A `try` that fails runs the `defer`s with whatever was moved before it**
+
+Only the `defer` in `leaves` is reported. `try o` returns from the function
+when `o` is `None`. The `defer` runs then, after `take(h)` and before `h` gets
+a new value on the next line. In `refilled` the new value is assigned before
+the `try`, so `h` has a value on every way out of the function.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun take(h Handle) Int { h.id }
+
+fun peek(h &Handle) Int { h.id }
+
+fun leaves(o ?Int) ?Int {
+    mut h = Handle(1)
+    defer { DebugIntern.print_int(peek(&h)) }
+    let n = take(h)
+    let m = try o
+    h = Handle(2)
+    n + m
+}
+
+fun refilled(o ?Int) ?Int {
+    mut h = Handle(3)
+    defer { DebugIntern.print_int(peek(&h)) }
+    let n = take(h)
+    h = Handle(4)
+    let m = try o
+    n + m
+}
+```
+
+```error
+test.met:9:41: `h` cannot be used: its value was moved
+        mut h = Handle(1)
+        defer { DebugIntern.print_int(peek(&h)) }
+                                            ^
+        let n = take(h)
+    test.met:10:18: moved here
+            let n = take(h)
+                         ^
+```
+
+**The `else` of a `try` cannot use a nocopy name that the subject moved**
+
+Only `peek(&h)` in `failed` is reported. `open(h)` has moved `h` whether it
+fails or not, and the `else` runs after it. In `bound` the name `h` is what
+`try` takes out of `found`. It is borrowed and then moved, which is fine.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun take(h Handle) Int { h.id }
+
+fun peek(h &Handle) Int { h.id }
+
+fun open(h Handle) !Int { h.id }
+
+fun failed() Int {
+    let h = Handle(1)
+    let n = try open(h) else {
+        return peek(&h)
+    }
+    n
+}
+
+fun bound(found ?Handle) Int {
+    let h = try found else { return 0 }
+    peek(&h) + take(h)
+}
+```
+
+```error
+test.met:12:22: `h` cannot be used: its value was moved
+        let n = try open(h) else {
+            return peek(&h)
+                         ^
+        }
+    test.met:11:22: moved here
+            let n = try open(h) else {
+                             ^
+```
+
+**A `match` or `try` that takes a nocopy payload by value moves its subject**
+
+Both borrows of `found` after the payload was taken are reported. In `known`
+the subject is borrowed before the `match`, which is fine. A `match` on
+`&found` binds a reference and takes nothing, so `borrowed` may go on using
+`found`.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun take(h Handle) Int { h.id }
+
+fun has(o &?Handle) Bool {
+    match o {
+        case Handle &h: true
+        case None: false
+    }
+}
+
+fun known(found ?Handle) Int {
+    let there = has(&found)
+    match found {
+        case Handle h: if there { take(h) } else { 0 }
+        case None: 0
+    }
+}
+
+fun matched(found ?Handle) Bool {
+    let n = match found {
+        case Handle h: take(h)
+        case None: 0
+    }
+    DebugIntern.print_int(n)
+    has(&found)
+}
+
+fun tried(found ?Handle) Bool {
+    let h = try found else { return false }
+    DebugIntern.print_int(take(h))
+    has(&found)
+}
+
+fun borrowed(found ?Handle) Bool {
+    let n = match &found {
+        case Handle &h: h.id
+        case None: 0
+    }
+    DebugIntern.print_int(n)
+    has(&found)
+}
+```
+
+```error
+test.met:26:10: `found` cannot be used: its value was moved
+        DebugIntern.print_int(n)
+        has(&found)
+             ^^^^^
+    }
+    test.met:21:19: moved here
+            let n = match found {
+                          ^^^^^
+
+test.met:32:10: `found` cannot be used: its value was moved
+        DebugIntern.print_int(take(h))
+        has(&found)
+             ^^^^^
+    }
+    test.met:30:17: moved here
+            let h = try found else { return false }
+                        ^^^^^
+```
+
+**A nocopy name moved in one arm of a `when` or a `match` cannot be used after it**
+
+`peek(&h)` after the `when` in `chosen` and after the `match` in `matched` is
+reported, because the arm that moves `h` may have run. In `every` each arm
+moves `h` and nothing uses it afterwards, which is fine. The name that an arm
+binds follows the same rule inside its arm: `twice` moves `h` and then borrows
+it.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun take(h Handle) Int { h.id }
+
+fun peek(h &Handle) Int { h.id }
+
+fun chosen(n Int) Int {
+    let h = Handle(1)
+    let m = when n {
+        case 1: take(h)
+        else: 0
+    }
+    m + peek(&h)
+}
+
+fun matched(o ?Int) Int {
+    let h = Handle(2)
+    let m = match o {
+        case Int i: i + take(h)
+        case None: 0
+    }
+    m + peek(&h)
+}
+
+fun every(o ?Int) Int {
+    let h = Handle(3)
+    match o {
+        case Int i: i + take(h)
+        case None: take(h)
+    }
+}
+
+fun twice(o ?Handle) Int {
+    match o {
+        case Handle h: take(h) + peek(&h)
+        case None: 0
+    }
+}
+```
+
+```error
+test.met:13:15: `h` cannot be used: its value was moved
+        }
+        m + peek(&h)
+                  ^
+    }
+    test.met:10:22: moved here
+                case 1: take(h)
+                             ^
+
+test.met:22:15: `h` cannot be used: its value was moved
+        }
+        m + peek(&h)
+                  ^
+    }
+    test.met:19:30: moved here
+                case Int i: i + take(h)
+                                     ^
+
+test.met:35:40: `h` cannot be used: its value was moved
+        match o {
+            case Handle h: take(h) + peek(&h)
+                                           ^
+            case None: 0
+    test.met:35:29: moved here
+                case Handle h: take(h) + peek(&h)
+                                    ^
+```
+
+**A `match` arm that binds a nocopy payload cannot use the name it took the payload from**
+
+`count(&o)` is reported. `case Handle h` moves the `Handle` out of `o` into
+`h`, so `o` has no value in that arm.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun take(h Handle) Int { h.id }
+
+fun count(o &?Handle) Int { 1 }
+
+fun taken(o ?Handle) Int {
+    match o {
+        case Handle h: take(h) + count(&o)
+        case None: 0
+    }
+}
+```
+
+```error
+test.met:9:41: `o` cannot be used: its value was moved
+        match o {
+            case Handle h: take(h) + count(&o)
+                                            ^
+            case None: 0
+    test.met:8:11: moved here
+            match o {
+                  ^
+```
+
+**An `else` arm that binds a nocopy payload cannot use the name it took the payload from**
+
+`count(&o)` is reported. `else h` moves the `Handle` out of `o` into `h`, the
+same as `case Handle h` would.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun take(h Handle) Int { h.id }
+
+fun count(o &?Handle) Int { 1 }
+
+fun rest(o ?Handle) Int {
+    match o {
+        case None: 0
+        else h: take(h) + count(&o)
+    }
+}
+```
+
+```error
+test.met:10:34: `o` cannot be used: its value was moved
+            case None: 0
+            else h: take(h) + count(&o)
+                                     ^
+        }
+    test.met:8:11: moved here
+            match o {
+                  ^
+```
+
+**A `match` arm that binds nothing can still use the nocopy name**
+
+Nothing is reported. `case None` takes nothing out of `o`, so `o` still has
+its value in that arm.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun take(h Handle) Int { h.id }
+
+fun count(o &?Handle) Int { 1 }
+
+fun untaken(o ?Handle) Int {
+    match o {
+        case Handle h: take(h)
+        case None: count(&o)
+    }
+}
+```
+
+```error
+```
+
+**A nocopy name can be used after a `match` whose arms bind nothing**
+
+Nothing is reported. `case Handle` has no name for the payload, so the
+`Handle` stays in `o`.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun count(o &?Handle) Int { 1 }
+
+fun unbound(o ?Handle) Int {
+    let n = match o {
+        case Handle: 1
+        case None: 0
+    }
+    n + count(&o)
+}
+```
+
+```error
+```
+
+**A guard can read the nocopy name before its arm takes the payload**
+
+Nothing is reported. The guard `count(&o) > 5` runs before `case Handle h`
+moves the `Handle` out of `o`.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun take(h Handle) Int { h.id }
+
+fun count(o &?Handle) Int { 1 }
+
+fun guarded(o ?Handle) Int {
+    match o {
+        case Handle h if count(&o) > 5: take(h)
+        case Handle h: take(h) + 1
+        case None: 0
+    }
+}
+```
+
+```error
+```
+
+**A `match` arm cannot take the payload after a guard moved the nocopy name**
+
+The subject `o` is reported. The guard `eat(o) > 5` moves `o` as a whole, and
+`case Handle h` after it would take the `Handle` out of `o` once more.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun take(h Handle) Int { h.id }
+
+fun eat(o ?Handle) Int { 2 }
+
+fun eaten(o ?Handle) Int {
+    match o {
+        case None if eat(o) > 5: 1
+        case Handle h: take(h)
+        case None: 0
+    }
+}
+```
+
+```error
+test.met:8:11: `o` cannot be used: its value was moved
+    fun eaten(o ?Handle) Int {
+        match o {
+              ^
+            case None if eat(o) > 5: 1
+    test.met:9:26: moved here
+                case None if eat(o) > 5: 1
+                                 ^
+```
+
+**A match guard cannot move the nocopy value its arm binds**
+
+`take(h)` in the guard is reported. When the guard is false the next arm
+binds the same `Handle`, so the guard and that arm would both own it. The
+guard of the arm in `borrows` only borrows `h`, which is fine.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun take(h Handle) Int { h.id }
+
+fun peek(h &Handle) Int { h.id }
+
+fun moves(found ?Handle) Int {
+    match found {
+        case Handle h if take(h) > 5: 1
+        case Handle h: take(h)
+        case None: 0
+    }
+}
+
+fun borrows(found ?Handle) Int {
+    match found {
+        case Handle h if peek(&h) > 5: 1
+        case Handle h: take(h)
+        case None: 0
+    }
+}
+```
+
+```error
+test.met:9:31: `h` cannot be moved in a match guard: an arm after it takes the same value when the guard fails
+        match found {
+            case Handle h if take(h) > 5: 1
+                                  ^
+            case Handle h: take(h)
+```
+
+**The `else` of a `try` that binds nothing can still use the nocopy name**
+
+Nothing is reported. `try o` takes the `Handle` out of `o` only where it
+yields it. The `else` has no name and takes nothing, so `o` still has its
+value there and `park(o)` can move it.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun take(h Handle) void {}
+
+fun park(o ?Handle) void {}
+
+fun tried(o ?Handle) void {
+    let h = try o else {
+        park(o)
+        return void
+    }
+    take(h)
+}
+```
+
+```error
+```
+
+**The `else` of a `try` that binds a nocopy payload cannot use the name it took the payload from**
+
+`count(&r)` is reported. `else h` moves the `Handle` out of `r` into `h`, so
+`r` has no value in the `else`.
+
+```metall module
+nocopy struct Handle { id Int }
+
+union Reply = Int | Handle
+
+fun take(h Handle) void {}
+
+fun count(r &Reply) void {}
+
+fun tried(r Reply) Int {
+    let n = try r else h {
+        take(h)
+        count(&r)
+        return 0
+    }
+    n
+}
+```
+
+```error
+test.met:12:16: `r` cannot be used: its value was moved
+            take(h)
+            count(&r)
+                   ^
+            return 0
+    test.met:10:17: moved here
+            let n = try r else h {
+                        ^
+```
+
+**A nocopy name can be used after a `try` that took a plain value out of it**
+
+Nothing is reported. `try r` yields the `Int`, which is a copy. Only `else h`
+takes the `Handle` out of `r`, and the `else` returns. So `r` still has its
+value at `count(&r)`.
+
+```metall module
+nocopy struct Handle { id Int }
+
+union Reply = Int | Handle
+
+fun take(h Handle) void {}
+
+fun count(r &Reply) void {}
+
+fun tried(r Reply) Int {
+    let n = try r else h {
+        take(h)
+        return 0
+    }
+    count(&r)
+    n
+}
+```
+
+```error
+```
+
+**A nocopy name can be used after a `try` without `else` that took a plain value out of it**
+
+Nothing is reported. `try r` yields the `Int`, which is a copy. Where `r`
+holds a `Handle`, the `try` hands it to the caller and `tried` ends there. So
+`r` still has its value at `count(&r)`.
+
+```metall module
+nocopy struct Handle { id Int }
+
+union Reply = Int | Handle
+
+fun count(r &Reply) void {}
+
+fun tried(r Reply) Reply {
+    let n = try r
+    count(&r)
+    n
+}
+```
+
+```error
+```
+
+**A `defer` cannot use a nocopy name after a failed `try` handed its payload to the caller**
+
+`count(&r)` in the `defer` is reported. Where `r` holds a `Handle`, `try r`
+moves it out of `r` to the caller. The `defer` runs after that.
+
+```metall module
+nocopy struct Handle { id Int }
+
+union Reply = Int | Handle
+
+fun count(r &Reply) void {}
+
+fun tried(r Reply) Reply {
+    defer { count(&r) }
+    let n = try r
+    n
+}
+```
+
+```error
+test.met:8:20: `r` cannot be used: its value was moved
+    fun tried(r Reply) Reply {
+        defer { count(&r) }
+                       ^
+        let n = try r
+    test.met:9:17: moved here
+            let n = try r
+                        ^
+```
+
+**A closure cannot capture a reference to a nocopy name that was moved**
+
+The capture `&h` in `main` is reported, because `take(h)` has moved `h` when
+the closure is made. A closure body follows the rule like a function body:
+`twice` moves its parameter `g` and then borrows it, which is reported inside
+the closure. The closure passed to `apply` does the same. It leaves out its
+types, which `apply` fills in.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun take(h Handle) Int { h.id }
+
+fun peek(h &Handle) Int { h.id }
+
+fun apply(f fun(Handle) Int, h Handle) Int { f(h) }
+
+fun main() void {
+    let h = Handle(1)
+    let n = take(h)
+    let read = fun[&h]() Int { h.id }
+    let twice = fun(g Handle) Int {
+        let m = take(g)
+        m + peek(&g)
+    }
+    let inferred = apply(fun(g) {
+        let m = take(g)
+        m + peek(&g)
+    }, Handle(3))
+    DebugIntern.print_int(n + read() + twice(Handle(2)) + inferred)
+}
+```
+
+```error
+test.met:12:20: `h` cannot be used: its value was moved
+        let n = take(h)
+        let read = fun[&h]() Int { h.id }
+                       ^^
+        let twice = fun(g Handle) Int {
+    test.met:11:18: moved here
+            let n = take(h)
+                         ^
+
+test.met:15:19: `g` cannot be used: its value was moved
+            let m = take(g)
+            m + peek(&g)
+                      ^
+        }
+    test.met:14:22: moved here
+                let m = take(g)
+                             ^
+
+test.met:19:19: `g` cannot be used: its value was moved
+            let m = take(g)
+            m + peek(&g)
+                      ^
+        }, Handle(3))
+    test.met:18:22: moved here
+                let m = take(g)
+                             ^
+```
+
+**Using a nocopy name after its move is an error in a statement outside a function**
+
+`h.id` is reported. `let g = h` has moved `h`.
+
+```metall
+{
+    nocopy struct Handle { id Int }
+    let h = Handle(1)
+    let g = h
+    h.id + g.id
+}
+```
+
+```error
+test.met:5:5: `h` cannot be used: its value was moved
+        let g = h
+        h.id + g.id
+        ^
+    }
+    test.met:4:13: moved here
+            let g = h
+                    ^
+```
+
+**A block can end in a nocopy local that it used before**
+
+Nothing is reported. The block changes `t` and then moves it out as its
+value, which `h` takes over.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun Handle.bump(h &mut Handle) void {
+    h.id += 1
+}
+
+fun take(h Handle) Int { h.id }
+
+fun main() void {
+    let h = {
+        mut t = Handle(1)
+        t.bump()
+        t
+    }
+    DebugIntern.print_int(take(h))
+}
+```
+
+```error
+```
+
+**A nocopy module constant is copied, not moved**
+
+`take(shared)` is reported as a copy. `shared` outlives every function that
+reads it, so no function can take its value away.
+
+```metall module
+nocopy struct Handle { id Int }
+
+let shared = Handle(1)
+
+fun take(h Handle) Int { h.id }
+
+fun main() void {
+    DebugIntern.print_int(take(shared))
+}
+```
+
+```error
+test.met:8:32: cannot copy value of nocopy type test.Handle
+    fun main() void {
+        DebugIntern.print_int(take(shared))
+                                   ^^^^^^
+    }
+```
+
+**An unknown field or parameter type does not excuse using a nocopy value after its move**
+
+`Handle` is `nocopy`. The first `h` in `Pair(h, h)` moves it, so the second
+`h` and both in `take(h, h)` are reported. `Nope` does not exist, which is an
+error about `Pair` and `take` and is reported at each mention, but it says
+nothing about `h`. What a value lands in cannot make handing it over stop
+being a move.
 
 ```metall module
 nocopy struct Handle { id Int }
@@ -6935,37 +8485,40 @@ test.met:8:20: unknown type: Nope
                        ^^^^
     
 
-test.met:12:18: cannot copy value of nocopy type test.Handle
-        let h = Handle(1)
-        let p = Pair(h, h)
-                     ^
-        take(h, h)
-
-test.met:12:21: cannot copy value of nocopy type test.Handle
+test.met:12:21: `h` cannot be used: its value was moved
         let h = Handle(1)
         let p = Pair(h, h)
                         ^
         take(h, h)
+    test.met:12:18: moved here
+            let p = Pair(h, h)
+                         ^
 
-test.met:13:10: cannot copy value of nocopy type test.Handle
+test.met:13:10: `h` cannot be used: its value was moved
         let p = Pair(h, h)
         take(h, h)
              ^
     }
+    test.met:12:18: moved here
+            let p = Pair(h, h)
+                         ^
 
-test.met:13:13: cannot copy value of nocopy type test.Handle
+test.met:13:13: `h` cannot be used: its value was moved
         let p = Pair(h, h)
         take(h, h)
                 ^
     }
+    test.met:12:18: moved here
+            let p = Pair(h, h)
+                         ^
 ```
 
 **A struct or union that holds a nocopy value is nocopy too**
 
 `Wrapper` has a `Handle` field and `Resource` has a `Handle` variant, so both
-are nocopy without saying so. `w` and `r` are read again on the last line, so
-`let w2 = w` and `let r2 = r` are two separate copies and each is reported.
-`w2` and `r2` are still usable names, so reading them adds nothing.
+are nocopy without saying so. `let w2 = w` and `let r2 = r` move them, so
+reading `w` and borrowing `r` on the last line are both reported. `w2` and
+`r2` own the values now, so using them is fine.
 
 ```metall module
 nocopy struct Handle { id Int }
@@ -6986,24 +8539,31 @@ fun main() void {
 ```
 
 ```error
-test.met:11:14: cannot copy value of nocopy type test.Wrapper
-        let w = Wrapper(Handle(1))
-        let w2 = w
-                 ^
-        let r = Resource(1)
-
-test.met:13:14: cannot copy value of nocopy type test.Resource
-        let r = Resource(1)
+test.met:14:27: `w` cannot be used: its value was moved
         let r2 = r
-                 ^
         DebugIntern.print_int(w.h.id + w2.h.id + peek(&r) + peek(&r2))
+                              ^
+    }
+    test.met:11:14: moved here
+            let w2 = w
+                     ^
+
+test.met:14:52: `r` cannot be used: its value was moved
+        let r2 = r
+        DebugIntern.print_int(w.h.id + w2.h.id + peek(&r) + peek(&r2))
+                                                       ^
+    }
+    test.met:13:14: moved here
+            let r2 = r
+                     ^
 ```
 
 **Returning a nocopy read through a reference is a copy, returning a local is not**
 
-The frame is going away, so handing out a whole local transfers the only
-ownership there was. Reading one out through a reference does not, because
-whatever the reference points at stays alive and keeps owning the value.
+Only `r.*` in `dup` is reported. Returning the local `h` moves it out of
+`give`, like any by-value use of a name. Reading a value out through a
+reference does not move it, because whatever the reference points at goes on
+owning the value.
 
 ```metall module
 nocopy struct Handle { id Int }
@@ -7222,7 +8782,9 @@ fun main() void {
 ```error
 ```
 
-**A nocopy binding may not be assigned from a name that is read again**
+**Reading a nocopy name after assigning it to another name is an error**
+
+`h = a` moves the `Handle` out of `a`, so `a.id` is reported.
 
 ```metall module
 nocopy struct Handle { id Int }
@@ -7235,14 +8797,19 @@ fun foo() void {
 ```
 
 ```error
-test.met:5:9: cannot copy value of nocopy type test.Handle
-        mut h = Handle(2)
+test.met:6:27: `a` cannot be used: its value was moved
         h = a
-            ^
         DebugIntern.print_int(a.id + h.id)
+                              ^
+    }
+    test.met:5:9: moved here
+            h = a
+                ^
 ```
 
-**Wrapping a nocopy name into a union is a copy when the name is read again**
+**Reading a nocopy name after wrapping it into a union is an error**
+
+`Resource(h)` moves the `Handle` out of `h`, so `h.id` is reported.
 
 ```metall module
 nocopy struct Handle { id Int }
@@ -7255,20 +8822,25 @@ fun foo() void {
 ```
 
 ```error
-test.met:5:22: cannot copy value of nocopy type test.Handle
-        let h = Handle(1)
+test.met:6:27: `h` cannot be used: its value was moved
         let r = Resource(h)
-                         ^
         DebugIntern.print_int(h.id)
+                              ^
+    }
+    test.met:5:22: moved here
+            let r = Resource(h)
+                             ^
 ```
 
-**Binding a nocopy payload by value copies it out of a subject that keeps it**
+**Binding a nocopy payload by value is a copy out of a place and a move out of a name**
 
-Each `h` takes a `Handle` out of the value it is bound from, while that value
-goes on holding it: what `r` points at, the field `b.maybe`, the local `maybe`
-that is read again afterwards. In `from_try` the `else` binds the `Handle`
-that `try` leaves behind in what `r` points at. `borrow` binds a reference
-instead, which is no copy.
+Each `h` takes a `Handle` out of the value it is bound from. What `r` points
+at and the field `b.maybe` go on holding that `Handle`, so those two bindings
+are copies. In `from_try` the `else` binds the `Handle` that `try` leaves
+behind in what `r` points at, which is a copy too. The local `maybe` in
+`from_local` owns its value, so the first `match` moves it, and the second
+`match` is reported for using `maybe` after that. `borrow` binds a reference
+instead, which takes nothing.
 
 ```metall module
 nocopy struct Handle { id Int }
@@ -7333,11 +8905,14 @@ test.met:19:14: cannot copy value of nocopy type test.Handle
                  ^
         }
 
-test.met:26:21: cannot copy value of nocopy type test.Handle
-        let first = match maybe {
-            case Handle h: h.id
-                        ^
-            case None: 0
+test.met:29:12: `maybe` cannot be used: its value was moved
+        }
+        match &maybe {
+               ^^^^^
+            case Handle &h: first + h.id
+    test.met:25:23: moved here
+            let first = match maybe {
+                              ^^^^^
 
 test.met:36:26: cannot copy value of nocopy type test.Handle
     fun from_try(r &Reply) Int {
@@ -7357,6 +8932,27 @@ fun foo() void {
 ```
 
 ```error
+```
+
+**A nocopy value cannot be captured by value**
+
+`h` in `fun[h]` is reported. A closure does not take a `nocopy` value over. It
+can run more than once, so its body could not own the `Handle`.
+
+```metall module
+nocopy struct Handle { id Int }
+fun foo() void {
+    let h = Handle(1)
+    let f = fun[h]() Int { h.id }
+}
+```
+
+```error
+test.met:4:17: cannot copy value of nocopy type test.Handle
+        let h = Handle(1)
+        let f = fun[h]() Int { h.id }
+                    ^
+    }
 ```
 
 **A function literal cannot hand back a nocopy value it reads through a capture**
@@ -8246,6 +9842,1247 @@ test.met:78:13: cannot copy value of nocopy type test.Res: Pair.first copies its
         let f = p.first()
                 ^^^^^^^^^
         t.id
+```
+
+**A name that both arms of a `when` on a Bool assign again can be used after it**
+
+Nothing is reported. `flag` is `true` or `false`, so one of the two arms runs
+and gives `h` a value before `peek(&h)`.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun take(h Handle) Int { h.id }
+
+fun peek(h &Handle) Int { h.id }
+
+fun refill(flag Bool) Int {
+    mut h = Handle(1)
+    let n = take(h)
+    when flag {
+        case true: { h = Handle(2) }
+        case false: { h = Handle(3) }
+    }
+    n + peek(&h)
+}
+```
+
+```error
+```
+
+**A `defer` can move a name that a call held when a `try` inside the call failed**
+
+Nothing is reported. A failing `try encode(1)` leaves `handle`, so
+`conn.write` never runs, and nothing holds `conn` when the `defer` closes it.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun Conn.close(c Conn) void {}
+
+fun Conn.write(c &Conn, n Int) Int { n }
+
+fun encode(n Int) !Int { n }
+
+fun handle(conn Conn) !Int {
+    defer { conn.close() }
+    conn.write(try encode(1))
+}
+```
+
+```error
+```
+
+**A `defer` can move a name that a call held when a `return` inside the call left the function**
+
+Nothing is reported. `return 0` gives up on the call to `both`, so nothing
+holds `&conn` when the `defer` closes `conn`.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun close(c Conn) void {}
+
+fun both(c &Conn, n Int) Int { n }
+
+fun handle(conn Conn, stop Bool) Int {
+    defer { close(conn) }
+    both(&conn, if stop { return 0 } else { 1 })
+}
+```
+
+```error
+```
+
+**A `defer` can move a name that a call held when a `break` inside the call left the loop**
+
+Nothing is reported. `break` gives up on the call to `both`, so nothing holds
+`&conn` when the `defer` of the loop body closes `conn`.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun close(c Conn) void {}
+
+fun both(c &Conn, n Int) Int { n }
+
+fun handle(stop Bool) Int {
+    mut total = 0
+    for i in 0..3 {
+        let conn = Conn(i)
+        defer { close(conn) }
+        total = total + both(&conn, if stop { break } else { 1 })
+    }
+    total
+}
+```
+
+```error
+```
+
+**A `defer` cannot move a name that the call around its block still holds**
+
+`conn` in the `defer` is reported. The `defer` runs when the inner block
+ends, and `both` goes on with `&conn` after that.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun close(c Conn) void {}
+
+fun both(c &Conn, n Int) Int { n }
+
+fun handle(conn Conn) Int {
+    both(&conn, {
+        defer { close(conn) }
+        1
+    })
+}
+```
+
+```error
+test.met:9:23: `conn` cannot be moved: an earlier part of the same expression may point at it
+        both(&conn, {
+            defer { close(conn) }
+                          ^^^^
+            1
+    test.met:8:10: held here
+            both(&conn, {
+                 ^^^^^
+```
+
+**An f-string cannot move a name that one of its earlier interpolations points at**
+
+`conn` in `take(conn)` is reported. The f-string keeps `&conn.fd` to print it
+later, and by then `take` owns the `Conn`.
+
+```metall module fullprelude
+nocopy struct Conn { fd Int }
+
+fun take(c Conn) Int { c.fd }
+
+fun main() void {
+    let conn = Conn(2)
+    let message = f"{&conn.fd} {take(conn)}"
+}
+```
+
+```error
+test.met:7:38: `conn` cannot be moved: an earlier part of the same expression may point at it
+        let conn = Conn(2)
+        let message = f"{&conn.fd} {take(conn)}"
+                                         ^^^^
+    }
+    test.met:7:22: held here
+            let message = f"{&conn.fd} {take(conn)}"
+                             ^^^^^^^^
+```
+
+**A value cannot be moved in the target of an assignment**
+
+`h` in `slots(h, xs[..])` is reported. The call on the left runs before
+`peek(&h)` on the right, although it is written after it in the order the
+move check reads. Moving a value there is not supported yet.
+
+```metall module
+nocopy struct Handle { id Int }
+
+fun slots(h Handle, xs []mut Int) []mut Int { xs }
+
+fun peek(h &Handle) Int { h.id }
+
+fun main() void {
+    mut xs = [1, 2, 3]
+    let h = Handle(7)
+    slots(h, xs[..])[0] = peek(&h)
+}
+```
+
+```error
+test.met:10:11: `h` cannot be moved in the target of an assignment: this is not supported yet
+        let h = Handle(7)
+        slots(h, xs[..])[0] = peek(&h)
+              ^
+    }
+```
+
+**A match guard can take a value of a type param's type that the instance copies**
+
+Nothing is reported. `pick` is used with `Bool`, so `big(v)` gets a copy and
+the arm after the guard still has `v`.
+
+```metall module
+union Either<T> = Int | T
+
+fun big<T>(v T) Bool { true }
+
+fun pick<T>(o Either<T>) Int {
+    match o {
+        case T v if big(v): 1
+        case T v: 2
+        case Int i: i
+    }
+}
+
+fun main() void {
+    let a Either<Bool> = true
+    DebugIntern.print_int(pick(a))
+}
+```
+
+```error
+```
+
+**A match guard that takes a value of a type param's type keeps a nocopy type out**
+
+`pick(a)` is reported. `big(v)` in the guard would take the `Conn`, and the
+arm after the guard needs it again when the guard fails.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+union Either<T> = Int | T
+
+fun big<T>(v T) Bool { true }
+
+fun pick<T>(o Either<T>) Int {
+    match o {
+        case T v if big(v): 1
+        case T v: 2
+        case Int i: i
+    }
+}
+
+fun main() void {
+    let a Either<Conn> = Conn(1)
+    DebugIntern.print_int(pick(a))
+}
+```
+
+```error
+test.met:17:27: cannot copy value of nocopy type test.Conn: pick copies its T at test.met:9:25
+        let a Either<Conn> = Conn(1)
+        DebugIntern.print_int(pick(a))
+                              ^^^^^^^
+    }
+```
+
+## Nocopy fields
+
+A local name or a parameter that holds a struct by value can give one of its
+nocopy fields away. That moves the field. The other fields keep their values,
+and the struct as a whole cannot be used until the field has a value again.
+
+**Passing a nocopy field of a local by value moves the field**
+
+Nothing is reported. `o` owns its `Outer`, so `take(o.h)` takes the `Handle`
+out of it.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Outer { h Handle }
+
+fun take(h Handle) void {}
+
+fun main() void {
+    let o = Outer(Handle(1))
+    take(o.h)
+}
+```
+
+```error
+```
+
+**Using a nocopy field after it was moved is an error**
+
+The second `take(o.h)` is reported. The first one moved the `Handle` out of
+`o.h`.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Outer { h Handle }
+
+fun take(h Handle) void {}
+
+fun main() void {
+    let o = Outer(Handle(1))
+    take(o.h)
+    take(o.h)
+}
+```
+
+```error
+test.met:10:10: `o.h` cannot be used: its value was moved
+        take(o.h)
+        take(o.h)
+             ^^^
+    }
+    test.met:9:10: moved here
+            take(o.h)
+                 ^^^
+```
+
+**Moving one field leaves the other fields their values**
+
+Nothing is reported. `take(p.left)` moves only `p.left`, so `p.right` can
+still be borrowed and then moved.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Pair {
+    left Handle
+    right Handle
+}
+
+fun take(h Handle) void {}
+
+fun peek(h &Handle) void {}
+
+fun main() void {
+    let p = Pair(Handle(1), Handle(2))
+    take(p.left)
+    peek(&p.right)
+    take(p.right)
+}
+```
+
+```error
+```
+
+**Passing a struct on while one of its fields is moved is an error**
+
+`keep(p)` is reported. It would hand on a `Pair` whose `left` holds nothing.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Pair {
+    left Handle
+    right Handle
+}
+
+fun take(h Handle) void {}
+
+fun keep(p Pair) void {}
+
+fun main() void {
+    let p = Pair(Handle(1), Handle(2))
+    take(p.left)
+    keep(p)
+}
+```
+
+```error
+test.met:15:10: `p` cannot be used: the value of `p.left` was moved
+        take(p.left)
+        keep(p)
+             ^
+    }
+    test.met:14:10: moved here
+            take(p.left)
+                 ^^^^^^
+```
+
+**Borrowing a struct while one of its fields is moved is an error**
+
+`&p` is reported. The reference would reach `p.left`, which holds nothing.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Pair {
+    left Handle
+    right Handle
+}
+
+fun take(h Handle) void {}
+
+fun peek(p &Pair) void {}
+
+fun main() void {
+    let p = Pair(Handle(1), Handle(2))
+    take(p.left)
+    peek(&p)
+}
+```
+
+```error
+test.met:15:11: `p` cannot be used: the value of `p.left` was moved
+        take(p.left)
+        peek(&p)
+              ^
+    }
+    test.met:14:10: moved here
+            take(p.left)
+                 ^^^^^^
+```
+
+**Calling a method on a struct while one of its fields is moved is an error**
+
+`p.check()` is reported. The method gets a reference to the whole `Pair`.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Pair {
+    left Handle
+    right Handle
+}
+
+fun take(h Handle) void {}
+
+fun Pair.check(p &Pair) void {}
+
+fun main() void {
+    let p = Pair(Handle(1), Handle(2))
+    take(p.left)
+    p.check()
+}
+```
+
+```error
+test.met:15:5: `p` cannot be used: the value of `p.left` was moved
+        take(p.left)
+        p.check()
+        ^
+    }
+    test.met:14:10: moved here
+            take(p.left)
+                 ^^^^^^
+```
+
+**Reading a field of a moved field is an error**
+
+`p.left.id` is reported at `p.left`, which is what was moved.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Pair {
+    left Handle
+    right Handle
+}
+
+fun take(h Handle) void {}
+
+fun main() void {
+    let p = Pair(Handle(1), Handle(2))
+    take(p.left)
+    DebugIntern.print_int(p.left.id)
+}
+```
+
+```error
+test.met:13:27: `p.left` cannot be used: its value was moved
+        take(p.left)
+        DebugIntern.print_int(p.left.id)
+                              ^^^^^^
+    }
+    test.met:12:10: moved here
+            take(p.left)
+                 ^^^^^^
+```
+
+**Moving a field of a struct that was moved as a whole is an error**
+
+`take(p.right)` is reported at `p`. `keep(p)` moved the whole `Pair`, with
+both fields.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Pair {
+    left Handle
+    right Handle
+}
+
+fun take(h Handle) void {}
+
+fun keep(p Pair) void {}
+
+fun main() void {
+    let p = Pair(Handle(1), Handle(2))
+    keep(p)
+    take(p.right)
+}
+```
+
+```error
+test.met:15:10: `p` cannot be used: its value was moved
+        keep(p)
+        take(p.right)
+             ^
+    }
+    test.met:14:10: moved here
+            keep(p)
+                 ^
+```
+
+**Assigning a moved field makes the struct usable again**
+
+Nothing is reported. `p.left = Handle(3)` gives the field a value again, so
+`keep(p)` hands on a complete `Pair`.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Pair {
+    left Handle
+    right Handle
+}
+
+fun take(h Handle) void {}
+
+fun keep(p Pair) void {}
+
+fun main() void {
+    mut p = Pair(Handle(1), Handle(2))
+    take(p.left)
+    p.left = Handle(3)
+    keep(p)
+}
+```
+
+```error
+```
+
+**Assigning another field does not give a moved field its value back**
+
+`keep(p)` is reported. `p.right = Handle(3)` assigns the field that was not
+moved, so `p.left` still holds nothing.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Pair {
+    left Handle
+    right Handle
+}
+
+fun take(h Handle) void {}
+
+fun keep(p Pair) void {}
+
+fun main() void {
+    mut p = Pair(Handle(1), Handle(2))
+    take(p.left)
+    p.right = Handle(3)
+    keep(p)
+}
+```
+
+```error
+test.met:16:10: `p` cannot be used: the value of `p.left` was moved
+        p.right = Handle(3)
+        keep(p)
+             ^
+    }
+    test.met:14:10: moved here
+            take(p.left)
+                 ^^^^^^
+```
+
+**A field of a field is moved on its own**
+
+Nothing is reported. `w.pair` is a struct that `w` holds by value, so each of
+its fields can be moved by itself.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Pair {
+    left Handle
+    right Handle
+}
+
+struct Wrap { pair Pair }
+
+fun take(h Handle) void {}
+
+fun main() void {
+    let w = Wrap(Pair(Handle(1), Handle(2)))
+    take(w.pair.left)
+    take(w.pair.right)
+}
+```
+
+```error
+```
+
+**Using a field while a field inside it is moved is an error**
+
+`keep(w.pair)` is reported. It would hand on a `Pair` whose `left` holds
+nothing.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Pair {
+    left Handle
+    right Handle
+}
+
+struct Wrap { pair Pair }
+
+fun take(h Handle) void {}
+
+fun keep(p Pair) void {}
+
+fun main() void {
+    let w = Wrap(Pair(Handle(1), Handle(2)))
+    take(w.pair.left)
+    keep(w.pair)
+}
+```
+
+```error
+test.met:17:10: `w.pair` cannot be used: the value of `w.pair.left` was moved
+        take(w.pair.left)
+        keep(w.pair)
+             ^^^^^^
+    }
+    test.met:16:10: moved here
+            take(w.pair.left)
+                 ^^^^^^^^^^^
+```
+
+**Moving a field inside a moved field is an error**
+
+`take(w.pair.left)` is reported at `w.pair`. `keep(w.pair)` moved the whole
+`Pair`.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Pair {
+    left Handle
+    right Handle
+}
+
+struct Wrap { pair Pair }
+
+fun take(h Handle) void {}
+
+fun keep(p Pair) void {}
+
+fun main() void {
+    let w = Wrap(Pair(Handle(1), Handle(2)))
+    keep(w.pair)
+    take(w.pair.left)
+}
+```
+
+```error
+test.met:17:10: `w.pair` cannot be used: its value was moved
+        keep(w.pair)
+        take(w.pair.left)
+             ^^^^^^
+    }
+    test.met:16:10: moved here
+            keep(w.pair)
+                 ^^^^^^
+```
+
+**A nocopy field behind a reference is copied, not moved**
+
+`take(o.h)` is reported as a copy. `o` is a reference, so the `Outer` belongs
+to somebody else, who goes on owning the field.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Outer { h Handle }
+
+fun take(h Handle) void {}
+
+fun give(o &mut Outer) void {
+    take(o.h)
+}
+```
+
+```error
+test.met:8:10: cannot copy value of nocopy type test.Handle
+    fun give(o &mut Outer) void {
+        take(o.h)
+             ^^^
+    }
+```
+
+**A nocopy field of an element is copied, not moved**
+
+`take(os[0].h)` is reported as a copy. The `Outer` lives in the slice, which
+goes on owning it.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Outer { h Handle }
+
+fun take(h Handle) void {}
+
+fun give(os []mut Outer) void {
+    take(os[0].h)
+}
+```
+
+```error
+test.met:8:10: cannot copy value of nocopy type test.Handle
+    fun give(os []mut Outer) void {
+        take(os[0].h)
+             ^^^^^^^
+    }
+```
+
+**A nocopy field of a module constant is copied, not moved**
+
+`take(shared.h)` is reported as a copy. `shared` outlives every function that
+reads it, so no function can take a field out of it.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Outer { h Handle }
+
+let shared = Outer(Handle(1))
+
+fun take(h Handle) void {}
+
+fun main() void {
+    take(shared.h)
+}
+```
+
+```error
+test.met:10:10: cannot copy value of nocopy type test.Handle
+    fun main() void {
+        take(shared.h)
+             ^^^^^^^^
+    }
+```
+
+**Moving a field in a loop is an error when the loop runs again**
+
+`take(o.h)` is reported. The second iteration would take a `Handle` that the
+first one moved already.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Outer { h Handle }
+
+fun take(h Handle) void {}
+
+fun main() void {
+    let o = Outer(Handle(1))
+    for i in 0..2 {
+        take(o.h)
+    }
+}
+```
+
+```error
+test.met:10:14: `o.h` cannot be moved here: an earlier iteration of the loop moved its value
+        for i in 0..2 {
+            take(o.h)
+                 ^^^
+        }
+```
+
+**A field that one branch moved counts as moved after the `if`**
+
+`keep(p)` is reported. The branch may have run, and then `p.left` holds
+nothing.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Pair {
+    left Handle
+    right Handle
+}
+
+fun take(h Handle) void {}
+
+fun keep(p Pair) void {}
+
+fun main() void {
+    let p = Pair(Handle(1), Handle(2))
+    if p.right.id == 2 {
+        take(p.left)
+    }
+    keep(p)
+}
+```
+
+```error
+test.met:17:10: `p` cannot be used: the value of `p.left` was moved
+        }
+        keep(p)
+             ^
+    }
+    test.met:15:14: moved here
+                take(p.left)
+                     ^^^^^^
+```
+
+**A reference to one field can be passed along with another field that is moved**
+
+Nothing is reported. `&p.right` points at `p.right` only, and that field
+stays where it is while `p.left` moves.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Pair {
+    left Handle
+    right Handle
+}
+
+fun both(a &Handle, b Handle) void {}
+
+fun main() void {
+    let p = Pair(Handle(1), Handle(2))
+    both(&p.right, p.left)
+}
+```
+
+```error
+```
+
+**A reference to a field cannot be passed along with the same field moved**
+
+`p.left` as the second argument is reported. `both` would get a reference to
+a `Handle` that it also owns.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Pair {
+    left Handle
+    right Handle
+}
+
+fun both(a &Handle, b Handle) void {}
+
+fun main() void {
+    let p = Pair(Handle(1), Handle(2))
+    both(&p.left, p.left)
+}
+```
+
+```error
+test.met:12:19: `p.left` cannot be moved: an earlier part of the same expression may point at it
+        let p = Pair(Handle(1), Handle(2))
+        both(&p.left, p.left)
+                      ^^^^^^
+    }
+    test.met:12:10: held here
+            both(&p.left, p.left)
+                 ^^^^^^^
+```
+
+**A reference to a struct cannot be passed along with one of its fields moved**
+
+`p.left` is reported. Through `&p` the function `both` could read `p.left`,
+which it also owns.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Pair {
+    left Handle
+    right Handle
+}
+
+fun both(a &Pair, b Handle) void {}
+
+fun main() void {
+    let p = Pair(Handle(1), Handle(2))
+    both(&p, p.left)
+}
+```
+
+```error
+test.met:12:14: `p.left` cannot be moved: an earlier part of the same expression may point at it
+        let p = Pair(Handle(1), Handle(2))
+        both(&p, p.left)
+                 ^^^^^^
+    }
+    test.met:12:10: held here
+            both(&p, p.left)
+                 ^^
+```
+
+**A method called on one field can take another field**
+
+Nothing is reported. `join` gets a reference to `p.right`, which stays where
+it is while `p.left` moves.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Pair {
+    left Handle
+    right Handle
+}
+
+fun Handle.join(h &Handle, other Handle) void {}
+
+fun main() void {
+    let p = Pair(Handle(1), Handle(2))
+    p.right.join(p.left)
+}
+```
+
+```error
+```
+
+**A method that takes its value by value moves the field it is called on**
+
+The second `p.left.close()` is reported. `close` takes the `Handle` itself, so
+the first call moved it out of `p.left`.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Pair {
+    left Handle
+    right Handle
+}
+
+fun Handle.close(h Handle) void {}
+
+fun main() void {
+    let p = Pair(Handle(1), Handle(2))
+    p.left.close()
+    p.left.close()
+}
+```
+
+```error
+test.met:13:5: `p.left` cannot be used: its value was moved
+        p.left.close()
+        p.left.close()
+        ^^^^^^
+    }
+    test.met:12:5: moved here
+            p.left.close()
+            ^^^^^^
+```
+
+**A match arm that takes the payload of a field moves the field**
+
+`&s.h` after the `match` is reported. The first arm took the `Handle` out of
+`s.h`.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Slot { h ?Handle }
+
+fun take(h Handle) void {}
+
+fun peek(h &?Handle) void {}
+
+fun main() void {
+    let s = Slot(Handle(1))
+    match s.h {
+        case Handle h: take(h)
+        case None: {}
+    }
+    peek(&s.h)
+}
+```
+
+```error
+test.met:15:11: `s.h` cannot be used: its value was moved
+        }
+        peek(&s.h)
+              ^^^
+    }
+    test.met:11:11: moved here
+            match s.h {
+                  ^^^
+```
+
+**A match arm that takes nothing out of a field can still use the field**
+
+Nothing is reported. The `None` arm binds nothing, so `s.h` still has its
+value there.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Slot { h ?Handle }
+
+fun take(h Handle) void {}
+
+fun peek(h &?Handle) void {}
+
+fun main() void {
+    let s = Slot(Handle(1))
+    match s.h {
+        case Handle h: take(h)
+        case None: peek(&s.h)
+    }
+}
+```
+
+```error
+```
+
+**A `try` that takes the value of a field moves the field**
+
+`&p.r` is reported. The `try` took the `Handle` out of `p.r`.
+
+```metall module
+nocopy struct Handle { id Int }
+
+enum OpenErr Err = denied
+
+struct Pending { r !Handle }
+
+fun take(h Handle) void {}
+
+fun peek(r &!Handle) void {}
+
+fun open(p Pending) !Int {
+    take(try p.r)
+    peek(&p.r)
+    1
+}
+```
+
+```error
+test.met:13:11: `p.r` cannot be used: its value was moved
+        take(try p.r)
+        peek(&p.r)
+              ^^^
+        1
+    test.met:12:14: moved here
+            take(try p.r)
+                     ^^^
+```
+
+**The `else` of a `try` that binds nothing can still use the field**
+
+Nothing is reported. The `else` takes nothing out of `p.r`, so the field
+still has its value there.
+
+```metall module
+nocopy struct Handle { id Int }
+
+enum OpenErr Err = denied
+
+struct Pending { r !Handle }
+
+fun take(h Handle) void {}
+
+fun peek(r &!Handle) void {}
+
+fun open(p Pending) Int {
+    let h = try p.r else {
+        peek(&p.r)
+        return 0
+    }
+    take(h)
+    1
+}
+```
+
+```error
+```
+
+**A match guard cannot move a field of the value its arm binds**
+
+`take(o.h)` in the guard is reported. When the guard is false the next arm
+binds the same `Outer`, and its `h` would be gone.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Outer { h Handle }
+
+fun take(h Handle) Int { h.id }
+
+fun moves(found ?Outer) Int {
+    match found {
+        case Outer o if take(o.h) > 5: 1
+        case Outer o: take(o.h)
+        case None: 0
+    }
+}
+```
+
+```error
+test.met:9:30: `o.h` cannot be moved in a match guard: an arm after it takes the same value when the guard fails
+        match found {
+            case Outer o if take(o.h) > 5: 1
+                                 ^^^
+            case Outer o: take(o.h)
+```
+
+**A closure cannot capture a struct while one of its fields is moved**
+
+`&p` in the capture list is reported. The closure would reach `p.left`, which
+holds nothing.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Pair {
+    left Handle
+    right Handle
+}
+
+fun take(h Handle) void {}
+
+fun main() void {
+    let p = Pair(Handle(1), Handle(2))
+    take(p.left)
+    let f = fun[&p]() Int { p.right.id }
+    DebugIntern.print_int(f())
+}
+```
+
+```error
+test.met:13:17: `p` cannot be used: the value of `p.left` was moved
+        take(p.left)
+        let f = fun[&p]() Int { p.right.id }
+                    ^^
+        DebugIntern.print_int(f())
+    test.met:12:10: moved here
+            take(p.left)
+                 ^^^^^^
+```
+
+**A function can move one field of a parameter and return another**
+
+Nothing is reported. `split` owns `p`, gives `p.left` away and hands
+`p.right` to its caller.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Pair {
+    left Handle
+    right Handle
+}
+
+fun take(h Handle) void {}
+
+fun split(p Pair) Handle {
+    take(p.left)
+    p.right
+}
+```
+
+```error
+```
+
+**Returning a parameter after one of its fields was moved is an error**
+
+`p` as the result is reported. The caller would get a `Pair` whose `left`
+holds nothing.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Pair {
+    left Handle
+    right Handle
+}
+
+fun take(h Handle) void {}
+
+fun split(p Pair) Pair {
+    take(p.left)
+    p
+}
+```
+
+```error
+test.met:12:5: `p` cannot be used: the value of `p.left` was moved
+        take(p.left)
+        p
+        ^
+    }
+    test.met:11:10: moved here
+            take(p.left)
+                 ^^^^^^
+```
+
+**A generic struct can give a field of its type param away**
+
+Nothing is reported. `unwrap` takes `b.value` once, which is a move for
+`Handle`.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Box<T> { value T }
+
+fun Box.unwrap(b Box) T { b.value }
+
+fun main() void {
+    let h = Box(Handle(1)).unwrap()
+}
+```
+
+```error
+```
+
+**A generic body that takes the same field twice is reported where a nocopy type is put in**
+
+`Box(Handle(1)).twice()` is reported. The second `b.value` in `twice` needs a
+copy of the `T`, and `Handle` cannot be copied.
+
+```metall module
+nocopy struct Handle { id Int }
+
+struct Box<T> { value T }
+
+fun sink<T>(x T) void {}
+
+fun Box.twice(b Box) void {
+    sink(b.value)
+    sink(b.value)
+}
+
+fun main() void {
+    Box(Handle(1)).twice()
+}
+```
+
+```error
+test.met:13:5: cannot copy value of nocopy type test.Handle: Box.twice copies its T at test.met:8:10
+    fun main() void {
+        Box(Handle(1)).twice()
+        ^^^^^^^^^^^^^^^^^^^^^^
+    }
 ```
 
 ## Construction

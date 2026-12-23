@@ -51,6 +51,7 @@ func TestDescribe(t *testing.T) {
 					"NoescapeReturn bool",
 					"TailReturn mir.TailReturn",
 					"Origin base.Origin",
+					"MoveUses []mir.MoveUse",
 				},
 			},
 			{reflect.TypeFor[TailReturn](), []string{"Origin base.Origin", "Propagates bool"}},

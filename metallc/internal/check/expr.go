@@ -100,7 +100,7 @@ func (c *Checker) checkExpr(e hir.Expr, hint *types.Type) (*types.Type, bool) { 
 			if !c.isAssignable(ret, got) {
 				c.reportTypeMismatch(e.Value, "type mismatch", ret, got)
 			}
-			c.checkNocopyReturn(e.Value)
+			c.checkNocopy(e.Value)
 		}
 		// A return leaves the function whatever the value it hands back turned
 		// out to be, so it produces no value and what follows it is
@@ -456,9 +456,7 @@ func (c *Checker) checkUnusedResult(e hir.Expr, got *types.Type) {
 // if's branch is, and `_ =` is how a program says the throw-away is
 // deliberate.
 func (c *Checker) checkLoopBody(loop hir.Expr, body *hir.Block) {
-	c.loops++
 	t, ok := c.check(body, nil)
-	c.loops--
 	if ok && !isVoid(t) && !isNever(t) {
 		c.errorf(loop, "loop body type mismatch: expected void, got %s", t)
 	}
@@ -732,7 +730,6 @@ func (c *Checker) checkIdent(e *hir.Ident) (*types.Type, bool) { //nolint:funlen
 	// stands down, so a name whose declaration is in error is still a name that
 	// resolved.
 	c.info.Bindings[e] = b
-	c.countUse(e, b)
 	if isError(b.Type) {
 		// The declaration this name resolves to has an error of its own,
 		// reported where it was written. Reading it hands that same type on,

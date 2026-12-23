@@ -18289,3 +18289,3403 @@ test.met:18:25: reference escaping its allocation scope (via mutation of outer v
                 keep = b.r
                 ^^^^^^^^^^
 ```
+
+## A moved value and the names that point at it
+
+Handing a `nocopy` value on by value moves it out of its name. Whoever got the
+value owns it from then on. A second name that points at the first one would
+still reach the value, so such a name cannot be used once the value is moved.
+
+The error stands at the move and names the other name. A note shows where that
+name is used. A trace shows the steps that made it point at the value.
+
+**a reference that is used after its value was moved is an error**
+
+`send(conn)` is reported. `r` points at `conn`, and `r.fd` runs after the
+move.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun send(c Conn) void {}
+
+fun main() void {
+    let conn = Conn(3)
+    let r = &conn
+    send(conn)
+    DebugIntern.print_int(r.fd)
+}
+```
+
+```error
+test.met:8:10: `conn` cannot be moved: `r` may point at it and is used afterwards
+        let r = &conn
+        send(conn)
+             ^^^^
+        DebugIntern.print_int(r.fd)
+    test.met:9:27: used here
+            DebugIntern.print_int(r.fd)
+                                  ^
+    trace:
+      test.met:7:13: borrowed here
+            let r = &conn
+                    ^^^^^
+      test.met:7:5: stored into `r` here
+            let r = &conn
+            ^^^^^^^^^^^^^
+```
+
+**a reference that is used only before the move is fine**
+
+Nothing is reported. `r` points at `conn`, but nothing uses `r` after
+`send(conn)`.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun send(c Conn) void {}
+
+fun main() void {
+    let conn = Conn(3)
+    let r = &conn
+    DebugIntern.print_int(r.fd)
+    send(conn)
+}
+```
+
+```error
+```
+
+**a struct that holds a reference to the moved value cannot be used afterwards**
+
+`send(conn)` is reported. `reader` holds `&conn`, and `reader.conn.fd` runs
+after the move.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Reader { conn &Conn }
+
+fun send(c Conn) void {}
+
+fun main() void {
+    let conn = Conn(3)
+    let reader = Reader(&conn)
+    send(conn)
+    DebugIntern.print_int(reader.conn.fd)
+}
+```
+
+```error
+test.met:10:10: `conn` cannot be moved: `reader` may point at it and is used afterwards
+        let reader = Reader(&conn)
+        send(conn)
+             ^^^^
+        DebugIntern.print_int(reader.conn.fd)
+    test.met:11:27: used here
+            DebugIntern.print_int(reader.conn.fd)
+                                  ^^^^^^
+    trace:
+      test.met:9:25: borrowed here
+            let reader = Reader(&conn)
+                                ^^^^^
+      test.met:9:5: stored into `reader` here
+            let reader = Reader(&conn)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**what a reader read into an arena can be used after the move**
+
+Nothing is reported. `byte` points into the arena `@a` and not at `conn`, so
+it is still good after `send(conn)`. `reader` is not used again.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Reader { conn &Conn }
+
+fun send(c Conn) void {}
+
+fun Reader.read(r &Reader, @a Arena) &Int { @a.new(r.conn.fd) }
+
+fun main() void {
+    let @a = Arena()
+    let conn = Conn(3)
+    let reader = Reader(&conn)
+    let byte = reader.read(@a)
+    send(conn)
+    DebugIntern.print_int(byte.*)
+}
+```
+
+```error
+```
+
+**a holder that a call filled cannot be used after the move**
+
+`send(conn)` is reported. `keep` puts its argument into the `Keeper` it
+returns. So `keeper` points at `conn`, and `keeper.r.fd` runs after the move.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Keeper { r &Conn }
+
+fun send(c Conn) void {}
+
+fun keep(r &Conn) Keeper { Keeper(r) }
+
+fun main() void {
+    let conn = Conn(3)
+    let keeper = keep(&conn)
+    send(conn)
+    DebugIntern.print_int(keeper.r.fd)
+}
+```
+
+```error
+test.met:12:10: `conn` cannot be moved: `keeper` may point at it and is used afterwards
+        let keeper = keep(&conn)
+        send(conn)
+             ^^^^
+        DebugIntern.print_int(keeper.r.fd)
+    test.met:13:27: used here
+            DebugIntern.print_int(keeper.r.fd)
+                                  ^^^^^^
+    trace:
+      test.met:11:23: borrowed here
+            let keeper = keep(&conn)
+                              ^^^^^
+      test.met:11:23: passed to `main.keep` here
+            let keeper = keep(&conn)
+                              ^^^^^
+      test.met:11:18: returned from `main.keep` here
+            let keeper = keep(&conn)
+                         ^^^^^^^^^^^
+      test.met:11:5: stored into `keeper` here
+            let keeper = keep(&conn)
+            ^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**a holder that came out of two calls cannot be used after the move**
+
+`send(conn)` is reported. `keep_deep` hands on the `Keeper` that `keep` made,
+so `keeper` points at `conn` here as well.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Keeper { r &Conn }
+
+fun send(c Conn) void {}
+
+fun keep(r &Conn) Keeper { Keeper(r) }
+
+fun keep_deep(r &Conn) Keeper { keep(r) }
+
+fun main() void {
+    let conn = Conn(3)
+    let keeper = keep_deep(&conn)
+    send(conn)
+    DebugIntern.print_int(keeper.r.fd)
+}
+```
+
+```error
+test.met:14:10: `conn` cannot be moved: `keeper` may point at it and is used afterwards
+        let keeper = keep_deep(&conn)
+        send(conn)
+             ^^^^
+        DebugIntern.print_int(keeper.r.fd)
+    test.met:15:27: used here
+            DebugIntern.print_int(keeper.r.fd)
+                                  ^^^^^^
+    trace:
+      test.met:13:28: borrowed here
+            let keeper = keep_deep(&conn)
+                                   ^^^^^
+      test.met:13:28: passed to `main.keep_deep` here
+            let keeper = keep_deep(&conn)
+                                   ^^^^^
+      test.met:13:18: returned from `main.keep_deep` here
+            let keeper = keep_deep(&conn)
+                         ^^^^^^^^^^^^^^^^
+      test.met:13:5: stored into `keeper` here
+            let keeper = keep_deep(&conn)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**a reference to a field of the value counts like one to the whole value**
+
+`send(conn)` is reported. `&conn.port` points into `conn`.
+
+```metall module
+nocopy struct Conn {
+    fd Int
+    port Int
+}
+
+fun send(c Conn) void {}
+
+fun main() void {
+    let conn = Conn(3, 80)
+    let port = &conn.port
+    send(conn)
+    DebugIntern.print_int(port.*)
+}
+```
+
+```error
+test.met:11:10: `conn` cannot be moved: `port` may point at it and is used afterwards
+        let port = &conn.port
+        send(conn)
+             ^^^^
+        DebugIntern.print_int(port.*)
+    test.met:12:27: used here
+            DebugIntern.print_int(port.*)
+                                  ^^^^
+    trace:
+      test.met:10:16: borrowed here
+            let port = &conn.port
+                       ^^^^^^^^^^
+      test.met:10:5: stored into `port` here
+            let port = &conn.port
+            ^^^^^^^^^^^^^^^^^^^^^
+```
+
+**a reference to a field that a method handed out counts as well**
+
+`send(conn)` is reported. `port_ref` hands out a reference to a field of the
+`Conn` it was called on, so `port` points into `conn`.
+
+```metall module
+nocopy struct Conn {
+    fd Int
+    port Int
+}
+
+fun send(c Conn) void {}
+
+fun Conn.port_ref(c &Conn) &Int { &c.port }
+
+fun main() void {
+    let conn = Conn(3, 80)
+    let port = conn.port_ref()
+    send(conn)
+    DebugIntern.print_int(port.*)
+}
+```
+
+```error
+test.met:13:10: `conn` cannot be moved: `port` may point at it and is used afterwards
+        let port = conn.port_ref()
+        send(conn)
+             ^^^^
+        DebugIntern.print_int(port.*)
+    test.met:14:27: used here
+            DebugIntern.print_int(port.*)
+                                  ^^^^
+    trace:
+      test.met:12:16: borrowed here
+            let port = conn.port_ref()
+                       ^^^^
+      test.met:12:16: passed to `main.Conn.port_ref` here
+            let port = conn.port_ref()
+                       ^^^^
+      test.met:12:16: returned from `main.Conn.port_ref` here
+            let port = conn.port_ref()
+                       ^^^^^^^^^^^^^^^
+      test.met:12:5: stored into `port` here
+            let port = conn.port_ref()
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**a copy of a field can be used after the move**
+
+Nothing is reported. `port` is a copy of the `Int` in `conn`. It does not
+point at `conn`.
+
+```metall module
+nocopy struct Conn {
+    fd Int
+    port Int
+}
+
+fun send(c Conn) void {}
+
+fun main() void {
+    let conn = Conn(3, 80)
+    let port = conn.port
+    send(conn)
+    DebugIntern.print_int(port)
+}
+```
+
+```error
+```
+
+**a slice that the value holds can be used after the move**
+
+Nothing is reported. `buf` is a copy of the slice in `conn`. It points at the
+bytes in the arena and not at `conn`.
+
+```metall module
+nocopy struct Conn { buf []U8 }
+
+fun send(c Conn) void {}
+
+fun Conn.buffer(c &Conn) []U8 { c.buf }
+
+fun main() void {
+    let @a = Arena()
+    let conn = Conn(@a.slice.<U8>(4, 0))
+    let buf = conn.buffer()
+    send(conn)
+    DebugIntern.print_int(buf.len)
+}
+```
+
+```error
+```
+
+**a slice that the value holds can go into the struct that the value moves into**
+
+Nothing is reported. `buf` points at the bytes in the arena and not at `conn`,
+so `Entry(buf, conn)` can take both.
+
+```metall module
+nocopy struct Conn { buf []U8 }
+
+struct Entry {
+    buf []U8
+    conn Conn
+}
+
+fun Conn.buffer(c &Conn) []U8 { c.buf }
+
+fun main() void {
+    let @a = Arena()
+    let conn = Conn(@a.slice.<U8>(4, 0))
+    let buf = conn.buffer()
+    let entry = Entry(buf, conn)
+}
+```
+
+```error
+```
+
+**a closure that captured a reference cannot be called after the move**
+
+`send(conn)` is reported. `fd` captured `&conn`, and `fd()` runs after the
+move.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun send(c Conn) void {}
+
+fun main() void {
+    let conn = Conn(3)
+    let fd = fun[&conn]() Int { conn.fd }
+    send(conn)
+    DebugIntern.print_int(fd())
+}
+```
+
+```error
+test.met:8:10: `conn` cannot be moved: `fd` may point at it and is used afterwards
+        let fd = fun[&conn]() Int { conn.fd }
+        send(conn)
+             ^^^^
+        DebugIntern.print_int(fd())
+    test.met:9:27: used here
+            DebugIntern.print_int(fd())
+                                  ^^
+    trace:
+      test.met:7:18: borrowed here
+            let fd = fun[&conn]() Int { conn.fd }
+                         ^^^^^
+      test.met:7:14: captured by a closure here
+            let fd = fun[&conn]() Int { conn.fd }
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**a `match` binding by reference cannot be used after the value was moved**
+
+`send(maybe)` is reported. `r` points into `maybe`, and `r.fd` runs after the
+move.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun send(c ?Conn) void {}
+
+fun main() void {
+    let maybe ?Conn = Conn(3)
+    match &maybe {
+        case Conn &r: {
+            send(maybe)
+            DebugIntern.print_int(r.fd)
+        }
+        case None: {}
+    }
+}
+```
+
+```error
+test.met:9:18: `maybe` cannot be moved: `r` may point at it and is used afterwards
+            case Conn &r: {
+                send(maybe)
+                     ^^^^^
+                DebugIntern.print_int(r.fd)
+    test.met:10:35: used here
+                    DebugIntern.print_int(r.fd)
+                                          ^
+    trace:
+      test.met:7:11: borrowed here
+            match &maybe {
+                  ^^^^^^
+      test.met:8:23: bound to `r` here
+                case Conn &r: {
+                              ^
+                    send(maybe)
+                    DebugIntern.print_int(r.fd)
+                }
+                ^
+```
+
+**a reference handed on by the expression that moves the value is an error**
+
+`conn` in `both(r, conn)` is reported. The call has read `r` by the time it
+moves `conn`, and it hands both on.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun both(r &Conn, c Conn) void {}
+
+fun main() void {
+    let conn = Conn(3)
+    let r = &conn
+    both(r, conn)
+}
+```
+
+```error
+test.met:8:13: `conn` cannot be moved: `r` may point at it and is used earlier in the same expression
+        let r = &conn
+        both(r, conn)
+                ^^^^
+    }
+    test.met:8:10: used here
+            both(r, conn)
+                 ^
+    trace:
+      test.met:7:13: borrowed here
+            let r = &conn
+                    ^^^^^
+      test.met:7:5: stored into `r` here
+            let r = &conn
+            ^^^^^^^^^^^^^
+```
+
+**a closure that captured a reference cannot be called with the value**
+
+`conn` in `add(conn)` is reported. `add` captured `&conn`, and the call moves
+`conn` into it.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun main() void {
+    let conn = Conn(3)
+    let add = fun[&conn](c Conn) Int { conn.fd + c.fd }
+    DebugIntern.print_int(add(conn))
+}
+```
+
+```error
+test.met:6:31: `conn` cannot be moved: `add` may point at it and is used earlier in the same expression
+        let add = fun[&conn](c Conn) Int { conn.fd + c.fd }
+        DebugIntern.print_int(add(conn))
+                                  ^^^^
+    }
+    test.met:6:27: used here
+            DebugIntern.print_int(add(conn))
+                                  ^^^
+    trace:
+      test.met:5:19: borrowed here
+            let add = fun[&conn](c Conn) Int { conn.fd + c.fd }
+                          ^^^^^
+      test.met:5:15: captured by a closure here
+            let add = fun[&conn](c Conn) Int { conn.fd + c.fd }
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**assigning the reference after the move makes it usable again**
+
+Nothing is reported. `r = &other` gives `r` a new value after `send(conn)`, so
+`r.fd` cannot reach what was moved.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun send(c Conn) void {}
+
+fun main() void {
+    let conn = Conn(1)
+    let other = Conn(2)
+    mut r = &conn
+    send(conn)
+    r = &other
+    DebugIntern.print_int(r.fd)
+}
+```
+
+```error
+```
+
+**a reference that every branch assigns after the move is usable again**
+
+Nothing is reported. Both branches of the `if` give `r` a new value after
+`send(conn)`.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun send(c Conn) void {}
+
+fun pick(flip Bool) void {
+    let conn = Conn(1)
+    let left = Conn(2)
+    let right = Conn(3)
+    mut r = &conn
+    send(conn)
+    if flip {
+        r = &left
+    } else {
+        r = &right
+    }
+    DebugIntern.print_int(r.fd)
+}
+```
+
+```error
+```
+
+**a reference that only one branch assigns after the move is still an error**
+
+`send(conn)` is reported. When `flip` is false, `r` still points at `conn`
+where `r.fd` runs.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun send(c Conn) void {}
+
+fun pick(flip Bool) void {
+    let conn = Conn(1)
+    let left = Conn(2)
+    mut r = &conn
+    send(conn)
+    if flip {
+        r = &left
+    }
+    DebugIntern.print_int(r.fd)
+}
+```
+
+```error
+test.met:9:10: `conn` cannot be moved: `r` may point at it and is used afterwards
+        mut r = &conn
+        send(conn)
+             ^^^^
+        if flip {
+    test.met:13:27: used here
+            DebugIntern.print_int(r.fd)
+                                  ^
+    trace:
+      test.met:8:13: borrowed here
+            mut r = &conn
+                    ^^^^^
+      test.met:8:5: stored into `r` here
+            mut r = &conn
+            ^^^^^^^^^^^^^
+```
+
+**assigning a field of the holder does not make the holder usable**
+
+`send(conn)` is reported, and the note shows `reader.conn = &other`. Only an
+assignment to `reader` as a whole gives it a new value. An assignment to one
+of its fields is a use of `reader`.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Reader { conn &Conn }
+
+fun send(c Conn) void {}
+
+fun main() void {
+    let conn = Conn(1)
+    let other = Conn(2)
+    mut reader = Reader(&conn)
+    send(conn)
+    reader.conn = &other
+    DebugIntern.print_int(reader.conn.fd)
+}
+```
+
+```error
+test.met:11:10: `conn` cannot be moved: `reader` may point at it and is used afterwards
+        mut reader = Reader(&conn)
+        send(conn)
+             ^^^^
+        reader.conn = &other
+    test.met:12:5: used here
+            reader.conn = &other
+            ^^^^^^
+    trace:
+      test.met:10:25: borrowed here
+            mut reader = Reader(&conn)
+                                ^^^^^
+      test.met:10:5: stored into `reader` here
+            mut reader = Reader(&conn)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**a reference that was assigned before the move still counts**
+
+`send(conn)` is reported, although `r` points at `other` by then. Where a name
+points is not followed from line to line. `r` pointed at `conn` once, so it
+counts until it is assigned after the move. The trace shows `mut r = &conn`,
+the line that makes `r` count.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun send(c Conn) void {}
+
+fun main() void {
+    let conn = Conn(1)
+    let other = Conn(2)
+    mut r = &conn
+    r = &other
+    send(conn)
+    DebugIntern.print_int(r.fd)
+}
+```
+
+```error
+test.met:10:10: `conn` cannot be moved: `r` may point at it and is used afterwards
+        r = &other
+        send(conn)
+             ^^^^
+        DebugIntern.print_int(r.fd)
+    test.met:11:27: used here
+            DebugIntern.print_int(r.fd)
+                                  ^
+    trace:
+      test.met:8:13: borrowed here
+            mut r = &conn
+                    ^^^^^
+      test.met:8:5: stored into `r` here
+            mut r = &conn
+            ^^^^^^^^^^^^^
+```
+
+**a `defer` that uses the reference runs after the move**
+
+`send(conn)` is reported. The `defer` runs when `main` is left, which is after
+`send(conn)`, and it uses `r`.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun send(c Conn) void {}
+
+fun main() void {
+    let conn = Conn(3)
+    let r = &conn
+    defer { DebugIntern.print_int(r.fd) }
+    send(conn)
+}
+```
+
+```error
+test.met:9:10: `conn` cannot be moved: `r` may point at it and is used afterwards
+        defer { DebugIntern.print_int(r.fd) }
+        send(conn)
+             ^^^^
+    }
+    test.met:8:35: used here
+            defer { DebugIntern.print_int(r.fd) }
+                                          ^
+    trace:
+      test.met:7:13: borrowed here
+            let r = &conn
+                    ^^^^^
+      test.met:7:5: stored into `r` here
+            let r = &conn
+            ^^^^^^^^^^^^^
+```
+
+**a closure cannot capture the reference after the move**
+
+`send(conn)` is reported, and the note shows the capture `r`. A capture uses
+the name where the closure is written.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun send(c Conn) void {}
+
+fun main() void {
+    let conn = Conn(3)
+    let r = &conn
+    send(conn)
+    let fd = fun[r]() Int { r.fd }
+}
+```
+
+```error
+test.met:8:10: `conn` cannot be moved: `r` may point at it and is used afterwards
+        let r = &conn
+        send(conn)
+             ^^^^
+        let fd = fun[r]() Int { r.fd }
+    test.met:9:18: used here
+            let fd = fun[r]() Int { r.fd }
+                         ^
+    trace:
+      test.met:7:13: borrowed here
+            let r = &conn
+                    ^^^^^
+      test.met:7:5: stored into `r` here
+            let r = &conn
+            ^^^^^^^^^^^^^
+```
+
+**a holder that lives in an arena cannot be used after the move**
+
+`send(conn)` is reported. `reader` is a reference to the `Reader` in `@a`,
+which holds `&conn`. So `reader.conn.fd` reaches `conn` after the move.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Reader { conn &Conn }
+
+fun send(c Conn) void {}
+
+fun main() void {
+    let conn = Conn(3)
+    let @a = Arena()
+    let reader = @a.new(Reader(&conn))
+    send(conn)
+    DebugIntern.print_int(reader.conn.fd)
+}
+```
+
+```error
+test.met:11:10: `conn` cannot be moved: `reader` may point at it and is used afterwards
+        let reader = @a.new(Reader(&conn))
+        send(conn)
+             ^^^^
+        DebugIntern.print_int(reader.conn.fd)
+    test.met:12:27: used here
+            DebugIntern.print_int(reader.conn.fd)
+                                  ^^^^^^
+    trace:
+      test.met:10:32: borrowed here
+            let reader = @a.new(Reader(&conn))
+                                       ^^^^^
+      test.met:10:18: stored into an arena allocation here
+            let reader = @a.new(Reader(&conn))
+                         ^^^^^^^^^^^^^^^^^^^^^
+```
+
+**an arena that holds such a holder can still be used after the move**
+
+Nothing is reported. The `Reader` in `@a` points at `conn`, but allocating in
+`@a` reads nothing that is already in it. `reader` is not used after
+`send(conn)`.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Reader { conn &Conn }
+
+fun send(c Conn) void {}
+
+fun main() void {
+    let conn = Conn(3)
+    let @a = Arena()
+    let reader = @a.new(Reader(&conn))
+    send(conn)
+    let n = @a.new(1)
+    DebugIntern.print_int(n.*)
+}
+```
+
+```error
+```
+
+**a struct that holds the handle of the arena can be used after the move**
+
+Nothing is reported. `pool` holds the handle of `@a` and an `Int`. The handle
+allocates in `@a` and reads nothing that is already in it.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Reader { conn &Conn }
+
+struct Pool {
+    @a Arena
+    count Int
+}
+
+fun Pool.make(p &Pool, n Int) &Int { p.@a.new(n) }
+
+fun send(c Conn) void {}
+
+fun main() void {
+    let conn = Conn(3)
+    let @a = Arena()
+    let pool = Pool(@a, 0)
+    let reader = @a.new(Reader(&conn))
+    send(conn)
+    DebugIntern.print_int(pool.make(1).*)
+}
+```
+
+```error
+```
+
+**a struct that holds the handle of the arena can be used after the move when a fun value has seen it**
+
+Nothing is reported. Nobody can look into `visit`, and it gets `&pool`. A
+`Pool` still holds only a handle and an `Int`, so nothing in `@a` is read
+through `pool`.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Reader { conn &Conn }
+
+struct Pool {
+    @a Arena
+    count Int
+}
+
+fun Pool.make(p &Pool, n Int) &Int { p.@a.new(n) }
+
+fun send(c Conn) void {}
+
+fun run(visit fun(&Pool) void) void {
+    let conn = Conn(3)
+    let @a = Arena()
+    let pool = Pool(@a, 0)
+    let reader = @a.new(Reader(&conn))
+    visit(&pool)
+    send(conn)
+    DebugIntern.print_int(pool.make(1).*)
+}
+```
+
+```error
+```
+
+**a holder that a called fun value made in an arena cannot be used after the move**
+
+`send(conn)` is reported. Nobody can look into `make`. It gets `@a` and
+`&conn`, so the `Reader` that it hands back may live in `@a` and hold `&conn`.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Reader { conn &Conn }
+
+fun send(c Conn) void {}
+
+fun run(make fun(Arena, &Conn) &Reader) void {
+    let @a = Arena()
+    let conn = Conn(3)
+    let reader = make(@a, &conn)
+    send(conn)
+    DebugIntern.print_int(reader.conn.fd)
+}
+```
+
+```error
+test.met:11:10: `conn` cannot be moved: `reader` may point at it and is used afterwards
+        let reader = make(@a, &conn)
+        send(conn)
+             ^^^^
+        DebugIntern.print_int(reader.conn.fd)
+    test.met:12:27: used here
+            DebugIntern.print_int(reader.conn.fd)
+                                  ^^^^^^
+    trace:
+      test.met:10:27: borrowed here
+            let reader = make(@a, &conn)
+                                  ^^^^^
+      test.met:10:27: passed to a called fun value here
+            let reader = make(@a, &conn)
+                                  ^^^^^
+      test.met:10:18: written through a called fun value here
+            let reader = make(@a, &conn)
+                         ^^^^^^^^^^^^^^^
+```
+
+**a reference to an `Int` that a called fun value made in an arena can be used after the move**
+
+Nothing is reported. `count` hands back an `Int` somewhere in `@a`. The
+`Reader` in `@a` holds `&conn`, but no `Reader` is read through an `&Int`.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Reader { conn &Conn }
+
+fun send(c Conn) void {}
+
+fun run(count fun(Arena) &Int) void {
+    let @a = Arena()
+    let conn = Conn(3)
+    let reader = @a.new(Reader(&conn))
+    let total = count(@a)
+    send(conn)
+    DebugIntern.print_int(total.*)
+}
+```
+
+```error
+```
+
+**a loop that declares both names in every iteration is fine**
+
+Nothing is reported. Each time round, `conn` and `r` are new, and `r.fd` runs
+before `send(conn)`.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun send(c Conn) void {}
+
+fun main() void {
+    for i in 0..3 {
+        let conn = Conn(i)
+        let r = &conn
+        DebugIntern.print_int(r.fd)
+        send(conn)
+    }
+}
+```
+
+```error
+```
+
+**a loop that assigns the value again after the move is fine**
+
+Nothing is reported. `conn = Conn(i)` gives `conn` a new value right after
+the move. So `r` points at a value that `conn` owns when the next iteration
+runs `r.fd`.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun send(c Conn) void {}
+
+fun main() void {
+    mut conn = Conn(0)
+    let r = &conn
+    for i in 0..3 {
+        DebugIntern.print_int(r.fd)
+        send(conn)
+        conn = Conn(i)
+    }
+}
+```
+
+```error
+```
+
+**a reference used after a loop that moved the value is an error**
+
+`send(conn)` is reported. The loop moves `conn` and leaves, and `r.fd` after
+the loop runs after that move.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun send(c Conn) void {}
+
+fun main() void {
+    let conn = Conn(3)
+    let r = &conn
+    for i in 0..3 {
+        if i == 1 {
+            send(conn)
+            break
+        }
+    }
+    DebugIntern.print_int(r.fd)
+}
+```
+
+```error
+test.met:10:18: `conn` cannot be moved: `r` may point at it and is used afterwards
+            if i == 1 {
+                send(conn)
+                     ^^^^
+                break
+    test.met:14:27: used here
+            DebugIntern.print_int(r.fd)
+                                  ^
+    trace:
+      test.met:7:13: borrowed here
+            let r = &conn
+                    ^^^^^
+      test.met:7:5: stored into `r` here
+            let r = &conn
+            ^^^^^^^^^^^^^
+```
+
+**a generic body that keeps a reference across its move is fine for a type that can be copied**
+
+Nothing is reported. `keeps(5)` makes `T` an `Int`, so `take(x)` takes a copy
+and `x` keeps its value. `r` still points at a value that `x` owns.
+
+```metall module
+fun take<T>(x T) void {}
+
+fun peek<T>(x &T) void {}
+
+fun keeps<T>(x T) void {
+    let r = &x
+    take(x)
+    peek(r)
+}
+
+fun main() void {
+    keeps(5)
+}
+```
+
+```error
+```
+
+**a generic body that keeps a reference across its move is an error for a nocopy type**
+
+`keeps(Conn(3))` is reported. It makes `T` a `Conn`, so `take(x)` moves `x`,
+and `peek(r)` uses a reference to it afterwards. The body is right for
+`keeps(5)`, so the error stands at the call that passes the `Conn`, and the
+lines of the body are notes.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun take<T>(x T) void {}
+
+fun peek<T>(x &T) void {}
+
+fun keeps<T>(x T) void {
+    let r = &x
+    take(x)
+    peek(r)
+}
+
+fun main() void {
+    keeps(5)
+    keeps(Conn(3))
+}
+```
+
+```error
+test.met:15:5: `main.keeps<Conn>` cannot be used with a nocopy type
+        keeps(5)
+        keeps(Conn(3))
+        ^^^^^^^^^^^^^^
+    }
+    test.met:9:10: `x` cannot be moved: `r` may point at it and is used afterwards
+            take(x)
+                 ^
+    test.met:10:10: used here
+            peek(r)
+                 ^
+    trace:
+      test.met:8:13: borrowed here
+            let r = &x
+                    ^^
+      test.met:8:5: stored into `r` here
+            let r = &x
+            ^^^^^^^^^^
+```
+
+**a reference used after the move is an error in a statement outside a function**
+
+`conn` in `let moved = conn` is reported. `r` points at `conn`, and `r.fd`
+runs after the move.
+
+```metall
+{
+    nocopy struct Conn { fd Int }
+    let conn = Conn(3)
+    let r = &conn
+    let moved = conn
+    r.fd + moved.fd
+}
+```
+
+```error
+test.met:5:17: `conn` cannot be moved: `r` may point at it and is used afterwards
+        let r = &conn
+        let moved = conn
+                    ^^^^
+        r.fd + moved.fd
+    test.met:6:5: used here
+            r.fd + moved.fd
+            ^
+    trace:
+      test.met:4:13: borrowed here
+            let r = &conn
+                    ^^^^^
+      test.met:4:5: stored into `r` here
+            let r = &conn
+            ^^^^^^^^^^^^^
+```
+
+## A moved value and the arguments read before it
+
+A call, a construction and an array literal read their parts from left to
+right and hand all of them on together. A method call also hands on the value
+it is called on. A part that points at a name cannot go on together with the
+value that moves out of that name. A part that was read out of the name and
+points somewhere else can.
+
+The error stands at the move. A note shows the part.
+
+**an argument that may hold a reference to the value cannot go on with the value**
+
+`conn` in `held(hold(&conn), conn)` is reported. `hold(&conn)` is a `Holder`
+that points at `conn`, and `held` would get it next to the value.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Holder { r &Conn }
+
+fun hold(r &Conn) Holder { Holder(r) }
+
+fun held(holder Holder, c Conn) void {}
+
+fun main() void {
+    let conn = Conn(3)
+    held(hold(&conn), conn)
+}
+```
+
+```error
+test.met:11:23: `conn` cannot be moved: an earlier part of the same expression may point at it
+        let conn = Conn(3)
+        held(hold(&conn), conn)
+                          ^^^^
+    }
+    test.met:11:10: held here
+            held(hold(&conn), conn)
+                 ^^^^^^^^^^^
+```
+
+**a reference into the value that a method hands out cannot go on with the value**
+
+`conn` in `keep(conn.fd_ref(), conn)` is reported. `conn.fd_ref()` points at
+the `fd` inside `conn`.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun Conn.fd_ref(c &Conn) &Int { &c.fd }
+
+fun keep(fd &Int, c Conn) void {}
+
+fun main() void {
+    let conn = Conn(3)
+    keep(conn.fd_ref(), conn)
+}
+```
+
+```error
+test.met:9:25: `conn` cannot be moved: an earlier part of the same expression may point at it
+        let conn = Conn(3)
+        keep(conn.fd_ref(), conn)
+                            ^^^^
+    }
+    test.met:9:10: held here
+            keep(conn.fd_ref(), conn)
+                 ^^^^^^^^^^^^^
+```
+
+**a slice that a method read out of the value can go on with the value**
+
+Nothing is reported. `conn.buffer()` is a copy of the slice in `conn`. It
+points at the bytes in the arena and not at `conn`.
+
+```metall module
+nocopy struct Conn { buf []U8 }
+
+struct Entry {
+    buf []U8
+    conn Conn
+}
+
+fun Conn.buffer(c &Conn) []U8 { c.buf }
+
+fun main() void {
+    let @a = Arena()
+    let conn = Conn(@a.slice.<U8>(4, 0))
+    let entry = Entry(conn.buffer(), conn)
+}
+```
+
+```error
+```
+
+**a slice field read out of the value can go on with the value**
+
+Nothing is reported. `conn.buf` is a copy of the slice in `conn`, and it points
+at the bytes in the arena.
+
+```metall module
+nocopy struct Conn { buf []U8 }
+
+fun keep(buf []U8, c Conn) void {}
+
+fun main() void {
+    let @a = Arena()
+    let conn = Conn(@a.slice.<U8>(4, 0))
+    keep(conn.buf, conn)
+}
+```
+
+```error
+```
+
+**what is read out of a second name counts by what it points at, not by the second name**
+
+Nothing is reported. `reader` points at `conn`, but `reader.line` is a slice
+of bytes in the arena.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Reader {
+    conn &Conn
+    line []U8
+}
+
+fun keep(line []U8, c Conn) void {}
+
+fun main() void {
+    let @a = Arena()
+    let conn = Conn(3)
+    let reader = Reader(&conn, @a.slice.<U8>(4, 0))
+    keep(reader.line, conn)
+}
+```
+
+```error
+```
+
+**a reference to the value that is read out of a second name cannot go on with the value**
+
+`conn` in `keep(reader.conn, conn)` is reported. `reader.conn` is the reference
+that `Reader(&conn)` stored, which the trace shows.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Reader { conn &Conn }
+
+fun keep(r &Conn, c Conn) void {}
+
+fun main() void {
+    let conn = Conn(3)
+    let reader = Reader(&conn)
+    keep(reader.conn, conn)
+}
+```
+
+```error
+test.met:10:23: `conn` cannot be moved: an earlier part of the same expression may point at it
+        let reader = Reader(&conn)
+        keep(reader.conn, conn)
+                          ^^^^
+    }
+    test.met:10:10: held here
+            keep(reader.conn, conn)
+                 ^^^^^^^^^^^
+    trace:
+      test.met:9:25: borrowed here
+            let reader = Reader(&conn)
+                                ^^^^^
+      test.met:9:5: stored into `reader` here
+            let reader = Reader(&conn)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**a method can take the value together with what it is called on, when that does not point at the value**
+
+Nothing is reported. `View.send` takes its `View` by value. `conn.view()` holds
+a copy of the slice in `conn`, which points at the bytes in the arena.
+
+```metall module
+nocopy struct Conn { buf []U8 }
+
+struct View { buf []U8 }
+
+fun Conn.view(c &Conn) View { View(c.buf) }
+
+fun View.send(v View, c Conn) void {}
+
+fun main() void {
+    let @a = Arena()
+    let conn = Conn(@a.slice.<U8>(4, 0))
+    conn.view().send(conn)
+}
+```
+
+```error
+```
+
+**a method cannot take the value together with what it is called on, when that points at the value**
+
+`conn` in `hold(&conn).send(conn)` is reported. `Holder.send` takes its
+`Holder` by value, and that `Holder` points at `conn`.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Holder { r &Conn }
+
+fun hold(r &Conn) Holder { Holder(r) }
+
+fun Holder.send(h Holder, c Conn) void {}
+
+fun main() void {
+    let conn = Conn(3)
+    hold(&conn).send(conn)
+}
+```
+
+```error
+test.met:11:22: `conn` cannot be moved: an earlier part of the same expression may point at it
+        let conn = Conn(3)
+        hold(&conn).send(conn)
+                         ^^^^
+    }
+    test.met:11:5: held here
+            hold(&conn).send(conn)
+            ^^^^^^^^^^^
+```
+
+**a method that borrows what it is called on can take the value, when that was only read out of the value**
+
+Nothing is reported. `View.matches` takes a `&View`. `conn.view()` has no name,
+so the method borrows a copy that nothing else reaches, and that copy points at
+the bytes in the arena.
+
+```metall module
+nocopy struct Conn { buf []U8 }
+
+struct View { buf []U8 }
+
+fun Conn.view(c &Conn) View { View(c.buf) }
+
+fun View.matches(v &View, c Conn) void {}
+
+fun main() void {
+    let @a = Arena()
+    let conn = Conn(@a.slice.<U8>(4, 0))
+    conn.view().matches(conn)
+}
+```
+
+```error
+```
+
+**a method that borrows what it is called on cannot take the value, when that points at the value**
+
+`conn` in `hold(&conn).check(conn)` is reported. `Holder.check` takes a
+`&Holder`, and the `Holder` it borrows points at `conn`.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Holder { r &Conn }
+
+fun hold(r &Conn) Holder { Holder(r) }
+
+fun Holder.check(h &Holder, c Conn) void {}
+
+fun main() void {
+    let conn = Conn(3)
+    hold(&conn).check(conn)
+}
+```
+
+```error
+test.met:11:23: `conn` cannot be moved: an earlier part of the same expression may point at it
+        let conn = Conn(3)
+        hold(&conn).check(conn)
+                          ^^^^
+    }
+    test.met:11:5: held here
+            hold(&conn).check(conn)
+            ^^^^^^^^^^^
+```
+
+**an element of an array literal that was read out of the value can go on with the value**
+
+Nothing is reported. `conn.buf` is a copy of the slice in `conn`, so the array
+can hold it next to what `rest(conn)` hands back.
+
+```metall module
+nocopy struct Conn { buf []U8 }
+
+fun rest(c Conn) []U8 { c.buf }
+
+fun main() void {
+    let @a = Arena()
+    let conn = Conn(@a.slice.<U8>(4, 0))
+    let both = [conn.buf, rest(conn)]
+}
+```
+
+```error
+```
+
+**an element of an array literal that points at the value cannot go on with the value**
+
+`conn` in `[conn.fd_ref(), other(conn, &n)]` is reported. The array holds a
+reference into `conn` when the second element moves `conn`.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun Conn.fd_ref(c &Conn) &Int { &c.fd }
+
+fun other(c Conn, fd &Int) &Int { fd }
+
+fun main() void {
+    let n = 1
+    let conn = Conn(3)
+    let both = [conn.fd_ref(), other(conn, &n)]
+}
+```
+
+```error
+test.met:10:38: `conn` cannot be moved: an earlier part of the same expression may point at it
+        let conn = Conn(3)
+        let both = [conn.fd_ref(), other(conn, &n)]
+                                         ^^^^
+    }
+    test.met:10:17: held here
+            let both = [conn.fd_ref(), other(conn, &n)]
+                        ^^^^^^^^^^^^^
+```
+
+**a closure that captured a reference to the value cannot go on with the value**
+
+`conn` in `call(fun[&conn]() Int { conn.fd }, conn)` is reported. The closure
+holds `&conn`.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun call(f fun() Int, c Conn) void {}
+
+fun main() void {
+    let conn = Conn(3)
+    call(fun[&conn]() Int { conn.fd }, conn)
+}
+```
+
+```error
+test.met:7:40: `conn` cannot be moved: an earlier part of the same expression may point at it
+        let conn = Conn(3)
+        call(fun[&conn]() Int { conn.fd }, conn)
+                                           ^^^^
+    }
+    test.met:7:10: held here
+            call(fun[&conn]() Int { conn.fd }, conn)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**an f-string holds what it interpolates, and only a reference among that may point at the value**
+
+`conn` in `show(f"{&conn.id}", conn)` is reported. The f-string holds a
+reference to the `id` inside `conn`. `copied` reports nothing: its f-string
+holds a copy of the `Id`.
+
+```metall module
+struct Id { v Int }
+pub fun Id.fmt(id Id, sw &mut StrWriter) void {}
+
+nocopy struct Conn { id Id }
+
+fun show(message FStr, c Conn) void {}
+
+fun copied() void {
+    let conn = Conn(Id(1))
+    show(f"{conn.id}", conn)
+}
+
+fun borrowed() void {
+    let conn = Conn(Id(2))
+    show(f"{&conn.id}", conn)
+}
+
+fun main() void {}
+```
+
+```error
+test.met:15:25: `conn` cannot be moved: an earlier part of the same expression may point at it
+        let conn = Conn(Id(2))
+        show(f"{&conn.id}", conn)
+                            ^^^^
+    }
+    test.met:15:10: held here
+            show(f"{&conn.id}", conn)
+                 ^^^^^^^^^^^^^
+```
+
+**a named argument that is written first is held like any other**
+
+`conn` in `held(holder = hold(&conn), c = conn)` is reported. The arguments are
+read in the order they are written, so `hold(&conn)` is held when `conn` moves.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Holder { r &Conn }
+
+fun hold(r &Conn) Holder { Holder(r) }
+
+fun held(c Conn, holder Holder) void {}
+
+fun main() void {
+    let conn = Conn(3)
+    held(holder = hold(&conn), c = conn)
+}
+```
+
+```error
+test.met:11:36: `conn` cannot be moved: an earlier part of the same expression may point at it
+        let conn = Conn(3)
+        held(holder = hold(&conn), c = conn)
+                                       ^^^^
+    }
+    test.met:11:19: held here
+            held(holder = hold(&conn), c = conn)
+                          ^^^^^^^^^^^
+```
+
+**a named field that is written first is held like any other**
+
+`conn` in `Entry(holder = hold(&conn), conn = conn)` is reported. The fields
+are read in the order they are written, so `hold(&conn)` is held when `conn`
+moves.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Holder { r &Conn }
+
+struct Entry {
+    conn Conn
+    holder Holder
+}
+
+fun hold(r &Conn) Holder { Holder(r) }
+
+fun main() void {
+    let conn = Conn(3)
+    let entry = Entry(holder = hold(&conn), conn = conn)
+}
+```
+
+```error
+test.met:14:52: `conn` cannot be moved: an earlier part of the same expression may point at it
+        let conn = Conn(3)
+        let entry = Entry(holder = hold(&conn), conn = conn)
+                                                       ^^^^
+    }
+    test.met:14:32: held here
+            let entry = Entry(holder = hold(&conn), conn = conn)
+                                       ^^^^^^^^^^^
+```
+
+**an argument of a call through a fun value is held like any other**
+
+`conn` in `f(hold(&conn), conn)` is reported. `f` gets the `Holder` next to the
+value, whatever function it stands for.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Holder { r &Conn }
+
+fun hold(r &Conn) Holder { Holder(r) }
+
+fun apply(f fun(Holder, Conn) void) void {
+    let conn = Conn(3)
+    f(hold(&conn), conn)
+}
+
+fun main() void {}
+```
+
+```error
+test.met:9:20: `conn` cannot be moved: an earlier part of the same expression may point at it
+        let conn = Conn(3)
+        f(hold(&conn), conn)
+                       ^^^^
+    }
+    test.met:9:7: held here
+            f(hold(&conn), conn)
+              ^^^^^^^^^^^
+```
+
+**an argument inside a closure body is held like any other**
+
+`c` in `held(hold(&c), c)` is reported. The body of a closure is checked like
+the body of a function.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Holder { r &Conn }
+
+fun hold(r &Conn) Holder { Holder(r) }
+
+fun held(holder Holder, c Conn) void {}
+
+fun main() void {
+    let send = fun(c Conn) void { held(hold(&c), c) }
+    send(Conn(3))
+}
+```
+
+```error
+test.met:10:50: `c` cannot be moved: an earlier part of the same expression may point at it
+    fun main() void {
+        let send = fun(c Conn) void { held(hold(&c), c) }
+                                                     ^
+        send(Conn(3))
+    test.met:10:40: held here
+            let send = fun(c Conn) void { held(hold(&c), c) }
+                                               ^^^^^^^^
+```
+
+**an argument inside a `defer` is reported once, however many ways leave the block**
+
+`conn` in `held(hold(&conn), conn)` is reported once. The `defer` runs at the
+`return` and at the end of the block, and both run the same line.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Holder { r &Conn }
+
+fun hold(r &Conn) Holder { Holder(r) }
+
+fun held(holder Holder, c Conn) void {}
+
+fun leave(early Bool) void {
+    let conn = Conn(3)
+    defer { held(hold(&conn), conn) }
+    if early {
+        return void
+    }
+}
+
+fun main() void {}
+```
+
+```error
+test.met:11:31: `conn` cannot be moved: an earlier part of the same expression may point at it
+        let conn = Conn(3)
+        defer { held(hold(&conn), conn) }
+                                  ^^^^
+        if early {
+    test.met:11:18: held here
+            defer { held(hold(&conn), conn) }
+                         ^^^^^^^^^^^
+```
+
+**an argument inside a `defer` is fine when both arms of a `when` on a Bool panic**
+
+Nothing is reported. One of the two arms runs, and both panic. So `serve`
+never reaches its end, and nothing runs the `defer`.
+
+```metall module
+nocopy struct Conn { buf []U8 }
+
+fun keep(buf []U8, c Conn) void {}
+
+fun serve(flag Bool, conn Conn) void {
+    defer { keep(conn.buf, conn) }
+    when flag {
+        case true: panic("a")
+        case false: panic("b")
+    }
+}
+```
+
+```error
+```
+
+**an argument inside a `when` arm that never runs is fine**
+
+Nothing is reported. `case 3` never runs, because `case 1..=3` takes 3 first.
+
+```metall module
+nocopy struct Conn { buf []U8 }
+
+fun keep(buf []U8, c Conn) Int { 1 }
+
+fun pick(n Int, conn Conn) Int {
+    when n {
+        case 1..=3: 2
+        case 3: keep(conn.buf, conn)
+        else: 0
+    }
+}
+```
+
+```error
+```
+
+**what a called fun value made in an arena cannot go on with the value**
+
+`conn` in `both(make(@a, &conn), conn)` is reported. Nobody can look into
+`make`. It gets `@a` and `&conn`, so the `Reader` that it hands back may live
+in `@a` and hold `&conn`.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Reader { conn &Conn }
+
+fun run(make fun(Arena, &Conn) &Reader, both fun(&Reader, Conn) void) void {
+    let @a = Arena()
+    let conn = Conn(3)
+    both(make(@a, &conn), conn)
+}
+```
+
+```error
+test.met:8:27: `conn` cannot be moved: an earlier part of the same expression may point at it
+        let conn = Conn(3)
+        both(make(@a, &conn), conn)
+                              ^^^^
+    }
+    test.met:8:10: held here
+            both(make(@a, &conn), conn)
+                 ^^^^^^^^^^^^^^^
+```
+
+**an f-string cannot interpolate a reference to the value before it moves the value**
+
+`conn` in `take(conn)` is reported. The f-string keeps `r` to print it later,
+and `r` points at the `id` inside `conn`.
+
+```metall module
+struct Id { v Int }
+pub fun Id.fmt(id Id, sw &mut StrWriter) void {}
+
+nocopy struct Conn { id Id }
+
+fun take(c Conn) Id { c.id }
+
+fun show(message FStr) void {}
+
+fun main() void {
+    let conn = Conn(Id(3))
+    let r = &conn.id
+    show(f"{r}{take(conn)}")
+}
+```
+
+```error
+test.met:13:21: `conn` cannot be moved: `r` may point at it and is used earlier in the same expression
+        let r = &conn.id
+        show(f"{r}{take(conn)}")
+                        ^^^^
+    }
+    test.met:13:13: used here
+            show(f"{r}{take(conn)}")
+                    ^
+    trace:
+      test.met:12:13: borrowed here
+            let r = &conn.id
+                    ^^^^^^^^
+      test.met:12:5: stored into `r` here
+            let r = &conn.id
+            ^^^^^^^^^^^^^^^^
+```
+
+**an argument is held in a statement outside a function as well**
+
+`conn` in `held(hold(&conn), conn)` is reported.
+
+```metall
+{
+    nocopy struct Conn { fd Int }
+    struct Holder { r &Conn }
+    fun hold(r &Conn) Holder { Holder(r) }
+    fun held(holder Holder, c Conn) void {}
+    let conn = Conn(3)
+    held(hold(&conn), conn)
+}
+```
+
+```error
+test.met:7:23: `conn` cannot be moved: an earlier part of the same expression may point at it
+        let conn = Conn(3)
+        held(hold(&conn), conn)
+                          ^^^^
+    }
+    test.met:7:10: held here
+            held(hold(&conn), conn)
+                 ^^^^^^^^^^^
+```
+
+**an argument that is wrapped into an optional still counts**
+
+`conn` in `keep(conn.fd_ref(), conn)` is reported. `keep` takes a `?&Int`, and
+the optional holds the reference into `conn`.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun Conn.fd_ref(c &Conn) &Int { &c.fd }
+
+fun keep(fd ?&Int, c Conn) void {}
+
+fun main() void {
+    let conn = Conn(3)
+    keep(conn.fd_ref(), conn)
+}
+```
+
+```error
+test.met:9:25: `conn` cannot be moved: an earlier part of the same expression may point at it
+        let conn = Conn(3)
+        keep(conn.fd_ref(), conn)
+                            ^^^^
+    }
+    test.met:9:10: held here
+            keep(conn.fd_ref(), conn)
+                 ^^^^^^^^^^^^^
+```
+
+**a generic body that holds a reference to its `T` while it moves it is fine for a type that can be copied**
+
+Nothing is reported. `keeps(5)` makes `T` an `Int`, so `both(same(&x), x)`
+takes a copy of `x`.
+
+```metall module
+fun same<T>(r &T) &T { r }
+
+fun both<T>(r &T, x T) void {}
+
+fun keeps<T>(x T) void {
+    both(same(&x), x)
+}
+
+fun main() void {
+    keeps(5)
+}
+```
+
+```error
+```
+
+**a generic body that holds a reference to its `T` while it moves it is an error for a nocopy type**
+
+`keeps(Conn(3))` is reported. It makes `T` a `Conn`, so `both(same(&x), x)`
+moves `x` while it holds a reference to it. The body is right for `keeps(5)`,
+so the error stands at the call that passes the `Conn`.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun same<T>(r &T) &T { r }
+
+fun both<T>(r &T, x T) void {}
+
+fun keeps<T>(x T) void {
+    both(same(&x), x)
+}
+
+fun main() void {
+    keeps(5)
+    keeps(Conn(3))
+}
+```
+
+```error
+test.met:13:5: `main.keeps<Conn>` cannot be used with a nocopy type
+        keeps(5)
+        keeps(Conn(3))
+        ^^^^^^^^^^^^^^
+    }
+    test.met:8:20: `x` cannot be moved: an earlier part of the same expression may point at it
+            both(same(&x), x)
+                           ^
+    test.met:8:10: held here
+            both(same(&x), x)
+                 ^^^^^^^^
+```
+
+## A moved value that points into itself
+
+A move puts the value in a new place. A pointer inside the value still points
+where it pointed before. When that is the place the value leaves, the value
+would go on pointing at its old self. So a value that may point into itself
+cannot be moved.
+
+The error stands at the move. Its trace shows the steps that made the pointer.
+
+**a value that holds a view into its own buffer cannot be moved**
+
+`drain(reader)` is reported. `reader.rest` points at `reader.buf`. After the
+move the value would have a new buffer, and `rest` would still point at the
+old one. The trace shows the line that stored the view.
+
+```metall module
+nocopy struct Reader {
+    buf [4]U8
+    rest []U8
+}
+
+fun drain(r Reader) void {}
+
+fun main() void {
+    mut reader = Reader([1, 2, 3, 4], [])
+    reader.rest = reader.buf[..]
+    drain(reader)
+}
+```
+
+```error
+test.met:11:11: `reader` cannot be moved: it may point at itself
+        reader.rest = reader.buf[..]
+        drain(reader)
+              ^^^^^^
+    }
+    trace:
+      test.met:10:5: stored into `reader` here
+            reader.rest = reader.buf[..]
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**a value that points into itself cannot be moved into another name**
+
+`n` in `let m = n` is reported. `n.me` points at `n.fd`, and `m.me` would
+still point there.
+
+```metall module
+nocopy struct Node {
+    fd Int
+    me &Int
+}
+
+fun main() void {
+    let zero = 0
+    mut n = Node(1, &zero)
+    n.me = &n.fd
+    let m = n
+}
+```
+
+```error
+test.met:10:13: `n` cannot be moved: it may point at itself
+        n.me = &n.fd
+        let m = n
+                ^
+    }
+    trace:
+      test.met:9:12: borrowed here
+            n.me = &n.fd
+                   ^^^^^
+      test.met:9:5: stored into `n` here
+            n.me = &n.fd
+            ^^^^^^^^^^^^
+```
+
+**a value that a function tied to itself cannot be moved**
+
+`take(n)` is reported. `tie` stores a reference to `n.fd` in `n.me`.
+
+```metall module
+nocopy struct Node {
+    fd Int
+    me &Int
+}
+
+fun take(n Node) void {}
+
+fun tie(n &mut Node) void { n.me = &n.fd }
+
+fun main() void {
+    let zero = 0
+    mut n = Node(1, &zero)
+    tie(&mut n)
+    take(n)
+}
+```
+
+```error
+test.met:14:10: `n` cannot be moved: it may point at itself
+        tie(&mut n)
+        take(n)
+             ^
+    }
+    trace:
+      test.met:13:9: borrowed here
+            tie(&mut n)
+                ^^^^^^
+      test.met:13:9: passed to `main.tie` here
+            tie(&mut n)
+                ^^^^^^
+      test.met:8:36: borrowed here
+        fun tie(n &mut Node) void { n.me = &n.fd }
+                                           ^^^^^
+      test.met:8:29: stored into `n` here
+        fun tie(n &mut Node) void { n.me = &n.fd }
+                                    ^^^^^^^^^^^^
+```
+
+**two values that point at each other cannot be moved**
+
+`take(a)` is reported. `a` points at `b`, and `b` points back at `a`. After
+the move the value would still reach the place it left, through `b`.
+
+```metall module
+nocopy struct Peer {
+    fd Int
+    other ?&Peer
+}
+
+fun take(p Peer) void {}
+
+fun main() void {
+    mut a = Peer(1, None())
+    mut b = Peer(2, None())
+    a.other = &b
+    b.other = &a
+    take(a)
+}
+```
+
+```error
+test.met:13:10: `a` cannot be moved: it may point at itself
+        b.other = &a
+        take(a)
+             ^
+    }
+    trace:
+      test.met:12:15: borrowed here
+            b.other = &a
+                      ^^
+      test.met:12:15: wrapped into a union here
+            b.other = &a
+                      ^^
+      test.met:12:5: stored into `b` here
+            b.other = &a
+            ^^^^^^^^^^^^
+```
+
+**a value that a fun value got by `&mut` cannot be moved when the fun could have tied it to itself**
+
+`take(n)` is reported. Nobody can look into `f`. It gets `&mut n`, and a `Node`
+has an `&Int` field next to an `Int` field, so `f` could have stored `&n.fd`
+in `n.me`.
+
+```metall module
+nocopy struct Node {
+    fd Int
+    me &Int
+}
+
+fun take(n Node) void {}
+
+fun run(f fun(&mut Node) void) void {
+    let zero = 0
+    mut n = Node(1, &zero)
+    f(&mut n)
+    take(n)
+}
+```
+
+```error
+test.met:12:10: `n` cannot be moved: it may point at itself
+        f(&mut n)
+        take(n)
+             ^
+    }
+    trace:
+      test.met:11:7: borrowed here
+            f(&mut n)
+              ^^^^^^
+      test.met:11:7: passed to a called fun value here
+            f(&mut n)
+              ^^^^^^
+      test.met:11:5: written through a called fun value here
+            f(&mut n)
+            ^^^^^^^^^
+```
+
+**a name that pointed into itself still counts after it got a new value**
+
+`take(n)` is reported, although the `Node` that `n` holds by then points at
+`zero`. Where a name points is not followed from line to line. `n` pointed
+into itself once, so it counts. The trace shows the store from before the
+assignment.
+
+```metall module
+nocopy struct Node {
+    fd Int
+    me &Int
+}
+
+fun take(n Node) void {}
+
+fun main() void {
+    let zero = 0
+    mut n = Node(1, &zero)
+    n.me = &n.fd
+    n = Node(2, &zero)
+    take(n)
+}
+```
+
+```error
+test.met:13:10: `n` cannot be moved: it may point at itself
+        n = Node(2, &zero)
+        take(n)
+             ^
+    }
+    trace:
+      test.met:11:12: borrowed here
+            n.me = &n.fd
+                   ^^^^^
+      test.met:11:5: stored into `n` here
+            n.me = &n.fd
+            ^^^^^^^^^^^^
+```
+
+**a returned value that points into itself is reported as an escape only**
+
+`&n.fd` is reported, once. The reference cannot leave `make` inside the
+`Node`. Returning `n` is also a move of a value that points into itself, and
+that is not reported a second time.
+
+```metall module
+nocopy struct Node {
+    fd Int
+    me &Int
+}
+
+fun make(zero &Int) Node {
+    mut n = Node(1, zero)
+    n.me = &n.fd
+    n
+}
+```
+
+```error
+test.met:8:12: reference escaping its allocation scope (via block result)
+        mut n = Node(1, zero)
+        n.me = &n.fd
+               ^^^^^
+        n
+    trace:
+      test.met:8:12: borrowed here
+            n.me = &n.fd
+                   ^^^^^
+      test.met:8:5: stored into `n` here
+            n.me = &n.fd
+            ^^^^^^^^^^^^
+      test.met:9:5: escapes here
+            n
+            ^
+```
+
+**a value that points into itself and is returned through a call is reported as an escape only**
+
+`&n.fd` is reported, once. `wrap(n)` moves `n`, and what `wrap` hands back
+leaves `make` with the reference in it. The move is not reported a second
+time.
+
+```metall module
+nocopy struct Node {
+    fd Int
+    me &Int
+}
+
+fun wrap(n Node) Node { n }
+
+fun make(zero &Int) Node {
+    mut n = Node(1, zero)
+    n.me = &n.fd
+    wrap(n)
+}
+```
+
+```error
+test.met:10:12: reference escaping its allocation scope (via block result)
+        mut n = Node(1, zero)
+        n.me = &n.fd
+               ^^^^^
+        wrap(n)
+    trace:
+      test.met:10:12: borrowed here
+            n.me = &n.fd
+                   ^^^^^
+      test.met:10:5: stored into `n` here
+            n.me = &n.fd
+            ^^^^^^^^^^^^
+      test.met:11:10: passed to `main.wrap` here
+            wrap(n)
+                 ^
+      test.met:11:5: returned from `main.wrap` here
+            wrap(n)
+            ^^^^^^^
+      test.met:11:5: escapes here
+            wrap(n)
+            ^^^^^^^
+```
+
+**a move of a value that points into itself is not reported while its pointer is reported as an escape**
+
+`&n.fd` is reported, once. Its trace ends at `out.* = n.me`, where the
+reference leaves `leak`. `take(n)` moves a value that points into itself, but
+the pointer is reported already. Without the line `out.* = n.me`, `take(n)`
+is reported.
+
+```metall module
+nocopy struct Node {
+    fd Int
+    me &Int
+}
+
+fun take(n Node) void {}
+
+fun leak(out &mut &Int, zero &Int) void {
+    mut n = Node(1, zero)
+    n.me = &n.fd
+    out.* = n.me
+    take(n)
+}
+```
+
+```error
+test.met:10:12: reference escaping its allocation scope (via deref assignment)
+        mut n = Node(1, zero)
+        n.me = &n.fd
+               ^^^^^
+        out.* = n.me
+    trace:
+      test.met:10:12: borrowed here
+            n.me = &n.fd
+                   ^^^^^
+      test.met:10:5: stored into `n` here
+            n.me = &n.fd
+            ^^^^^^^^^^^^
+      test.met:11:5: escapes here
+            out.* = n.me
+            ^^^^^^^^^^^^
+```
+
+**a value that points at another local can be moved**
+
+Nothing is reported. `reader` points at `conn` and not into itself.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+nocopy struct Reader { conn &Conn }
+
+fun drain(r Reader) void {}
+
+fun main() void {
+    let conn = Conn(3)
+    let reader = Reader(&conn)
+    drain(reader)
+}
+```
+
+```error
+```
+
+**a list whose nodes point at each other in an arena can be moved**
+
+Nothing is reported. `list` points at the nodes in `@a`, and the nodes point
+at each other. None of them points at `list`.
+
+```metall module
+struct Node {
+    value Int
+    next ?&Node
+}
+
+nocopy struct List { head ?&Node }
+
+fun take(l List) void {}
+
+fun main() void {
+    let @a = Arena()
+    let first = @a.new(Node(1, None()))
+    let second = @a.new(Node(2, first))
+    let list = List(second)
+    take(list)
+}
+```
+
+```error
+```
+
+**a value that was made from a reference to its own name can be moved**
+
+Nothing is reported. `refresh` reads `conn.buf` and hands back a new `Conn`
+with the same slice. The slice points at the bytes in `@a` and not at `conn`.
+
+```metall module
+nocopy struct Conn { buf []U8 }
+
+fun send(c Conn) void {}
+
+fun refresh(c &Conn) Conn { Conn(c.buf) }
+
+fun main() void {
+    let @a = Arena()
+    mut conn = Conn(@a.slice.<U8>(4, 0))
+    conn = refresh(&conn)
+    send(conn)
+}
+```
+
+```error
+```
+
+**a value that a function changed through `&mut` can be moved**
+
+Nothing is reported. `touch` gets `&mut n` and only writes `n.fd`. It stores
+no pointer.
+
+```metall module
+nocopy struct Node {
+    fd Int
+    me &Int
+}
+
+fun take(n Node) void {}
+
+fun touch(n &mut Node) void { n.fd = 2 }
+
+fun main() void {
+    let zero = 0
+    mut n = Node(1, &zero)
+    touch(&mut n)
+    take(n)
+}
+```
+
+```error
+```
+
+**a value that no fun value could tie to itself can be lent to one and moved**
+
+Nothing is reported. Nobody can look into `f`, but a `Conn` has no field that
+its slice could point at. So `f` cannot have tied `conn` to itself.
+
+```metall module
+nocopy struct Conn {
+    fd Int
+    buf []U8
+}
+
+fun send(c Conn) void {}
+
+fun run(f fun(&mut Conn) void, buf []U8) void {
+    mut conn = Conn(1, buf)
+    f(&mut conn)
+    send(conn)
+}
+```
+
+```error
+```
+
+**a value that holds an arena handle can be lent to a fun value and moved**
+
+Nothing is reported. Nobody can look into `visit`, and it may put something
+that points at `conn` into the arena of `conn`. `conn` holds only the handle,
+and a handle reads nothing that is in its arena.
+
+```metall module
+nocopy struct Conn {
+    fd Int
+    @a Arena
+}
+
+fun send(c Conn) void {}
+
+fun run(visit fun(&Conn) void) void {
+    let @a = Arena()
+    let conn = Conn(3, @a)
+    visit(&conn)
+    send(conn)
+}
+```
+
+```error
+```
+
+## A move that only a nocopy type makes in a generic function
+
+A generic function is checked for every type it is used with. `take(x)` takes
+a copy of an `Int` and moves a `Conn`. So one body can be right for an `Int`
+and wrong for a `Conn`.
+
+Such an error stands where the function is asked for with the nocopy type,
+because that is the line the caller can change. Its message says that the
+function cannot be used with a nocopy type, and names the function with its
+type argument. The first note is the error that the body gets for that type,
+at its own line.
+
+The line to blame is the first one that gives a generic function a nocopy
+type. A function that only hands its own type on to a second one is not to
+blame, so the error stands at the call that passed the type first. A function
+that passes a nocopy type of its own to a second one is to blame itself.
+
+A body that moves a nocopy value whatever its type argument is gets the error
+in the body, like a plain function.
+
+**a nocopy type that is handed on to a second generic function is reported at the call that passed it first**
+
+`hands_on(Conn(3))` is reported. It makes `T` a `Conn`, and `hands_on` gives
+`x` to `keeps`, which moves it while `r` points at it. The message names
+`hands_on<Conn>`, which the reported line shows. The note shows the move in
+the body of `keeps`.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun take<T>(x T) void {}
+
+fun peek<T>(x &T) void {}
+
+fun keeps<T>(x T) void {
+    let r = &x
+    take(x)
+    peek(r)
+}
+
+fun hands_on<T>(x T) void {
+    keeps(x)
+}
+
+fun main() void {
+    hands_on(Conn(3))
+}
+```
+
+```error
+test.met:18:5: `main.hands_on<Conn>` cannot be used with a nocopy type
+    fun main() void {
+        hands_on(Conn(3))
+        ^^^^^^^^^^^^^^^^^
+    }
+    test.met:9:10: `x` cannot be moved: `r` may point at it and is used afterwards
+            take(x)
+                 ^
+    test.met:10:10: used here
+            peek(r)
+                 ^
+    trace:
+      test.met:8:13: borrowed here
+            let r = &x
+                    ^^
+      test.met:8:5: stored into `r` here
+            let r = &x
+            ^^^^^^^^^^
+```
+
+**a generic function that passes a nocopy type of its own to a second one is reported at that call**
+
+`keeps(Conn(1))` in `makes` is reported, and `makes(5)` is not. `makes` passes
+a `Conn` whatever its own `T` is, so its caller cannot change anything.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun take<T>(x T) void {}
+
+fun peek<T>(x &T) void {}
+
+fun keeps<T>(x T) void {
+    let r = &x
+    take(x)
+    peek(r)
+}
+
+fun makes<T>(x T) void {
+    keeps(Conn(1))
+}
+
+fun main() void {
+    makes(5)
+}
+```
+
+```error
+test.met:14:5: `main.keeps<Conn>` cannot be used with a nocopy type
+    fun makes<T>(x T) void {
+        keeps(Conn(1))
+        ^^^^^^^^^^^^^^
+    }
+    test.met:9:10: `x` cannot be moved: `r` may point at it and is used afterwards
+            take(x)
+                 ^
+    test.met:10:10: used here
+            peek(r)
+                 ^
+    trace:
+      test.met:8:13: borrowed here
+            let r = &x
+                    ^^
+      test.met:8:5: stored into `r` here
+            let r = &x
+            ^^^^^^^^^^
+```
+
+**a generic function that nothing calls is reported for a nocopy type that it passes to a second one**
+
+`keeps(Conn(1))` in `makes` is reported although nothing calls `makes`. The
+call passes a `Conn` for every `T`, so no call of `makes` is needed to know
+that it is wrong.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun take<T>(x T) void {}
+
+fun peek<T>(x &T) void {}
+
+fun keeps<T>(x T) void {
+    let r = &x
+    take(x)
+    peek(r)
+}
+
+fun makes<T>(x T) void {
+    keeps(Conn(1))
+}
+```
+
+```error
+test.met:14:5: `main.keeps<Conn>` cannot be used with a nocopy type
+    fun makes<T>(x T) void {
+        keeps(Conn(1))
+        ^^^^^^^^^^^^^^
+    }
+    test.met:9:10: `x` cannot be moved: `r` may point at it and is used afterwards
+            take(x)
+                 ^
+    test.met:10:10: used here
+            peek(r)
+                 ^
+    trace:
+      test.met:8:13: borrowed here
+            let r = &x
+                    ^^
+      test.met:8:5: stored into `r` here
+            let r = &x
+            ^^^^^^^^^^
+```
+
+**two nocopy types that a generic function cannot take are each reported at their own call**
+
+`keeps(Conn(3))` and `keeps(File(4))` are both reported. Each call asks for
+`keeps` with a type of its own, so each message names another one.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+nocopy struct File { fd Int }
+
+fun take<T>(x T) void {}
+
+fun peek<T>(x &T) void {}
+
+fun keeps<T>(x T) void {
+    let r = &x
+    take(x)
+    peek(r)
+}
+
+fun main() void {
+    keeps(Conn(3))
+    keeps(File(4))
+}
+```
+
+```error
+test.met:16:5: `main.keeps<Conn>` cannot be used with a nocopy type
+    fun main() void {
+        keeps(Conn(3))
+        ^^^^^^^^^^^^^^
+        keeps(File(4))
+    test.met:11:10: `x` cannot be moved: `r` may point at it and is used afterwards
+            take(x)
+                 ^
+    test.met:12:10: used here
+            peek(r)
+                 ^
+    trace:
+      test.met:10:13: borrowed here
+            let r = &x
+                    ^^
+      test.met:10:5: stored into `r` here
+            let r = &x
+            ^^^^^^^^^^
+
+test.met:17:5: `main.keeps<File>` cannot be used with a nocopy type
+        keeps(Conn(3))
+        keeps(File(4))
+        ^^^^^^^^^^^^^^
+    }
+    test.met:11:10: `x` cannot be moved: `r` may point at it and is used afterwards
+            take(x)
+                 ^
+    test.met:12:10: used here
+            peek(r)
+                 ^
+    trace:
+      test.met:10:13: borrowed here
+            let r = &x
+                    ^^
+      test.met:10:5: stored into `r` here
+            let r = &x
+            ^^^^^^^^^^
+```
+
+**two calls that pass the same nocopy type are reported once, at the first call**
+
+Only `keeps(Conn(3))` is reported. `keeps(Conn(4))` asks for the same `keeps`
+with the same type, and that one is checked once.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun take<T>(x T) void {}
+
+fun peek<T>(x &T) void {}
+
+fun keeps<T>(x T) void {
+    let r = &x
+    take(x)
+    peek(r)
+}
+
+fun main() void {
+    keeps(Conn(3))
+    keeps(Conn(4))
+}
+```
+
+```error
+test.met:14:5: `main.keeps<Conn>` cannot be used with a nocopy type
+    fun main() void {
+        keeps(Conn(3))
+        ^^^^^^^^^^^^^^
+        keeps(Conn(4))
+    test.met:9:10: `x` cannot be moved: `r` may point at it and is used afterwards
+            take(x)
+                 ^
+    test.met:10:10: used here
+            peek(r)
+                 ^
+    trace:
+      test.met:8:13: borrowed here
+            let r = &x
+                    ^^
+      test.met:8:5: stored into `r` here
+            let r = &x
+            ^^^^^^^^^^
+```
+
+**a generic body that moves a nocopy value of its own is reported in the body**
+
+`take(conn)` is reported, and `makes(5)` is not. `conn` is a `Conn` whatever
+`T` is, so no call can make this body right.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun take<T>(x T) void {}
+
+fun peek<T>(x &T) void {}
+
+fun makes<T>(x T) void {
+    let conn = Conn(1)
+    let r = &conn
+    take(conn)
+    peek(r)
+}
+
+fun main() void {
+    makes(5)
+}
+```
+
+```error
+test.met:10:10: `conn` cannot be moved: `r` may point at it and is used afterwards
+        let r = &conn
+        take(conn)
+             ^^^^
+        peek(r)
+    test.met:11:10: used here
+            peek(r)
+                 ^
+    trace:
+      test.met:9:13: borrowed here
+            let r = &conn
+                    ^^^^^
+      test.met:9:5: stored into `r` here
+            let r = &conn
+            ^^^^^^^^^^^^^
+```
+
+**a closure in a generic body that moves the nocopy type is reported at the call of the function**
+
+`keeps(Conn(3))` is reported. The closure `run` takes a `T`, which is a `Conn`
+here, and moves `y` while `r` points at it. The note shows the move inside the
+closure.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun take<T>(x T) void {}
+
+fun peek<T>(x &T) void {}
+
+fun keeps<T>(x T) void {
+    let run = fun(y T) void {
+        let r = &y
+        take(y)
+        peek(r)
+    }
+    run(x)
+}
+
+fun main() void {
+    keeps(Conn(3))
+}
+```
+
+```error
+test.met:17:5: `main.keeps<Conn>` cannot be used with a nocopy type
+    fun main() void {
+        keeps(Conn(3))
+        ^^^^^^^^^^^^^^
+    }
+    test.met:10:14: `y` cannot be moved: `r` may point at it and is used afterwards
+                take(y)
+                     ^
+    test.met:11:14: used here
+                peek(r)
+                     ^
+    trace:
+      test.met:9:17: borrowed here
+                let r = &y
+                        ^^
+      test.met:9:9: stored into `r` here
+                let r = &y
+                ^^^^^^^^^^
+```
+
+**a method of a generic struct that moves the nocopy type is reported at its call**
+
+`Box(Conn(3)).forward()` is reported. A `Box<Conn>` holds a `Conn`, so it
+cannot be copied, and `take(b)` moves `b` while `r` points at it. The message
+names the method with the type that the struct holds.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Box<T> { v T }
+
+fun take<T>(x T) void {}
+
+fun peek<T>(x &T) void {}
+
+fun Box.forward(b Box<T>) void {
+    let r = &b
+    take(b)
+    peek(r)
+}
+
+fun main() void {
+    Box(Conn(3)).forward()
+}
+```
+
+```error
+test.met:16:5: `main.Box.forward<Conn>` cannot be used with a nocopy type
+    fun main() void {
+        Box(Conn(3)).forward()
+        ^^^^^^^^^^^^^^^^^^^^^^
+    }
+    test.met:11:10: `b` cannot be moved: `r` may point at it and is used afterwards
+            take(b)
+                 ^
+    test.met:12:10: used here
+            peek(r)
+                 ^
+    trace:
+      test.met:10:13: borrowed here
+            let r = &b
+                    ^^
+      test.met:10:5: stored into `r` here
+            let r = &b
+            ^^^^^^^^^^
+```
+
+**a generic function taken as a value for a nocopy type is reported where it is taken**
+
+`keeps.<Conn>` is reported. Nothing calls `f`, but naming `keeps` with a
+`Conn` already asks for it.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+fun take<T>(x T) void {}
+
+fun peek<T>(x &T) void {}
+
+fun keeps<T>(x T) void {
+    let r = &x
+    take(x)
+    peek(r)
+}
+
+fun main() void {
+    let f = keeps.<Conn>
+}
+```
+
+```error
+test.met:14:13: `main.keeps<Conn>` cannot be used with a nocopy type
+    fun main() void {
+        let f = keeps.<Conn>
+                ^^^^^^^^^^^^
+    }
+    test.met:9:10: `x` cannot be moved: `r` may point at it and is used afterwards
+            take(x)
+                 ^
+    test.met:10:10: used here
+            peek(r)
+                 ^
+    trace:
+      test.met:8:13: borrowed here
+            let r = &x
+                    ^^
+      test.met:8:5: stored into `r` here
+            let r = &x
+            ^^^^^^^^^^
+```
+
+**a generic body that ties a value of the nocopy type to itself is reported at the call**
+
+`ties(Conn(2), &conn)` is reported. A `Link<Conn>` cannot be copied, so
+`take(link)` moves `link` while `link.me` points at `link.v`.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Link<T> {
+    v T
+    me &T
+}
+
+fun take<T>(x T) void {}
+
+fun ties<T>(x T, other &T) void {
+    mut link = Link(x, other)
+    link.me = &link.v
+    take(link)
+}
+
+fun main() void {
+    let conn = Conn(1)
+    ties(Conn(2), &conn)
+}
+```
+
+```error
+test.met:18:5: `main.ties<Conn>` cannot be used with a nocopy type
+        let conn = Conn(1)
+        ties(Conn(2), &conn)
+        ^^^^^^^^^^^^^^^^^^^^
+    }
+    test.met:13:10: `link` cannot be moved: it may point at itself
+            take(link)
+                 ^^^^
+    trace:
+      test.met:12:15: borrowed here
+            link.me = &link.v
+                      ^^^^^^^
+      test.met:12:5: stored into `link` here
+            link.me = &link.v
+            ^^^^^^^^^^^^^^^^^
+```
+
+**a generic function that nothing calls is not reported for a move that only a nocopy type makes**
+
+Nothing is reported. No call makes `T` a nocopy type, and for a type that can
+be copied `take(x)` takes a copy.
+
+```metall module
+fun take<T>(x T) void {}
+
+fun peek<T>(x &T) void {}
+
+fun keeps<T>(x T) void {
+    let r = &x
+    take(x)
+    peek(r)
+}
+```
+
+```error
+```
+
+## A moved field and what points into its struct
+
+Handing a `nocopy` field on by value moves it out of its struct. The struct
+stays where it is, without that field. A name that points at the moved field
+could still reach it, so such a name cannot be used once the field is moved.
+A name that points at another field of the struct is not affected.
+
+The error stands at the move and names the moved field.
+
+**a reference to a struct cannot be used after one of its fields was moved**
+
+`send(pair.left)` is reported. `r` points at `pair`, and `r.left.fd` reads the
+moved field after the move.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Pair {
+    left Conn
+    right Conn
+}
+
+fun send(c Conn) void {}
+
+fun main() void {
+    let pair = Pair(Conn(1), Conn(2))
+    let r = &pair
+    send(pair.left)
+    DebugIntern.print_int(r.left.fd)
+}
+```
+
+```error
+test.met:13:10: `pair.left` cannot be moved: `r` may point at it and is used afterwards
+        let r = &pair
+        send(pair.left)
+             ^^^^^^^^^
+        DebugIntern.print_int(r.left.fd)
+    test.met:14:27: used here
+            DebugIntern.print_int(r.left.fd)
+                                  ^
+    trace:
+      test.met:12:13: borrowed here
+            let r = &pair
+                    ^^^^^
+      test.met:12:5: stored into `r` here
+            let r = &pair
+            ^^^^^^^^^^^^^
+```
+
+**a reference to a field cannot be used after that field was moved**
+
+`send(pair.left)` is reported. `r` points at `pair.left`, and `r.fd` runs
+after the move.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Pair {
+    left Conn
+    right Conn
+}
+
+fun send(c Conn) void {}
+
+fun main() void {
+    let pair = Pair(Conn(1), Conn(2))
+    let r = &pair.left
+    send(pair.left)
+    DebugIntern.print_int(r.fd)
+}
+```
+
+```error
+test.met:13:10: `pair.left` cannot be moved: `r` may point at it and is used afterwards
+        let r = &pair.left
+        send(pair.left)
+             ^^^^^^^^^
+        DebugIntern.print_int(r.fd)
+    test.met:14:27: used here
+            DebugIntern.print_int(r.fd)
+                                  ^
+    trace:
+      test.met:12:13: borrowed here
+            let r = &pair.left
+                    ^^^^^^^^^^
+      test.met:12:5: stored into `r` here
+            let r = &pair.left
+            ^^^^^^^^^^^^^^^^^^
+```
+
+**a reference to one field can be used after another field was moved**
+
+Nothing is reported. `r` points at `pair.right`, which keeps its value when
+`pair.left` moves.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Pair {
+    left Conn
+    right Conn
+}
+
+fun send(c Conn) void {}
+
+fun main() void {
+    let pair = Pair(Conn(1), Conn(2))
+    let r = &pair.right
+    send(pair.left)
+    DebugIntern.print_int(r.fd)
+}
+```
+
+```error
+```
+
+**a field that points at a moved field of its struct cannot be used afterwards**
+
+`send(n.conn)` is reported. `n.me` points at `n.conn`, and `n.me.fd` runs
+after the move.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Node {
+    conn Conn
+    me &Conn
+}
+
+fun send(c Conn) void {}
+
+fun main() void {
+    let far = Conn(9)
+    mut n = Node(Conn(1), &far)
+    n.me = &n.conn
+    send(n.conn)
+    DebugIntern.print_int(n.me.fd)
+}
+```
+
+```error
+test.met:14:10: `n.conn` cannot be moved: `n` may point at it and is used afterwards
+        n.me = &n.conn
+        send(n.conn)
+             ^^^^^^
+        DebugIntern.print_int(n.me.fd)
+    test.met:15:27: used here
+            DebugIntern.print_int(n.me.fd)
+                                  ^
+    trace:
+      test.met:13:12: borrowed here
+            n.me = &n.conn
+                   ^^^^^^^
+      test.met:13:5: stored into `n` here
+            n.me = &n.conn
+            ^^^^^^^^^^^^^^
+```
+
+**a field that points elsewhere can be used after another field was moved**
+
+Nothing is reported. `n.me` points at `far`, so `n.me.fd` does not reach the
+moved `n.conn`.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Node {
+    conn Conn
+    me &Conn
+}
+
+fun send(c Conn) void {}
+
+fun main() void {
+    let far = Conn(9)
+    let n = Node(Conn(1), &far)
+    send(n.conn)
+    DebugIntern.print_int(n.me.fd)
+}
+```
+
+```error
+```
+
+**a field that points at another field cannot be passed along with that field moved**
+
+`n.conn` as the second argument is reported. `n.me` points at `n.conn`, so
+`both` would get a reference to a `Conn` that it also owns.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Node {
+    conn Conn
+    me &Conn
+}
+
+fun both(a &Conn, c Conn) void {}
+
+fun main() void {
+    let far = Conn(9)
+    mut n = Node(Conn(1), &far)
+    n.me = &n.conn
+    both(n.me, n.conn)
+}
+```
+
+```error
+test.met:14:16: `n.conn` cannot be moved: an earlier part of the same expression may point at it
+        n.me = &n.conn
+        both(n.me, n.conn)
+                   ^^^^^^
+    }
+    test.met:14:10: held here
+            both(n.me, n.conn)
+                 ^^^^
+    trace:
+      test.met:13:12: borrowed here
+            n.me = &n.conn
+                   ^^^^^^^
+      test.met:13:5: stored into `n` here
+            n.me = &n.conn
+            ^^^^^^^^^^^^^^
+```
+
+**a field that points elsewhere can be passed along with another field moved**
+
+Nothing is reported. `n.me` points at `far`, so `both` gets no reference to
+the `Conn` that it owns.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Node {
+    conn Conn
+    me &Conn
+}
+
+fun both(a &Conn, c Conn) void {}
+
+fun main() void {
+    let far = Conn(9)
+    let n = Node(Conn(1), &far)
+    both(n.me, n.conn)
+}
+```
+
+```error
+```
+
+**a reference to a field that points at another field cannot be passed along with that field moved**
+
+`n.conn` as the second argument is reported. Through `&n.me` the function
+`both` could read `n.me`, which points at the `Conn` that `both` also owns.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Node {
+    conn Conn
+    me &Conn
+}
+
+fun both(a &&Conn, c Conn) void {}
+
+fun main() void {
+    let far = Conn(9)
+    mut n = Node(Conn(1), &far)
+    n.me = &n.conn
+    both(&n.me, n.conn)
+}
+```
+
+```error
+test.met:14:17: `n.conn` cannot be moved: `n` may point at it and is used earlier in the same expression
+        n.me = &n.conn
+        both(&n.me, n.conn)
+                    ^^^^^^
+    }
+    test.met:14:11: used here
+            both(&n.me, n.conn)
+                  ^
+    trace:
+      test.met:13:12: borrowed here
+            n.me = &n.conn
+                   ^^^^^^^
+      test.met:13:5: stored into `n` here
+            n.me = &n.conn
+            ^^^^^^^^^^^^^^
+```
+
+**a reference to a field that points elsewhere can be passed along with another field moved**
+
+Nothing is reported. `n.me` points at `far`, so `both` reaches no `Conn`
+that it owns through `&n.me`.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+struct Node {
+    conn Conn
+    me &Conn
+}
+
+fun both(a &&Conn, c Conn) void {}
+
+fun main() void {
+    let far = Conn(9)
+    let n = Node(Conn(1), &far)
+    both(&n.me, n.conn)
+}
+```
+
+```error
+```
+
+**a moved field can point at another field of its struct**
+
+Nothing is reported. The `View` points at `reader.conn`, which stays where it
+is when `reader.view` moves.
+
+```metall module
+nocopy struct Conn { fd Int }
+
+nocopy struct View { conn &Conn }
+
+struct Reader {
+    conn Conn
+    view View
+}
+
+fun consume(v View) void {}
+
+fun main() void {
+    let far = Conn(9)
+    mut reader = Reader(Conn(1), View(&far))
+    reader.view = View(&reader.conn)
+    consume(reader.view)
+}
+```
+
+```error
+```
+
+**a moved field that points into itself is an error**
+
+`drain(h.link)` is reported. `h.link.me` points at `h.link.fd`, so the `Link`
+that `drain` gets would point at the place it left.
+
+```metall module
+nocopy struct Link {
+    fd Int
+    me &Int
+}
+
+struct Holder {
+    link Link
+    tag Int
+}
+
+fun drain(l Link) void {}
+
+fun main() void {
+    let far = 9
+    mut h = Holder(Link(1, &far), 2)
+    h.link.me = &h.link.fd
+    drain(h.link)
+}
+```
+
+```error
+test.met:17:11: `h.link` cannot be moved: it may point at itself
+        h.link.me = &h.link.fd
+        drain(h.link)
+              ^^^^^^
+    }
+    trace:
+      test.met:16:17: borrowed here
+            h.link.me = &h.link.fd
+                        ^^^^^^^^^^
+      test.met:16:5: stored into `h` here
+            h.link.me = &h.link.fd
+            ^^^^^^^^^^^^^^^^^^^^^^
+```
+
+**a moved field is not held to what another field points at**
+
+Nothing is reported. `n.me` points at `n.view`, but nothing uses `n.me` after
+`consume(n.view)`. The moved `View` itself points at `far`.
+
+```metall module
+nocopy struct View { n &Int }
+
+struct Node {
+    view View
+    me &View
+}
+
+fun consume(v View) void {}
+
+fun main() void {
+    let far = 9
+    let other = View(&far)
+    mut n = Node(View(&far), &other)
+    n.me = &n.view
+    consume(n.view)
+}
+```
+
+```error
+```

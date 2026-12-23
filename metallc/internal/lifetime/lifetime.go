@@ -325,6 +325,7 @@ func Analyze(prog *mir.Program) base.Diagnostics {
 		g.walkBody()
 		g.verifyReach()
 		g.checkFlows()
+		g.checkMoves()
 	}
 	return a.diags
 }
@@ -423,6 +424,9 @@ type Region struct {
 	// What the `noescape` result points at whose content this region stands
 	// for (kindConfinedRead).
 	object Regions
+	// This flag is set once a report says that a pointer at the region
+	// outlives it. A check that finds the same pointer later stays silent.
+	escaped bool
 }
 
 type regionKind uint8
@@ -447,7 +451,7 @@ func (a *analysis) newRegion(kind regionKind, scope *mir.Block) *Region {
 		id: a.regions, kind: kind, scope: scope,
 		at:   slot{index: -1, part: 0, behind: 0, depth: 0, alloc: nil, allocPart: 0},
 		path: nil, whole: nil, reach: Regions{}, anchor: nil, bounded: false, fstring: false,
-		object: nil,
+		object: nil, escaped: false,
 	}
 }
 
@@ -3052,6 +3056,7 @@ func (g *graph) escapeSeen(r *Region, hop *Hop, channel string, site base.Span, 
 		}
 		escaped := &Hop{prev: hop, span: site, what: "escapes here", inside: nil}
 		g.reportAt(span, message, traceLines(escaped, span))
+		r.escaped = true
 	}
 	if r.kind != kindEnv {
 		return

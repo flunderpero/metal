@@ -98,7 +98,7 @@ func (c *Checker) checkGenericCall( //nolint:funlen // one linear pass over a ge
 		if kind == BuiltinArenaSlice {
 			copied = c.info.Types[args[2]]
 		}
-		if !c.isCopyable(copied) {
+		if !c.info.IsCopyable(c.reg, copied) {
 			c.errorf(e, "cannot fill a slice with nocopy type %s: use unsafe `%s.%s_uninit` and set each element",
 				c.qualify(copied), fun.Owner, fun.Name)
 			return c.reg.Error, false

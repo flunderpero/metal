@@ -67,6 +67,7 @@ func Lower( //nolint:funlen // linear declaration and lowering phases
 		builtins:          map[*hir.Fun]check.BuiltinKind{},
 		runtimeIntrinsic:  map[*hir.Fun]bool{},
 		locationIntrinsic: map[*hir.Fun]bool{},
+		unlowered:         map[base.Span]bool{},
 		instances:         map[string]*funInstance{},
 		queue:             nil,
 		inst:              nil,
@@ -214,6 +215,7 @@ func LowerExpr( //nolint:funlen // Lower's phases, once each
 		builtins:          map[*hir.Fun]check.BuiltinKind{},
 		runtimeIntrinsic:  map[*hir.Fun]bool{},
 		locationIntrinsic: map[*hir.Fun]bool{},
+		unlowered:         map[base.Span]bool{},
 		instances:         map[string]*funInstance{},
 		queue:             nil,
 		inst:              nil,
@@ -252,6 +254,7 @@ func LowerExpr( //nolint:funlen // Lower's phases, once each
 		Name: "test.__stmt", Params: nil, Return: nil, Locals: nil, Body: nil,
 		Main: false, Runtime: false, Extern: false, Variadic: nil, Closure: false,
 		Noescape: nil, NoescapeReturn: false, TailReturn: TailReturn{Origin: e.Origin(), Propagates: false}, Origin: e.Origin(),
+		MoveUses: nil,
 	}
 	lw.emit(f)
 	lw.fun = f
@@ -278,6 +281,7 @@ func LowerExpr( //nolint:funlen // Lower's phases, once each
 			node: newNode(body.Type(), e.Origin()), Exprs: append([]Expr{body}, cleanups...), Scope: false,
 		}
 	}
+	f.MoveUses = lw.lowerMoveUses(e)
 	lw.fun, lw.localOf, lw.deferScopes = nil, nil, nil
 	for _, d := range prelude.Decls {
 		if fun, ok := d.(*hir.Fun); ok && info.PreludeFuns[fun] && lw.isEmittable(fun) {
@@ -356,6 +360,9 @@ type mirLowerer struct {
 	// location rather than to a call at all.
 	runtimeIntrinsic  map[*hir.Fun]bool
 	locationIntrinsic map[*hir.Fun]bool
+	// The guards and bodies of `when` arms that never run, by where they are
+	// written. Nothing in them is lowered, so no value in them has a local.
+	unlowered map[base.Span]bool
 
 	// Per-function state: which Local each HIR declaration (param or let)
 	// became. The checker resolved every name, so lowering never looks names
@@ -581,7 +588,7 @@ func (lw *mirLowerer) declareRuntimeAs(d *hir.Fun, name string) {
 		Name: name, Params: nil, Return: sig.Return, Locals: nil, Body: nil,
 		Main: false, Runtime: true, Extern: false, Variadic: nil, Closure: false,
 		Noescape: sig.NoescapeParams, NoescapeReturn: sig.NoescapeReturn,
-		TailReturn: buildTailReturn(d), Origin: d.Origin(),
+		TailReturn: buildTailReturn(d), Origin: d.Origin(), MoveUses: nil,
 	}
 	for i, p := range d.Params {
 		f.Params = append(
@@ -603,7 +610,7 @@ func (lw *mirLowerer) declareExtern(d *hir.Fun) {
 		Name: d.ExternName, Params: nil, Return: sig.Return, Locals: nil, Body: nil,
 		Main: false, Runtime: true, Extern: true, Variadic: d.Variadic, Closure: false,
 		Noescape: sig.NoescapeParams, NoescapeReturn: sig.NoescapeReturn,
-		TailReturn: buildTailReturn(d), Origin: d.Origin(),
+		TailReturn: buildTailReturn(d), Origin: d.Origin(), MoveUses: nil,
 	}
 	for i, p := range d.Params {
 		f.Params = append(
@@ -630,7 +637,7 @@ func (lw *mirLowerer) declareFun(prefix string, main bool, d *hir.Fun) {
 		Name: lw.buildUniqueName(name), Params: nil, Return: sig.Return, Locals: nil, Body: nil,
 		Main: main, Runtime: false, Extern: false, Variadic: nil, Closure: false,
 		Noescape: sig.NoescapeParams, NoescapeReturn: sig.NoescapeReturn,
-		TailReturn: buildTailReturn(d), Origin: d.Origin(),
+		TailReturn: buildTailReturn(d), Origin: d.Origin(), MoveUses: nil,
 	}
 	lw.emit(f)
 	lw.funOf[d] = f
@@ -704,6 +711,7 @@ func (lw *mirLowerer) buildConstInit(origin base.Origin) *Fun {
 		Body: &Block{node: newNode(lw.reg.Void, origin), Exprs: nil, Scope: true},
 		Main: false, Runtime: false, Extern: false, Variadic: nil, Closure: false,
 		Noescape: nil, NoescapeReturn: false, TailReturn: TailReturn{Origin: origin, Propagates: false}, Origin: origin,
+		MoveUses: nil,
 	}
 	lw.out.ConstInit = f
 	return f
@@ -738,8 +746,74 @@ func (lw *mirLowerer) lowerBody(f *Fun, d *hir.Fun) {
 		lw.localOf[p] = local
 	}
 	f.Body = lw.lowerBlockValue(d.Body)
+	f.MoveUses = lw.lowerMoveUses(d.Body)
 	lw.fun, lw.localOf, lw.temps, lw.env = prevFun, prevLocals, prevTemps, prevEnv
 	lw.deferScopes, lw.loopBases, lw.openBlocks = prevDefers, prevLoops, prevBlocks
+}
+
+// Read the uses that a move in a body has to answer for, each with the locals
+// of its two names.
+//
+// The body is lowered by then, so every name has its local. A use of a name
+// that has no local in this function is left out: a capture, a module-level
+// let, a function. So is every use recorded for a move of a type param's
+// value, in an instance that can copy the value.
+//
+// A value that the moving expression holds got its local where it was
+// lowered. It has none in an arm of a `when` that never runs, and its use is
+// left out.
+//
+// A move that an instance makes only because of its type arguments names the
+// use that is to blame for it, and the instance that this use asked for.
+func (lw *mirLowerer) lowerMoveUses(body hir.Expr) []MoveUse {
+	var uses []MoveUse
+	for _, use := range lw.info.MoveUses[body] {
+		moved, isMovedLocal := lw.localOf[use.Moved]
+		user, isUserLocal := lw.localOf[use.User]
+		if use.Held && !isUserLocal {
+			at := use.UsedAt
+			neverRuns := false
+			for arm := range lw.unlowered {
+				neverRuns = neverRuns || (arm.Source == at.Source && arm.Start <= at.Start && at.End <= arm.End)
+			}
+			if !neverRuns {
+				panic(base.Errorf("the value held at %s has no local (checker/lowering out of sync)", at))
+			}
+		}
+		if !isMovedLocal || !isUserLocal || lw.info.IsCopyable(lw.reg, lw.substType(use.Taken)) {
+			continue
+		}
+		out := MoveUse{
+			Moved: moved, Path: use.Path, MovedAt: use.MovedAt, User: user, UsedAt: use.UsedAt, Earlier: use.Earlier,
+			Held: use.Held, Self: use.Self, Instance: nil, AskedAt: base.Span{},
+		}
+		// The type as the body declares it can be copied, so only the type
+		// arguments of this instance make the move. The use to blame is the
+		// first one, coming from code that is not generic, that gives a
+		// function a type that cannot be copied. When no function got one, it
+		// is the use that started the chain. The abstract phase lowers code
+		// that nothing calls, so no use started a chain there.
+		if lw.info.IsCopyable(lw.reg, use.Taken) {
+			var asked *funInstance
+			first := lw.inst
+			for inst := lw.inst; inst != nil; inst = inst.parent {
+				first = inst
+				for _, arg := range inst.subst {
+					if !lw.info.IsCopyable(lw.reg, arg) {
+						asked = inst
+					}
+				}
+			}
+			if asked == nil && !lw.abstract {
+				asked = first
+			}
+			if asked != nil {
+				out.Instance, out.AskedAt = asked.fun, asked.origin.Span
+			}
+		}
+		uses = append(uses, out)
+	}
+	return uses
 }
 
 // lowerClosure lowers a closure literal: synthesize the env struct type (one
@@ -768,7 +842,7 @@ func (lw *mirLowerer) lowerClosure(e *hir.Closure) Expr {
 		Name: lw.buildUniqueName(lw.fun.Name + "." + e.Fun.Name.Name), Params: nil, Return: sig.Return,
 		Locals: nil, Body: nil, Main: false, Runtime: false, Extern: false, Variadic: nil, Closure: true,
 		Noescape: buildEnvParamNoescape(sig), NoescapeReturn: sig.NoescapeReturn,
-		TailReturn: buildTailReturn(e.Fun), Origin: e.Fun.Origin(),
+		TailReturn: buildTailReturn(e.Fun), Origin: e.Fun.Origin(), MoveUses: nil,
 	}
 	lw.emit(f)
 	lw.lowerClosureBody(f, e.Fun, envType, cc)
@@ -870,6 +944,7 @@ func (lw *mirLowerer) lowerClosureBody(f *Fun, d *hir.Fun, envType *types.Type, 
 		blk = &Block{node: newNode(body.Type(), body.Origin()), Exprs: []Expr{body}, Scope: false}
 	}
 	f.Body = blk
+	f.MoveUses = lw.lowerMoveUses(d.Body)
 	lw.fun, lw.localOf, lw.temps, lw.env = prevFun, prevLocals, prevTemps, prevEnv
 	lw.deferScopes, lw.loopBases, lw.openBlocks = prevDefers, prevLoops, prevBlocks
 }
@@ -1042,9 +1117,20 @@ func (lw *mirLowerer) lowerCleanup(item deferItem) Expr {
 func (lw *mirLowerer) lowerExpr(e hir.Expr) Expr {
 	out := lw.lowerExprInner(e)
 	if wrap, ok := lw.info.UnionAutoWraps[e]; ok {
-		return lw.lowerUnionMake(wrap, out, e.Origin())
+		out = lw.lowerUnionMake(wrap, out, e.Origin())
 	}
-	return out
+	if !lw.info.Held[e] {
+		return out
+	}
+	// A later part of the expression around this value moves a name. The value
+	// gets a local of its own, so lifetime analysis can say what it points at.
+	local := lw.declareTemp(out.Type(), e.Origin())
+	lw.localOf[e] = local
+	place := &LocalPlace{newNode(local.Type, e.Origin()), local}
+	return &Block{node: newNode(local.Type, e.Origin()), Scope: false, Exprs: []Expr{
+		&Store{node: newNode(lw.reg.Void, e.Origin()), Place: place, Value: out},
+		&Load{newNode(local.Type, e.Origin()), place},
+	}}
 }
 
 // lowerUnionMake builds the union value a recorded auto-wrap asks for, at
@@ -1385,6 +1471,8 @@ const maxSwitchValues = 256
 //	    case 3: c               -- never runs: `1..=3` took 3 before it
 //	    else: d
 //	}
+//
+// An arm that never runs is not lowered, and it is noted as such (unlowered).
 func (lw *mirLowerer) lowerValueWhen(w *hir.ValueWhen) Expr { //nolint:funlen // one linear rewrite
 	switch lw.lookupType(w.Subject).Kind.(type) {
 	case types.IntType, types.BoolType:
@@ -1434,6 +1522,16 @@ func (lw *mirLowerer) lowerValueWhen(w *hir.ValueWhen) Expr { //nolint:funlen //
 				arms[tag] = append(taken, i)
 			}
 		}
+	}
+	for i, arm := range w.Arms {
+		runs := slices.ContainsFunc(tagOrder, func(tag int) bool { return slices.Contains(arms[tag], i) })
+		if runs {
+			continue
+		}
+		if arm.Guard != nil {
+			lw.unlowered[arm.Guard.Span()] = true
+		}
+		lw.unlowered[arm.Body.Span()] = true
 	}
 	grouped := map[int]bool{}
 	for gi, tag := range tagOrder {
@@ -2777,7 +2875,7 @@ func (lw *mirLowerer) lowerInstance(d *hir.Fun, typeArgs []*types.Type, origin b
 		Name: lw.buildUniqueName(name), Params: nil, Return: sig.Return, Locals: nil, Body: nil,
 		Main: false, Runtime: false, Extern: false, Variadic: nil, Closure: false,
 		Noescape: sig.NoescapeParams, NoescapeReturn: sig.NoescapeReturn,
-		TailReturn: buildTailReturn(d), Origin: d.Origin(),
+		TailReturn: buildTailReturn(d), Origin: d.Origin(), MoveUses: nil,
 	}
 	lw.instances[key] = inst
 	if depth > genericDepthLimit {
