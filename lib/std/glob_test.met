@@ -166,8 +166,8 @@ fun quote(s Str, @a Arena) Str {
 --- Create a repository in a new temporary directory and fill it with the test paths. ---
 fun GitSut.new(@a Arena) !GitSut {
     let @local = Arena()
-    let mktemp = try os.shell_output(["mktemp", "-d"][..], @a)
-    let dir = mktemp.trim()
+    let mktemp = try os.shell_output(["mktemp", "-d"][..], @local)
+    let dir = Str.from_utf8_lossy(mktemp, @a).trim()
     let quoted_dir = quote(dir, @local)
     try os.shell_checked(["git", "-C", quoted_dir, "init"][..], @local)
     -- Tell Git to treat paths as case-sensitive.
@@ -219,13 +219,14 @@ fun GitSut.check(g GitSut, pattern Str, paths []Str, @a Arena) ![]Str {
     let result = try os.shell(["git", "-C", quote(g.dir, @local), "check-ignore", "-z", "--stdin", "<", quoted_stdin_file][..], @local)
     -- Exit status 1 means that no path is ignored.
     if result.status != 0 and result.status != 1 {
-        io.println(f"git check-ignore failed: expected no error, got exit status {result.status}: {result.output}")
+        let output = Str.from_utf8_lossy(result.output, @local)
+        io.println(f"git check-ignore failed: expected no error, got exit status {result.status}: {output}")
         return os.ShellErr.failed
     }
     mut n = 0
     for path in paths {
-        for ignored in result.output.lsplit("\x00") {
-            if ignored == path {
+        for ignored in result.output.lsplit(b"\0") {
+            if ignored == path.as_bytes() {
                 matches[n] = path
                 n += 1
                 break

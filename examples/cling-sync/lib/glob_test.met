@@ -63,8 +63,9 @@ fun quote(s Str, @a Arena) Str {
 }
 
 fun new_temp_dir(@a Arena) !Str {
-    let mktemp = try os.shell_output(["mktemp", "-d"][..], @a)
-    mktemp.trim()
+    let @local = Arena()
+    let mktemp = try os.shell_output(["mktemp", "-d"][..], @local)
+    Str.from_utf8_lossy(mktemp, @a).trim()
 }
 
 fun remove_all(dir Str) !void {
@@ -175,7 +176,8 @@ fun GitSut.walk_dir_ignore(g GitSut, expected []Str) !void {
     let @local = Arena()
     defer { _ = clean_ignore_files(g.dir) }
     -- `-z` prints the paths raw instead of quoting the ones with tabs or backslashes.
-    let out = try os.shell_output(["git", "-C", quote(g.dir, @local), "ls-files", "-z", "--others", "--exclude-standard"][..], @local)
+    let output = try os.shell_output(["git", "-C", quote(g.dir, @local), "ls-files", "-z", "--others", "--exclude-standard"][..], @local)
+    let out = Str.from_utf8_lossy(output, @local)
     let actual = List<Str>.new(64, @local)
     for path in out.lsplit("\x00") {
         if path.is_empty() {

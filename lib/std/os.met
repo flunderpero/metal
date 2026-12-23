@@ -4,10 +4,13 @@ use std.ffi.PtrMut
 use std.posix
 use std.fs
 use std.io
+#if flags.errtrace
+use std.errors
+#end
 
 pub struct RunResult {
     pub status Int
-    pub output Str
+    pub output []U8
 }
 
 let popen_mode = [U8('r'), 0][..]
@@ -16,6 +19,19 @@ extern fun popen(filename Ptr<U8>, mode Ptr<U8>) Ptr<void>
 extern fun fread(buf PtrMut<U8>, sizeof Int, len Int, file Ptr<void>) Int
 extern fun pclose(file Ptr<void>) I32
 extern("chdir") fun c_chdir(dir Ptr<U8>) I32
+extern("fork") fun c_fork() I32
+extern("_exit") fun c_exit(code I32) never
+extern fun waitpid(pid I32, status PtrMut<I32>, options I32) I32
+extern("pipe") fun c_pipe(fds PtrMut<I32>) I32
+extern fun dup2(old_fd I32, new_fd I32) I32
+extern("fcntl") fun fcntl_set(fd I32, cmd I32, ... flags I32) I32
+extern("read") fun c_read(fd I32, buf PtrMut<U8>, len Int) Int
+extern("write") fun c_write(fd I32, buf Ptr<U8>, len Int) Int
+extern("close") fun c_close(fd I32) I32
+
+-- These have the same values on macOS and Linux.
+let f_setfd = I32(2)
+let fd_cloexec = I32(1)
 
 --- Run a program in the system's shell to completion and capture its stdout/stderr.
 
@@ -47,8 +63,8 @@ pub fun shell(cmd []Str, @a Arena) !RunResult {
         }
         return io.IOErr.from_errno(errno)
     }
-    let out = StrWriter.new(4096, @a)
-    let buf = unsafe @a.slice_uninit.<U8>(4096)
+    mut out = unsafe @local.slice_uninit.<U8>(0)
+    let buf = unsafe @local.slice_uninit.<U8>(4096)
     let buf_ptr = ffi.slice_ptr_mut(buf)
     for {
         posix.reset_errno()
@@ -60,9 +76,8 @@ pub fun shell(cmd []Str, @a Arena) !RunResult {
             }
             return io.IOErr.from_errno(errno)
         }
-        let @local = Arena()
-        -- todo: There should be StrWriter.write_utf8_lossy.
-        out.write(Str.from_utf8_lossy(buf[0..bytes_read], @local))
+        out = unsafe @local.grow_uninit.<U8>(out, out.len + bytes_read)
+        _ = out[out.len - bytes_read..].set(buf[0..bytes_read])
     }
     posix.reset_errno()
     let raw_status = unsafe pclose(f)
@@ -76,7 +91,7 @@ pub fun shell(cmd []Str, @a Arena) !RunResult {
     } else {
         ((raw_status >> 8) & 0xFF).to_int()
     }
-    RunResult(status, out.as_str())
+    RunResult(status, out.copy(@a))
 }
 
 pub enum ShellErr Err = failed
@@ -86,7 +101,7 @@ pub enum ShellErr Err = failed
     Return an `Err` if we fail to start the program or if the program exits with
     a non-zero status code.
 ---
-pub fun shell_output(cmd []Str, @a Arena) !Str {
+pub fun shell_output(cmd []Str, @a Arena) ![]U8 {
     let result = try shell(cmd, @a)
     if result.status != 0 {
         return ShellErr.failed
@@ -104,6 +119,251 @@ pub fun shell_checked(cmd []Str, @a Arena) !void {
     if result.status != 0 {
         return ShellErr.failed
     }
+}
+
+--- A child process that was started by `fork()`. ---
+pub struct Process {
+    pid I32
+}
+
+--- The process ended by itself. ---
+pub struct Exited {
+    pub code Int
+}
+
+--- The process was killed by a signal. ---
+pub struct Signaled {
+    pub signal Int
+}
+
+--- This is how a process ended. ---
+pub union ExitStatus = Exited | Signaled
+
+--- Run `f` in a copy of this process.
+
+    The child works on its own copy of the memory, so nothing it changes there is visible here.
+    Open files and sockets are shared with the child.
+
+    The child ends when `f` returns, and never runs any code of the caller. It exits with code 0
+    if `f` succeeds. If `f` returns an `Err`, the child prints it to stderr and exits with code 1.
+    A panic kills the child with a signal.
+
+    Only call this while no other thread is running. The child has no other threads, so a mutex
+    that one of them holds stays locked in the child forever.
+
+    Call `Process.wait()` on every child. The OS keeps an ended child around until then. ---
+pub fun fork(f fun() !void) !Process {
+    let pid = unsafe c_fork()
+    if pid < 0 {
+        return io.IOErr.from_errno(posix.errno())
+    }
+    if pid == 0 {
+        -- `exit` would also write out what C code had buffered in the parent before the fork, and
+        -- the parent writes that out itself. `_exit` does not.
+        try f() else e {
+            DebugIntern.print_str("failed: ", 2, false)
+            DebugIntern.print_str(e.debug_name, 2)
+            #if flags.errtrace
+            errors.dump()
+            #end
+            unsafe c_exit(1)
+        }
+        unsafe c_exit(0)
+    }
+    Process(pid)
+}
+
+--- Wait until the process has ended and return how it ended.
+
+    Call this only once per process. The process keeps its id until `wait` returns. After that, the
+    OS can give the same id to the next child that this program forks. A second `wait` then has one
+    of two outcomes:
+
+    - No child of this program has that id. `wait` returns an error.
+    - A newer child has that id. `wait` waits for the newer child and returns how that one ended.
+      The `wait` that belongs to the newer child then fails. ---
+pub fun Process.wait(p Process) !ExitStatus {
+    mut raw_status = I32(0)
+    for {
+        let waited = unsafe waitpid(p.pid, ffi.ref_ptr_mut(&mut raw_status), 0)
+        if waited >= 0 {
+            break
+        }
+        let errno = posix.errno()
+        if errno.value != posix.ErrnoKind.eintr.tag {
+            return io.IOErr.from_errno(errno)
+        }
+    }
+    let signal = raw_status & 0x7F
+    if signal != 0 {
+        return ExitStatus(Signaled(signal.to_int()))
+    }
+    let code = (raw_status >> 8) & 0xFF
+    ExitStatus(Exited(code.to_int()))
+}
+
+--- The two ends of a pipe. What is written to `writer` can be read from `reader`. ---
+pub nocopy struct Pipe {
+    pub reader PipeReader
+    pub writer PipeWriter
+}
+
+--- The end of a pipe that data comes out of. ---
+pub nocopy struct PipeReader {
+    --- The descriptor, or -1 once closed. ---
+    fd I32
+}
+
+--- The end of a pipe that data goes into. ---
+pub nocopy struct PipeWriter {
+    --- The descriptor, or -1 once closed. ---
+    fd I32
+}
+
+--- Create a pipe.
+
+    A pipe connects a process with a child. After `fork()` both of them hold both ends, and each
+    end is only closed once both have closed it. Two things can make a process wait forever:
+
+    - The reader sees the end of the data only when every writer is closed. A parent that reads
+      has to close its own writer first.
+    - A pipe holds a limited amount of data, often 64 KiB, and a write to a full pipe waits. A
+      parent has to read everything before it calls `Process.wait()`.
+
+    `fork_output()` takes care of both. Programs started with exec do not inherit the pipe. ---
+pub fun pipe() !Pipe {
+    mut fds = [2 of I32(0)]
+    let res = unsafe c_pipe(ffi.slice_ptr_mut(fds[..]))
+    if res < 0 {
+        return io.IOErr.from_errno(posix.errno())
+    }
+    for fd in fds {
+        let set = unsafe fcntl_set(fd, f_setfd, fd_cloexec)
+        if set < 0 {
+            let errno = posix.errno()
+            _ = unsafe c_close(fds[0])
+            _ = unsafe c_close(fds[1])
+            return io.IOErr.from_errno(errno)
+        }
+    }
+    Pipe(PipeReader(fds[0]), PipeWriter(fds[1]))
+}
+
+--- Read into `buf` and return the part of `buf` that holds the data read.
+
+    A read waits for data and returns what has arrived, which can be less than `buf.len`. An
+    empty result means that every writer is closed. ---
+pub fun PipeReader.read(r &mut PipeReader, buf []mut U8) ![]mut U8 {
+    if r.fd < 0 {
+        panic("os: pipe reader is closed")
+    }
+    for {
+        let n = unsafe c_read(r.fd, ffi.slice_ptr_mut(buf), buf.len)
+        if n >= 0 {
+            return buf[0..n]
+        }
+        let errno = posix.errno()
+        if errno.value != posix.ErrnoKind.eintr.tag {
+            return io.IOErr.from_errno(errno)
+        }
+    }
+    panic("unreachable")
+}
+
+--- Close this end of the pipe.
+
+    Closing a closed end does nothing. ---
+pub fun PipeReader.close(r &mut PipeReader) !void {
+    if r.fd < 0 {
+        return void
+    }
+    let fd = r.fd
+    r.fd = -1
+    let res = unsafe c_close(fd)
+    if res < 0 {
+        return io.IOErr.from_errno(posix.errno())
+    }
+}
+
+--- Write all of `data` to the pipe, or return an error.
+
+    If every reader is closed, the OS kills this process with SIGPIPE. ---
+pub fun PipeWriter.write(w &mut PipeWriter, data []U8) !void {
+    if w.fd < 0 {
+        panic("os: pipe writer is closed")
+    }
+    mut rest = data
+    for rest.len > 0 {
+        let n = unsafe c_write(w.fd, ffi.slice_ptr(rest), rest.len)
+        if n >= 0 {
+            rest = rest[n..]
+            continue
+        }
+        let errno = posix.errno()
+        if errno.value != posix.ErrnoKind.eintr.tag {
+            return io.IOErr.from_errno(errno)
+        }
+    }
+}
+
+--- Send everything that this process writes to the descriptor `fd` into the pipe instead.
+
+    1 is stdout and 2 is stderr. What `fd` stood for before is closed. `fd` becomes a writer of
+    its own, so it keeps the pipe open after `PipeWriter.close()`. ---
+pub fun PipeWriter.redirect(w &PipeWriter, fd Int) !void {
+    if w.fd < 0 {
+        panic("os: pipe writer is closed")
+    }
+    let res = unsafe dup2(w.fd, fd.to_i32_clamped())
+    if res < 0 {
+        return io.IOErr.from_errno(posix.errno())
+    }
+}
+
+--- Close this end of the pipe.
+
+    Closing a closed end does nothing. ---
+pub fun PipeWriter.close(w &mut PipeWriter) !void {
+    if w.fd < 0 {
+        return void
+    }
+    let fd = w.fd
+    w.fd = -1
+    let res = unsafe c_close(fd)
+    if res < 0 {
+        return io.IOErr.from_errno(posix.errno())
+    }
+}
+
+--- This is how a child of `fork_output()` ended and what it printed. ---
+pub struct ForkResult {
+    pub status ExitStatus
+    pub output []U8
+}
+
+--- Run `f` in a copy of this process to completion and capture its stdout/stderr.
+
+    Return an `Err` only if we fail to run the child or to read its output, not if `f` fails or
+    panics. The error or the panic message is then part of the output.
+
+    See `fork()` for what the child can do. ---
+pub fun fork_output(f fun() !void, @a Arena) !ForkResult {
+    mut p = try pipe()
+    defer { _ = p.reader.close() }
+    defer { _ = p.writer.close() }
+    let p_ref = &mut p
+    let child = try fork(fun[f, p_ref]() !void {
+        -- The child would otherwise wait forever on a full pipe if the parent stops reading.
+        try p_ref.reader.close()
+        try p_ref.writer.redirect(1)
+        try p_ref.writer.redirect(2)
+        f()
+    })
+    _ = p.writer.close()
+    let output = io.read_all(&mut p.reader, -1, @a)
+    _ = p.reader.close()
+    let status = try child.wait()
+    ForkResult(status, try output)
 }
 
 --- Change the current working directory of this process. ---

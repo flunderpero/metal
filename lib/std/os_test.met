@@ -10,19 +10,32 @@ fun main() void {
         let @local = Arena()
         let res = try os.shell(["printf", "hello"][..], @local)
         try test.eq(0, res.status)
-        try test.eq("hello", res.output)
+        try test.eq("hello".as_bytes(), res.output)
     })
     shell_suite.test("not existing program", fun() !void {
         let @local = Arena()
         let res = try os.shell(["this_does_not_exist"][..], @local)
+        let text = Str.from_utf8_lossy(res.output, @local)
         try test.neq(0, res.status)
-        try test.contains_str(res.output, "not found")
+        try test.contains_str(text, "not found")
+    })
+    shell_suite.test("output that is not valid utf8 is returned unchanged", fun() !void {
+        let @local = Arena()
+        let res = try os.shell(["printf", "'\\377\\000a'"][..], @local)
+        try test.eq([U8(0xFF), 0, 'a'][..], res.output)
+    })
+    -- The output is read in chunks of 4096 bytes, and the two bytes of the "ä" are in different ones.
+    shell_suite.test("a rune on the border of two chunks is returned unchanged", fun() !void {
+        let @local = Arena()
+        let res = try os.shell(["printf", "'%4095s\\303\\244'", "x"][..], @local)
+        try test.eq(4097, res.output.len)
+        try test.eq("ä".as_bytes(), res.output[4095..])
     })
     shell_suite.test("shell_output", fun() !void {
         let @local = Arena()
         {
             let res = try os.shell_output(["printf", "hello"][..], @local)
-            try test.eq("hello", res)
+            try test.eq("hello".as_bytes(), res)
         }
         {
             let res = os.shell_output(["this_does_not_exist"][..], @local)
@@ -41,13 +54,178 @@ fun main() void {
     })
     _ = shell_suite.run()
 
+    let fork_suite = test.Suite.new("fork", @local)
+    fork_suite.test("happy path", fun() !void {
+        let captured = "hello"
+        let child = try os.fork(fun[captured]() !void {
+            try test.eq("hello", captured)
+        })
+        match try child.wait() {
+            case os.Exited e: try test.eq(0, e.code)
+            case os.Signaled: try test.ok(false, "the child was killed by a signal")
+        }
+    })
+    fork_suite.test("a function that returns an error exits with code 1", fun() !void {
+        let child = try os.fork(fun() !void { return os.ShellErr.failed })
+        match try child.wait() {
+            case os.Exited e: try test.eq(1, e.code)
+            case os.Signaled: try test.ok(false, "the child was killed by a signal")
+        }
+    })
+    fork_suite.test("a function that panics is killed by a signal", fun() !void {
+        let child = try os.fork(fun() !void { panic("this panic is expected") })
+        match try child.wait() {
+            case os.Exited: try test.ok(false, "the child exited by itself")
+            case os.Signaled s: try test.gt_int(s.signal, 0)
+        }
+    })
+    fork_suite.test("a change to memory in the child is not visible in the parent", fun() !void {
+        mut n = 1
+        let n_ref = &mut n
+        let child = try os.fork(fun[n_ref]() !void {
+            n_ref.* = 2
+            try test.eq(2, n_ref.*)
+        })
+        match try child.wait() {
+            case os.Exited e: try test.eq(0, e.code)
+            case os.Signaled: try test.ok(false, "the child was killed by a signal")
+        }
+        try test.eq(1, n)
+    })
+    fork_suite.test("waiting a second time with no other child forked is an error", fun() !void {
+        -- The first `wait` frees the id of the child. Only a new child of this program could get the
+        -- id and make the second `wait` succeed. This test forks no other child, so the second `wait`
+        -- always finds nothing to wait for.
+        let child = try os.fork(fun() !void { })
+        _ = try child.wait()
+        try test.err(child.wait(), io.IOErr.other)
+    })
+    _ = fork_suite.run()
+
+    let pipe_suite = test.Suite.new("pipe", @local)
+    pipe_suite.test("happy path", fun() !void {
+        let @local = Arena()
+        mut p = try os.pipe()
+        defer { _ = p.reader.close() }
+        defer { _ = p.writer.close() }
+        try p.writer.write("hello".as_bytes())
+        try p.writer.close()
+        let got = try io.read_all(&mut p.reader, -1, @local)
+        try test.eq("hello".as_bytes(), got)
+    })
+    pipe_suite.test("a child sends data to its parent", fun() !void {
+        let @local = Arena()
+        mut p = try os.pipe()
+        defer { _ = p.reader.close() }
+        defer { _ = p.writer.close() }
+        let p_ref = &mut p
+        let child = try os.fork(fun[p_ref]() !void {
+            try p_ref.writer.write("from the child".as_bytes())
+        })
+        try p.writer.close()
+        let got = try io.read_all(&mut p.reader, -1, @local)
+        _ = try child.wait()
+        try test.eq("from the child".as_bytes(), got)
+    })
+    pipe_suite.test("closing an end twice does nothing", fun() !void {
+        mut p = try os.pipe()
+        try p.reader.close()
+        try p.reader.close()
+        try p.writer.close()
+        try p.writer.close()
+    })
+    pipe_suite.test("using a closed end panics", fun() !void {
+        let @local = Arena()
+        let read = try os.fork_output(fun() !void {
+            mut p = try os.pipe()
+            try p.reader.close()
+            mut buf = [1 of U8(0)]
+            _ = try p.reader.read(buf[..])
+        }, @local)
+        let read_text = Str.from_utf8_lossy(read.output, @local)
+        try test.contains_str(read_text, "os: pipe reader is closed")
+        let write = try os.fork_output(fun() !void {
+            mut p = try os.pipe()
+            try p.writer.close()
+            try p.writer.write("hello".as_bytes())
+        }, @local)
+        let write_text = Str.from_utf8_lossy(write.output, @local)
+        try test.contains_str(write_text, "os: pipe writer is closed")
+        let redirect = try os.fork_output(fun() !void {
+            mut p = try os.pipe()
+            try p.writer.close()
+            try p.writer.redirect(1)
+        }, @local)
+        let redirect_text = Str.from_utf8_lossy(redirect.output, @local)
+        try test.contains_str(redirect_text, "os: pipe writer is closed")
+    })
+    _ = pipe_suite.run()
+
+    let fork_output_suite = test.Suite.new("fork_output", @local)
+    fork_output_suite.test("happy path", fun() !void {
+        let @local = Arena()
+        let res = try os.fork_output(fun() !void { io.println("hello") }, @local)
+        try test.eq("hello\n".as_bytes(), res.output)
+        match res.status {
+            case os.Exited e: try test.eq(0, e.code)
+            case os.Signaled: try test.ok(false, "the child was killed by a signal")
+        }
+    })
+    fork_output_suite.test("stderr is captured too", fun() !void {
+        let @local = Arena()
+        let res = try os.fork_output(fun() !void { DebugIntern.print_str("oops", 2) }, @local)
+        try test.eq("oops\n".as_bytes(), res.output)
+    })
+    fork_output_suite.test("a function that returns an error exits with code 1 and prints the error", fun() !void {
+        let @local = Arena()
+        let res = try os.fork_output(fun() !void { return os.ShellErr.failed }, @local)
+        let text = Str.from_utf8_lossy(res.output, @local)
+        try test.contains_str(text, "ShellErr.failed")
+        match res.status {
+            case os.Exited e: try test.eq(1, e.code)
+            case os.Signaled: try test.ok(false, "the child was killed by a signal")
+        }
+    })
+    fork_output_suite.test("a function that panics is killed by a signal and prints the message", fun() !void {
+        let @local = Arena()
+        let res = try os.fork_output(fun() !void { panic("boom") }, @local)
+        let text = Str.from_utf8_lossy(res.output, @local)
+        try test.contains_str(text, ": boom\n")
+        match res.status {
+            case os.Exited: try test.ok(false, "the child exited by itself")
+            case os.Signaled s: try test.gt_int(s.signal, 0)
+        }
+    })
+    -- A pipe holds 64 KiB, so this hangs if the parent waits for the child before it reads.
+    fork_output_suite.test("output that is larger than the pipe is captured completely", fun() !void {
+        let @local = Arena()
+        let res = try os.fork_output(fun() !void {
+            for _ in 0..20000 {
+                io.println("123456789")
+            }
+        }, @local)
+        try test.eq(200000, res.output.len)
+    })
+    fork_output_suite.test("the parent still prints to its own stdout afterwards", fun() !void {
+        let @local = Arena()
+        let res = try os.fork_output(fun() !void {
+            let @local = Arena()
+            let inner = try os.fork_output(fun() !void { io.println("inner") }, @local)
+            let inner_text = Str.from_utf8_lossy(inner.output, @local)
+            io.print("outer got ")
+            io.print(inner_text)
+        }, @local)
+        try test.eq("outer got inner\n".as_bytes(), res.output)
+    })
+    _ = fork_output_suite.run()
+
     let chdir_suite = test.Suite.new("chdir", @local)
     chdir_suite.test("happy path", fun() !void {
         let @local = Arena()
         let mktemp = try os.shell(["mktemp", "-d"][..], @local)
         try test.eq(0, mktemp.status)
-        let tempdir = mktemp.output.trim()
-        try os.chdir(fs.Path.from_str(tempdir))
+        let tempdir = mktemp.output.rtrim_utf8()
+        try os.chdir(fs.Path.new(tempdir))
     })
     chdir_suite.test("path with a NUL byte", fun() !void {
         try test.err(os.chdir(fs.Path.from_str("a\x00b")), io.IOErr.invalid_path)

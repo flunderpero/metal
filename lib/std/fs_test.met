@@ -359,7 +359,7 @@ fun main() void {
     read_dir_suite.test("happy path", fun[@local]() !void {
         let dir = { 
             let mktemp = try os.shell_output(["mktemp", "-d"][..], @local) 
-            fs.Path.from_str(mktemp.trim())
+            fs.Path.new(mktemp.rtrim_utf8())
         }
         -- todo: Once we figured out how the relationship between Str and []U8 look like
         --       (i.e. does Str "auto decay" to []U8?) we should optimize this monster.
