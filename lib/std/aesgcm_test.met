@@ -188,5 +188,76 @@ fun main() void {
         }
     })
 
+    #if not os.wasm
+    suite.test("out that is too small panics", fun() {
+        let key = crypto.Key<16>.new([16 of U8(1)][..])
+        let sut = aesgcm.AesGcm<16>.new(&key)
+        let s = &sut
+        try test.panics(fun[s]() !void {
+            mut out = [20 of U8(0)]
+            _ = s.encrypt([12 of U8(0)], b"", b"hello", out[..])
+        }, "aead: out is too small for the ciphertext and the tag", "encrypt")
+        try test.panics(fun[s]() !void {
+            mut out = [4 of U8(0)]
+            _ = s.decrypt([12 of U8(0)], b"", [21 of U8(0)][..], out[..])
+        }, "slice out of bounds", "decrypt")
+        try test.panics(fun[s]() !void {
+            mut out = [4 of U8(0)]
+            _ = s.encrypt_detached([12 of U8(0)], b"", b"hello", out[..])
+        }, "aead: out is shorter than the input", "encrypt_detached")
+        try test.panics(fun[s]() !void {
+            let tag = crypto.Digest.new([16 of U8(0)])
+            mut out = [4 of U8(0)]
+            try s.decrypt_detached([12 of U8(0)], b"", b"hello", &tag, out[..])
+        }, "aead: out is shorter than the input", "decrypt_detached")
+    })
+
+    suite.test("out that overlaps the input at another address panics", fun() {
+        let key = crypto.Key<16>.new([16 of U8(1)][..])
+        let sut = aesgcm.AesGcm<16>.new(&key)
+        let s = &sut
+        try test.panics(fun[s]() !void {
+            mut buf = [64 of U8(0)]
+            _ = s.encrypt([12 of U8(0)], b"", buf[0..16], buf[1..64])
+        }, "aead: out overlaps the input", "encrypt")
+        try test.panics(fun[s]() !void {
+            mut buf = [64 of U8(0)]
+            _ = s.decrypt([12 of U8(0)], b"", buf[0..32], buf[1..64])
+        }, "aead: out overlaps the input", "decrypt")
+        try test.panics(fun[s]() !void {
+            mut buf = [64 of U8(0)]
+            _ = s.encrypt_detached([12 of U8(0)], b"", buf[0..16], buf[1..64])
+        }, "aead: out overlaps the input", "encrypt_detached")
+        try test.panics(fun[s]() !void {
+            let tag = crypto.Digest.new([16 of U8(0)])
+            mut buf = [64 of U8(0)]
+            try s.decrypt_detached([12 of U8(0)], b"", buf[0..16], &tag, buf[1..64])
+        }, "aead: out overlaps the input", "decrypt_detached")
+    })
+
+    suite.test("out that overlaps aad panics", fun() {
+        let key = crypto.Key<16>.new([16 of U8(1)][..])
+        let sut = aesgcm.AesGcm<16>.new(&key)
+        let s = &sut
+        try test.panics(fun[s]() !void {
+            mut buf = [64 of U8(0)]
+            _ = s.encrypt([12 of U8(0)], buf[0..4], b"hello", buf[..])
+        }, "aead: out overlaps aad", "encrypt")
+        try test.panics(fun[s]() !void {
+            mut buf = [64 of U8(0)]
+            _ = s.decrypt([12 of U8(0)], buf[0..4], [21 of U8(0)][..], buf[..])
+        }, "aead: out overlaps aad", "decrypt")
+        try test.panics(fun[s]() !void {
+            mut buf = [64 of U8(0)]
+            _ = s.encrypt_detached([12 of U8(0)], buf[0..4], b"hello", buf[..])
+        }, "aead: out overlaps aad", "encrypt_detached")
+        try test.panics(fun[s]() !void {
+            let tag = crypto.Digest.new([16 of U8(0)])
+            mut buf = [64 of U8(0)]
+            try s.decrypt_detached([12 of U8(0)], buf[0..4], b"hello", &tag, buf[..])
+        }, "aead: out overlaps aad", "decrypt_detached")
+    })
+    #end
+
     _ = suite.run()
 }

@@ -1,0 +1,46 @@
+use std.test
+use std.nistec
+use std.crypto
+
+--- The arithmetic of the curves is tested in `p256_test.met` and `p384_test.met`. ---
+fun main() void {
+    #if not os.wasm
+    let @local = Arena()
+    let suite = test.Suite.new("nistec", @local)
+
+    -- A curve with one limb has 8-byte coordinates. All panics here come before any arithmetic with
+    -- points, so this doesn't have to be a real curve.
+    suite.test("a private key that does not have the size of the curve panics", fun() {
+        try test.panics(fun() !void {
+            let sut = nistec.Curve<1>.new([U64(97)], [U64(89)], [U64(1)], [U64(2)], [U64(3)])
+            let key = crypto.Key<16>.new([16 of U8(1)][..])
+            mut out = [17 of U8(0)]
+            try sut.public_key(&key, out[..])
+        }, "nistec: the private key does not have the size of the curve")
+    })
+
+    suite.test("encoding a point into an out of the wrong size panics", fun() {
+        try test.panics(fun() !void {
+            let sut = nistec.Curve<1>.new([U64(97)], [U64(89)], [U64(1)], [U64(2)], [U64(3)])
+            mut out = [16 of U8(0)]
+            sut.encode(sut.g, out[..])
+        }, "nistec: out does not fit an uncompressed point", "too short")
+        try test.panics(fun() !void {
+            let sut = nistec.Curve<1>.new([U64(97)], [U64(89)], [U64(1)], [U64(2)], [U64(3)])
+            mut out = [18 of U8(0)]
+            sut.encode(sut.g, out[..])
+        }, "nistec: out does not fit an uncompressed point", "too long")
+    })
+
+    suite.test("encoding the point at infinity panics", fun() {
+        try test.panics(fun() !void {
+            let sut = nistec.Curve<1>.new([U64(97)], [U64(89)], [U64(1)], [U64(2)], [U64(3)])
+            let infinity = nistec.Point<1>([U64(0)], [U64(1)], [U64(0)])
+            mut out = [17 of U8(0)]
+            sut.encode(infinity, out[..])
+        }, "nistec: the point at infinity has no encoding")
+    })
+
+    _ = suite.run()
+    #end
+}

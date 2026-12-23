@@ -601,6 +601,19 @@ fun main() void {
         l.push(json.Value(l))
         try test.err(json.encode_str(json.Value(l), @local, indent = 0), json.EncodeErr.too_deep)
     })
+    #if not os.wasm
+    encode_suite.test("a negative indent panics", fun() {
+        try test.panics(fun() !void {
+            let @local = Arena()
+            let sw = StrWriter.new(16, @local)
+            try json.encode(json.Value(1), sw, indent = -1)
+        }, "`indent` must be >= 0", "encode")
+        try test.panics(fun() !void {
+            let @local = Arena()
+            _ = json.encode_str(json.Value(1), @local, indent = -1)
+        }, "`indent` must be >= 0", "encode_str")
+    })
+    #end
     _ = encode_suite.run()
 
     let fmt_suite = test.Suite.new("fmt", @local)

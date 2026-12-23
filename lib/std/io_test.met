@@ -168,6 +168,16 @@ fun main() !void {
         try test.eq([2, 3][..], try sut.take(5))
         try test.eq(0, sut.peek().len, "everything is taken")
     })
+    #if not os.wasm
+    buffer_suite.test("advance beyond the backing buffer panics", fun() !void {
+        try test.panics(fun() !void {
+            mut grower = mem.NoGrower<Int>()
+            mut initial = [4 of 0]
+            mut sut = io.Buffer.new(initial[..], &mut grower)
+            sut.advance(5)
+        }, "Buffer.advance() beyond the backing buffer")
+    })
+    #end
     _ = buffer_suite.run()
 
     let read_all_suite = test.Suite.new("read_all", @local)
@@ -256,5 +266,17 @@ fun main() !void {
         mut buf = [3 of 0]
         try test.err(io.copy(&mut src, &mut dst, buf[..]), io.IOErr.no_space)
     })
+    #if not os.wasm
+    copy_suite.test("an empty buffer panics", fun() !void {
+        try test.panics(fun() !void {
+            let data = [1, 2, 3]
+            mut src = io.SliceReader<Int>.new(data[..])
+            mut out = [4 of 0]
+            mut dst = io.SliceWriter<Int>.new(out[..])
+            mut buf = [0 of 0]
+            _ = io.copy(&mut src, &mut dst, buf[..])
+        }, "size of `buf` is zero")
+    })
+    #end
     _ = copy_suite.run()
 }

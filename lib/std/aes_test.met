@@ -115,5 +115,24 @@ fun main() void {
             fmt.to_str(digest256, @local))
     })
 
+    #if not os.wasm
+    suite.test("a key that is not 16, 24 or 32 bytes long panics", fun() {
+        try test.panics(fun() !void {
+            let key = crypto.Key<20>.new([20 of U8(0)][..])
+            _ = aes.AES<20>.new(&key)
+        }, "aes: the key must be 16, 24 or 32 bytes")
+    })
+
+    -- One block is left at the last counter, and 17 bytes need two.
+    suite.test("data beyond the last counter panics", fun() {
+        try test.panics(fun() !void {
+            let key = crypto.Key<16>.new([16 of U8(0)][..])
+            let sut = aes.AES<16>.new(&key)
+            mut data = [17 of U8(0)]
+            _ = sut.xor_ctr([12 of U8(0)], 0xFFFF_FFFF, data[..])
+        }, "aes: the block counter would wrap around")
+    })
+    #end
+
     _ = suite.run()
 }

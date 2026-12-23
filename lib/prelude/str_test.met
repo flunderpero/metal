@@ -438,5 +438,66 @@ fun main() void {
         try test.eq(Ordering.less, "a".cmp("ä"))
         try test.eq(Ordering.less, "äb".cmp("äc"))
     })
+    #if not os.wasm
+    suite.test("repeat with a negative count panics", fun() !void {
+        try test.panics(fun() !void {
+            let @local = Arena()
+            _ = "a".repeat(-1, @local)
+        }, "`n` must be >= 0")
+    })
+    suite.test("substr at an index that is not the start of a rune panics", fun() !void {
+        try test.panics(fun() !void { _ = "aä".substr(2) }, "invalid utf8-byte-index", "inside of ä")
+        try test.panics(fun() !void { _ = "aä".substr(4) }, "invalid utf8-byte-index", "beyond the end")
+        try test.panics(fun() !void { _ = "aä".substr(-1) }, "invalid utf8-byte-index", "negative")
+    })
+    suite.test("iterating over invalid utf8 panics", fun() !void {
+        try test.panics(fun() !void {
+            mut it = StrRuneIndexIter.new(b"\xff")
+            _ = it.next()
+        }, "invalid utf8")
+    })
+    -- `ä` is the bytes C3 A4. A match of C3 ends inside of it, and a match of A4 starts inside of
+    -- it. Both would give a Str that is not valid utf8.
+    suite.test("lmatches with a pattern that cuts a rune apart panics", fun() !void {
+        try test.panics(fun() !void {
+            mut it = "aäb".lmatches(b"\xc3")
+            _ = it.next()
+        }, "invalid utf8 range", "the match ends inside of ä")
+        try test.panics(fun() !void {
+            mut it = "aäb".lmatches(b"\xa4")
+            _ = it.next()
+        }, "invalid utf8 range", "the match starts inside of ä")
+    })
+    suite.test("rmatches with a pattern that cuts a rune apart panics", fun() !void {
+        try test.panics(fun() !void {
+            mut it = "aäb".rmatches(b"\xc3")
+            _ = it.next()
+        }, "invalid utf8 range", "the match ends inside of ä")
+        try test.panics(fun() !void {
+            mut it = "aäb".rmatches(b"\xa4")
+            _ = it.next()
+        }, "invalid utf8 range", "the match starts inside of ä")
+    })
+    suite.test("lsplit with a pattern that cuts a rune apart panics", fun() !void {
+        try test.panics(fun() !void {
+            mut it = "aäb".lsplit(b"\xc3")
+            _ = it.next()
+        }, "invalid utf8 range", "the match ends inside of ä")
+        try test.panics(fun() !void {
+            mut it = "aäb".lsplit(b"\xa4")
+            _ = it.next()
+        }, "invalid utf8 range", "the match starts inside of ä")
+    })
+    suite.test("rsplit with a pattern that cuts a rune apart panics", fun() !void {
+        try test.panics(fun() !void {
+            mut it = "aäb".rsplit(b"\xc3")
+            _ = it.next()
+        }, "invalid utf8 range", "the match ends inside of ä")
+        try test.panics(fun() !void {
+            mut it = "aäb".rsplit(b"\xa4")
+            _ = it.next()
+        }, "invalid utf8 range", "the match starts inside of ä")
+    })
+    #end
     _ = suite.run()
 }

@@ -143,5 +143,57 @@ fun main() void {
         sw.write(sut)
         try test.eq("[hello, there, again]", sw.as_str())
     })
+    #if not os.wasm
+    -- The backing slice has room for 32 items. An index is only valid below `len`, not in all of
+    -- that room.
+    suite.test("get with an index out of bounds panics", fun() !void {
+        try test.panics(fun() !void {
+            let @local = Arena()
+            let sut = List<Int>.new(32, @local)
+            sut.push(1)
+            _ = sut.get(1)
+        }, "index out of bounds", "right behind the last item")
+        try test.panics(fun() !void {
+            let @local = Arena()
+            let sut = List<Int>.new(32, @local)
+            sut.push(1)
+            _ = sut.get(-1)
+        }, "index out of bounds", "negative")
+    })
+    suite.test("set with an index out of bounds panics", fun() !void {
+        try test.panics(fun() !void {
+            let @local = Arena()
+            let sut = List<Int>.new(32, @local)
+            sut.push(1)
+            sut.set(1, 42)
+        }, "index out of bounds", "right behind the last item")
+        try test.panics(fun() !void {
+            let @local = Arena()
+            let sut = List<Int>.new(32, @local)
+            sut.push(1)
+            sut.set(-1, 42)
+        }, "index out of bounds", "negative")
+    })
+    suite.test("swap with an index out of bounds panics", fun() !void {
+        try test.panics(fun() !void {
+            let @local = Arena()
+            let sut = List<Int>.new(32, @local)
+            sut.push(1)
+            sut.swap(1, 0)
+        }, "index out of bounds", "the first index")
+        try test.panics(fun() !void {
+            let @local = Arena()
+            let sut = List<Int>.new(32, @local)
+            sut.push(1)
+            sut.swap(0, 1)
+        }, "index out of bounds", "the second index")
+        try test.panics(fun() !void {
+            let @local = Arena()
+            let sut = List<Int>.new(32, @local)
+            sut.push(1)
+            sut.swap(0, -1)
+        }, "index out of bounds", "negative")
+    })
+    #end
     _ = suite.run()
 }

@@ -69,6 +69,24 @@ pub fun main() void {
         try test.eq(2, base64.std_no_pad.compute_max_decoded_len(3))
         try test.eq(3, base64.std_no_pad.compute_max_decoded_len(4))
     })
+    #if not os.wasm
+    encode_suite.test("out that is too small panics", fun() {
+        try test.panics(fun() !void {
+            mut out = [3 of U8(0)]
+            _ = base64.std.encode(b"f", out[..])
+        }, "out.len is too small for bytes.len")
+    })
+    encode_suite.test("out that overlaps the input panics", fun() {
+        try test.panics(fun() !void {
+            mut buf = [16 of U8(0)]
+            _ = base64.std.encode(buf[0..3], buf[..])
+        }, "base64: out overlaps bytes", "at the same address")
+        try test.panics(fun() !void {
+            mut buf = [16 of U8(0)]
+            _ = base64.std.encode(buf[3..6], buf[..])
+        }, "base64: out overlaps bytes", "by one byte")
+    })
+    #end
     _ = encode_suite.run()
 
     let decode_suite = test.Suite.new("decode", @local)
@@ -136,6 +154,14 @@ pub fun main() void {
         mut out = [2 of U8(0)][..]
         try test.err(base64.std.decode(b"Zm9v", out), base64.DecodeErr.invalid_size)
     })
+    #if not os.wasm
+    decode_suite.test("out that overlaps the input at another address panics", fun() {
+        try test.panics(fun() !void {
+            mut buf = [16 of U8('A')]
+            _ = base64.std.decode(buf[0..4], buf[1..16])
+        }, "base64: out overlaps s without starting at the same address")
+    })
+    #end
     _ = decode_suite.run()
 
     let decode_arr_suite = test.Suite.new("decode_arr", @local)

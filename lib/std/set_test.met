@@ -24,6 +24,18 @@ fun main() void {
         try test.eq(false, sut.has(1))
         try test.eq(true, sut.has(2))
     })
+    #if not os.wasm
+    suite.test("a capacity that is not positive panics", fun() !void {
+        try test.panics(fun() !void {
+            let @local = Arena()
+            _ = Set<Int>.new(0, @local)
+        }, "invalid capacity", "zero")
+        try test.panics(fun() !void {
+            let @local = Arena()
+            _ = Set<Int>.new(-1, @local)
+        }, "invalid capacity", "negative")
+    })
+    #end
     _ = suite.run()
 }
 

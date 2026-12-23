@@ -68,5 +68,50 @@ fun main() void {
             "24d1fd07fa0347cec27d902ea4a3f1f94894e1042b99e656b3e3736953d687d1",
             hex.encode_str(key2.as_bytes(), @local))
     })
+
+    #if not os.wasm
+    suite.test("passes or parallelism below 1 panics", fun() {
+        try test.panics(fun() !void {
+            let password = crypto.Secret<8>.new()
+            let sut = argon2.Argon2id.new(0, 64, 1)
+            _ = sut.hash.<32, 8>(&password, b"somesalt")
+        }, "argon2id: passes and parallelism must be at least 1", "passes")
+        try test.panics(fun() !void {
+            let password = crypto.Secret<8>.new()
+            let sut = argon2.Argon2id.new(1, 64, 0)
+            _ = sut.hash.<32, 8>(&password, b"somesalt")
+        }, "argon2id: passes and parallelism must be at least 1", "parallelism")
+    })
+
+    suite.test("less memory than 8 KiB per lane panics", fun() {
+        try test.panics(fun() !void {
+            let password = crypto.Secret<8>.new()
+            let sut = argon2.Argon2id.new(1, 31, 4)
+            _ = sut.hash.<32, 8>(&password, b"somesalt")
+        }, "argon2id: memory_kib must be at least 8 * parallelism")
+    })
+
+    suite.test("a salt shorter than 8 bytes panics", fun() {
+        try test.panics(fun() !void {
+            let password = crypto.Secret<8>.new()
+            let sut = argon2.Argon2id.new(1, 64, 1)
+            _ = sut.hash.<32, 8>(&password, b"7 bytes")
+        }, "argon2id: the salt must be at least 8 bytes")
+    })
+
+    suite.test("a tag that is not 4 to 64 bytes long panics", fun() {
+        try test.panics(fun() !void {
+            let password = crypto.Secret<8>.new()
+            let sut = argon2.Argon2id.new(1, 64, 1)
+            _ = sut.hash.<3, 8>(&password, b"somesalt")
+        }, "argon2id: the tag must be 4 to 64 bytes", "too short")
+        try test.panics(fun() !void {
+            let password = crypto.Secret<8>.new()
+            let sut = argon2.Argon2id.new(1, 64, 1)
+            _ = sut.hash.<65, 8>(&password, b"somesalt")
+        }, "argon2id: the tag must be 4 to 64 bytes", "too long")
+    })
+    #end
+
     _ = suite.run()
 }

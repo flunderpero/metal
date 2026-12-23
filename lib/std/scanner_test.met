@@ -210,6 +210,21 @@ pub fun main() void {
         try test.eq(b"on 2026-12", sut.since(0), "from the start of the input")
     })
 
+    #if not os.wasm
+    bytes_suite.test("expect_int with a base other than 2, 8, 10 and 16 panics", fun() !void {
+        try test.panics(fun() !void {
+            mut sut = Scanner.new(b"42")
+            _ = sut.expect_int(base = 3)
+        }, "invalid base")
+    })
+    bytes_suite.test("take with a negative count panics", fun() !void {
+        try test.panics(fun() !void {
+            mut sut = Scanner.new(b"hello")
+            _ = sut.take(-1)
+        }, "`n` must be >= 0")
+    })
+    #end
+
     _ = bytes_suite.run()
 
     let str_suite = test.Suite.new("StrScanner", @local)
@@ -314,6 +329,60 @@ pub fun main() void {
         try test.eq("→😀", sut.since_bytes_pos(start), "counts bytes, not runes")
         try test.eq(b"!", sut.scanner.view, "does not move")
     })
+
+    #if not os.wasm
+    str_suite.test("expect_int with a base other than 2, 8, 10 and 16 panics", fun() !void {
+        try test.panics(fun() !void {
+            mut sut = StrScanner.new("42")
+            _ = sut.expect_int(base = 3)
+        }, "invalid base")
+    })
+    str_suite.test("take with a negative count panics", fun() !void {
+        try test.panics(fun() !void {
+            mut sut = StrScanner.new("hello")
+            _ = sut.take(-1)
+        }, "`n` must be >= 0")
+    })
+    -- `ö` is the bytes C3 B6. Every pattern here matches only one of them, so either the result or
+    -- what is left would not be valid utf8.
+    str_suite.test("a pattern that cuts a rune apart panics", fun() !void {
+        try test.panics(fun() !void {
+            mut sut = StrScanner.new("ö")
+            _ = sut.find(b"\xb6")
+        }, "invalid utf8 range", "find")
+        try test.panics(fun() !void {
+            mut sut = StrScanner.new("ö")
+            _ = sut.read(b"\xc3")
+        }, "invalid utf8 range", "read")
+        try test.panics(fun() !void {
+            mut sut = StrScanner.new("ö")
+            _ = sut.accept(b"\xc3")
+        }, "invalid utf8 range", "accept")
+        try test.panics(fun() !void {
+            mut sut = StrScanner.new("ö")
+            try sut.expect(b"\xc3")
+        }, "invalid utf8 range", "expect")
+        try test.panics(fun() !void {
+            mut sut = StrScanner.new("ö")
+            _ = sut.take_while(b"\xc3")
+        }, "invalid utf8 range", "take_while")
+        try test.panics(fun() !void {
+            mut sut = StrScanner.new("ö")
+            _ = sut.take_until(b"\xb6")
+        }, "invalid utf8 range", "take_until")
+        try test.panics(fun() !void {
+            mut sut = StrScanner.new("ö")
+            _ = sut.take_to(b"\xb6")
+        }, "invalid utf8 range", "take_to")
+    })
+    str_suite.test("since_bytes_pos from inside a rune panics", fun() !void {
+        try test.panics(fun() !void {
+            mut sut = StrScanner.new("ö")
+            _ = sut.rest()
+            _ = sut.since_bytes_pos(1)
+        }, "invalid utf8 range")
+    })
+    #end
 
     _ = str_suite.run()
 }

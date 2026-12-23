@@ -43,5 +43,15 @@ fun main() void {
         try test.eq("abcd", sw.as_str())
     })
 
+    #if not os.wasm
+    suite.test("advance beyond the backing buffer panics", fun() !void {
+        try test.panics(fun() !void {
+            let @local = Arena()
+            let sw = StrWriter.new(4, @local)
+            sw.advance(5)
+        }, "StrWriter.advance() beyond the backing buffer")
+    })
+    #end
+
     _ = suite.run()
 }

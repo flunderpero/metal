@@ -166,6 +166,11 @@ fun main() void {
         try test.eq(Option(Range(1, 3)), sut.lfind_pattern(b"-42"), "the minus is skipped")
         try test.ok(sut.lfind_pattern(b"-42", anchored = true).is_none(), "a minus is not part of the number")
     })
+    #if not os.wasm
+    suite.test("int with a base other than 2, 8, 10 and 16 panics", fun() !void {
+        try test.panics(fun() !void { _ = pattern.int(base = 3) }, "invalid base")
+    })
+    #end
     _ = suite.run()
 
 }

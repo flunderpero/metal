@@ -127,5 +127,28 @@ fun main() void {
             fmt.to_str(sut.digest(), @local))
     })
 
+    #if not os.wasm
+    suite.test("a key that is not 1 to 64 bytes long panics", fun() {
+        try test.panics(fun() !void {
+            let key = crypto.Secret<8>.new()
+            _ = blake2.Blake2b<32>.new_keyed(&key)
+        }, "blake2b: the key must be 1 to 64 bytes", "empty")
+        try test.panics(fun() !void {
+            mut key = crypto.Secret<65>.new()
+            try key.write([65 of U8(1)][..])
+            _ = blake2.Blake2b<32>.new_keyed(&key)
+        }, "blake2b: the key must be 1 to 64 bytes", "too long")
+    })
+
+    suite.test("a digest size that is not 1 to 64 bytes panics", fun() {
+        try test.panics(fun() !void {
+            _ = blake2.Blake2b<0>.new()
+        }, "blake2b: the digest size must be 1 to 64 bytes", "zero")
+        try test.panics(fun() !void {
+            _ = blake2.Blake2b<65>.new()
+        }, "blake2b: the digest size must be 1 to 64 bytes", "too long")
+    })
+    #end
+
     _ = suite.run()
 }

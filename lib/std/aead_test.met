@@ -1,0 +1,49 @@
+use std.test
+use std.aead
+
+fun main() void {
+    let @local = Arena()
+    let suite = test.Suite.new("assert_aliasing_rules", @local)
+    suite.test("happy path", fun() {
+        mut buf = [32 of U8(0)]
+        mut out = [16 of U8(0)]
+        aead.assert_aliasing_rules(buf[0..8], buf[8..24], out[..])
+        aead.assert_aliasing_rules(buf[0..8], buf[8..24], buf[8..24])
+    })
+
+    -- Only the first `input.len` bytes of `out` are written, so the rest can overlap anything.
+    suite.test("an overlap with the part of out that is not written is allowed", fun() {
+        mut buf = [32 of U8(0)]
+        aead.assert_aliasing_rules(buf[24..32], buf[8..16], buf[0..32][8..32])
+    })
+
+    #if not os.wasm
+    suite.test("out that is shorter than the input panics", fun() {
+        try test.panics(fun() !void {
+            mut out = [15 of U8(0)]
+            aead.assert_aliasing_rules(b"", [16 of U8(0)][..], out[..])
+        }, "aead: out is shorter than the input")
+    })
+    suite.test("out that overlaps the input at another address panics", fun() {
+        try test.panics(fun() !void {
+            mut buf = [32 of U8(0)]
+            aead.assert_aliasing_rules(b"", buf[0..16], buf[1..17])
+        }, "aead: out overlaps the input", "out starts after the input")
+        try test.panics(fun() !void {
+            mut buf = [32 of U8(0)]
+            aead.assert_aliasing_rules(b"", buf[1..17], buf[0..16])
+        }, "aead: out overlaps the input", "out starts before the input")
+    })
+    suite.test("out that overlaps aad panics", fun() {
+        try test.panics(fun() !void {
+            mut buf = [32 of U8(0)]
+            aead.assert_aliasing_rules(buf[0..8], [16 of U8(0)][..], buf[7..32])
+        }, "aead: out overlaps aad", "by one byte")
+        try test.panics(fun() !void {
+            mut buf = [32 of U8(0)]
+            aead.assert_aliasing_rules(buf[0..16], [16 of U8(0)][..], buf[0..16])
+        }, "aead: out overlaps aad", "at the same address")
+    })
+    #end
+    _ = suite.run()
+}

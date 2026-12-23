@@ -353,6 +353,21 @@ fun main() void {
         let read = try fs.read_file(path, @local)
         try test.eq(content, read)
     })
+    file_suite.test("using a closed file panics", fun() !void {
+        try test.panics(fun() !void {
+            let @local = Arena()
+            let sut = try fs.File.open(fs.Path.from_str("/dev/null"), fs.FileOpenMode.read, @local)
+            try sut.close()
+            mut buf = [1 of U8(0)]
+            _ = try sut.read(buf[..])
+        }, "file is closed", "read")
+        try test.panics(fun() !void {
+            let @local = Arena()
+            let sut = try fs.File.open(fs.Path.from_str("/dev/null"), fs.FileOpenMode.write, @local)
+            try sut.close()
+            try sut.write(b"hello")
+        }, "file is closed", "write")
+    })
     _ = file_suite.run()
 
     let read_dir_suite = test.Suite.new("read_dir", @local)

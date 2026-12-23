@@ -26,6 +26,17 @@ fun main() void {
         let secret = sut.as_secret()
         try test.eq([U8(1), 2, 3, 4][..], secret.as_bytes())
     })
+
+    #if not os.wasm
+    key_suite.test("a key from the wrong number of bytes panics", fun() {
+        try test.panics(fun() !void {
+            _ = crypto.Key<4>.new([3 of U8(0)][..])
+        }, "key: wrong number of bytes", "too few")
+        try test.panics(fun() !void {
+            _ = crypto.Key<4>.new([5 of U8(0)][..])
+        }, "key: wrong number of bytes", "too many")
+    })
+    #end
     _ = key_suite.run()
 
     let secret_suite = test.Suite.new("Secret", @local)

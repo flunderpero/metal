@@ -708,6 +708,61 @@ fun main() void {
         try listener.close()
         try listener.close()
     })
+    stream_suite.test("using a closed stream panics", fun() !void {
+        mut listener = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+        mut client = try net.Stream.connect(addr)
+        try client.close()
+        let c = &mut client
+        try test.panics(fun[c]() !void {
+            mut buf = [1 of U8(0)]
+            _ = try c.read(buf[..])
+        }, "net: stream is closed", "read")
+        try test.panics(fun[c]() !void { try c.write(b"ping") }, "net: stream is closed", "write")
+        try test.panics(fun[c]() !void { _ = try c.write_some(b"ping") }, "net: stream is closed", "write_some")
+        try test.panics(fun[c]() !void { try c.shutdown(net.ShutdownMode.write) }, "net: stream is closed", "shutdown")
+        try test.panics(fun[c]() !void { _ = try c.peer_address() }, "net: stream is closed", "peer_address")
+        try test.panics(fun[c]() !void { try c.set_no_delay(true) }, "net: stream is closed", "set_no_delay")
+        try test.panics(fun[c]() !void { _ = c.raw_fd() }, "net: stream is closed", "raw_fd")
+    })
+    stream_suite.test("using a closed listener panics", fun() !void {
+        mut listener = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        try listener.close()
+        let l = &mut listener
+        try test.panics(fun[l]() !void { _ = try l.accept() }, "net: listener is closed", "accept")
+        try test.panics(fun[l]() !void { _ = try l.local_address() }, "net: listener is closed", "local_address")
+        try test.panics(fun[l]() !void { _ = l.raw_fd() }, "net: listener is closed", "raw_fd")
+    })
+    stream_suite.test("a negative linger time of a stream panics", fun() !void {
+        mut listener = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+        mut client = try net.Stream.connect(addr)
+        defer { _ = client.close() }
+        let c = &mut client
+        try test.panics(fun[c]() !void {
+            let linger = time.Duration.new(-1, time.second)
+            try c.set_linger(linger)
+        }, "net: a linger time must not be negative")
+    })
+    -- The OS takes a timeout of zero as no timeout at all.
+    stream_suite.test("a timeout of a stream that is not positive panics", fun() !void {
+        mut listener = try net.Listener.listen(net.Address(net.IP4([127, 0, 0, 1]), 0))
+        defer { _ = listener.close() }
+        let addr = try listener.local_address()
+        mut client = try net.Stream.connect(addr)
+        defer { _ = client.close() }
+        let c = &mut client
+        try test.panics(fun[c]() !void {
+            let timeout = time.Duration.new(0, time.second)
+            try c.set_read_timeout(timeout)
+        }, "net: a timeout must be positive", "set_read_timeout")
+        try test.panics(fun[c]() !void {
+            let timeout = time.Duration.new(-1, time.second)
+            try c.set_write_timeout(timeout)
+        }, "net: a timeout must be positive", "set_write_timeout")
+    })
     _ = stream_suite.run()
 
     let socket_suite = test.Suite.new("Socket", @local)
@@ -1364,6 +1419,54 @@ fun main() void {
         mut after_refused = try net.Socket.new(net.Family.ip4)
         try test.eq(free, after_refused.raw_fd(), "Socket.connect() that is refused")
         try after_refused.close()
+    })
+    socket_suite.test("using a closed socket panics", fun() !void {
+        mut socket = try net.Socket.new(net.Family.ip4)
+        try socket.close()
+        let s = &mut socket
+        let any = net.Address(net.IP4([127, 0, 0, 1]), 0)
+        try test.panics(fun[s, any]() !void { try s.bind(any) }, "net: socket is closed or used up", "bind")
+        try test.panics(fun[s]() !void { _ = try s.listen() }, "net: socket is closed or used up", "listen")
+        try test.panics(fun[s, any]() !void { _ = try s.connect(any) }, "net: socket is closed or used up", "connect")
+        try test.panics(fun[s]() !void { try s.set_no_delay(true) }, "net: socket is closed or used up", "set_no_delay")
+        try test.panics(fun[s]() !void { _ = s.raw_fd() }, "net: socket is closed or used up", "raw_fd")
+    })
+    -- The descriptor now belongs to the listener or the stream.
+    socket_suite.test("using a socket after listen() or connect() panics", fun() !void {
+        mut listening = try net.Socket.new(net.Family.ip4)
+        mut listener = try listening.listen()
+        defer { _ = listener.close() }
+        let l = &mut listening
+        try test.panics(fun[l]() !void { _ = try l.listen() }, "net: socket is closed or used up", "after listen()")
+
+        let port = (try listener.local_address()).port
+        mut connecting = try net.Socket.new(net.Family.ip4)
+        mut client = try connecting.connect(net.Address(net.IP4([127, 0, 0, 1]), port))
+        defer { _ = client.close() }
+        let c = &mut connecting
+        try test.panics(fun[c]() !void { _ = try c.listen() }, "net: socket is closed or used up", "after connect()")
+    })
+    socket_suite.test("a negative linger time of a socket panics", fun() !void {
+        mut socket = try net.Socket.new(net.Family.ip4)
+        defer { _ = socket.close() }
+        let s = &mut socket
+        try test.panics(fun[s]() !void {
+            let linger = time.Duration.new(-1, time.second)
+            try s.set_linger(linger)
+        }, "net: a linger time must not be negative")
+    })
+    socket_suite.test("a timeout of a socket that is not positive panics", fun() !void {
+        mut socket = try net.Socket.new(net.Family.ip4)
+        defer { _ = socket.close() }
+        let s = &mut socket
+        try test.panics(fun[s]() !void {
+            let timeout = time.Duration.new(0, time.second)
+            try s.set_read_timeout(timeout)
+        }, "net: a timeout must be positive", "set_read_timeout")
+        try test.panics(fun[s]() !void {
+            let timeout = time.Duration.new(-1, time.second)
+            try s.set_write_timeout(timeout)
+        }, "net: a timeout must be positive", "set_write_timeout")
     })
     _ = socket_suite.run()
     #end

@@ -328,6 +328,39 @@ fun main() void {
         try test.ok(public.verify_pss(rsa.Hash.sha256, sha256_hello[..], random))
     })
 
+    #if not os.wasm
+    suite.test("signing with a digest of the wrong length or into an out that is too small panics", fun[k2048_n, k2048_p, k2048_q, k2048_dp, k2048_dq, k2048_q_inv]() {
+        mut p = crypto.Secret<256>.new()
+        try p.write(k2048_p[..])
+        mut q = crypto.Secret<256>.new()
+        try q.write(k2048_q[..])
+        mut dp = crypto.Secret<256>.new()
+        try dp.write(k2048_dp[..])
+        mut dq = crypto.Secret<256>.new()
+        try dq.write(k2048_dq[..])
+        mut q_inv = crypto.Secret<256>.new()
+        try q_inv.write(k2048_q_inv[..])
+        let key = try rsa.PrivateKey.new(k2048_n[..], 65537, &p, &q, &dp, &dq, &q_inv)
+        let k = &key
+        try test.panics(fun[k]() !void {
+            mut out = [256 of U8(0)]
+            _ = k.sign_pkcs1v15(rsa.Hash.sha256, [31 of U8(1)][..], out[..])
+        }, "rsa: the digest does not have the length of the hash", "sign_pkcs1v15")
+        try test.panics(fun[k]() !void {
+            mut out = [256 of U8(0)]
+            _ = k.sign_pss(rsa.Hash.sha256, [31 of U8(1)][..], out[..])
+        }, "rsa: the digest does not have the length of the hash", "sign_pss")
+        try test.panics(fun[k]() !void {
+            mut out = [255 of U8(0)]
+            _ = k.sign_pkcs1v15(rsa.Hash.sha256, [32 of U8(1)][..], out[..])
+        }, "rsa: out is too small for the signature", "sign_pkcs1v15")
+        try test.panics(fun[k]() !void {
+            mut out = [255 of U8(0)]
+            _ = k.sign_pss(rsa.Hash.sha256, [32 of U8(1)][..], out[..])
+        }, "rsa: out is too small for the signature", "sign_pss")
+    })
+    #end
+
     -- Each hash has its own DigestInfo in PKCS #1 v1.5 and its own MGF1
     -- and salt length in PSS. Another salt gives another signature.
     suite.test("signing with every hash", fun[k2048_n, k2048_p, k2048_q, k2048_dp, k2048_dq, k2048_q_inv, sha256_hello, sha384_hello, sha512_hello]() {
@@ -589,6 +622,15 @@ fun main() void {
             b31e947885e625e525d2555210126414d3ce410ee4fa6d5c38a6440321578f22\
             a4",
             hex.encode_str(pkcs1, @local))
+        #if not os.wasm
+        -- PSS with SHA-512 needs a modulus of at least 1034 bits, because the encoding holds the
+        -- digest and a salt of the same length.
+        let k = &key
+        try test.panics(fun[k]() !void {
+            mut out = [129 of U8(0)]
+            _ = k.sign_pss(rsa.Hash.sha512, [64 of U8(1)][..], out[..])
+        }, "rsa: the modulus is too small for PSS with this hash")
+        #end
     })
 
     -- Numbers that do not form a key are refused: primes of another

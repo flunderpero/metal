@@ -823,6 +823,14 @@ fun main() void {
             I128.from_ascii_str("-170141183460469231731687303715884105729".as_bytes()),
             NumParseErr.out_of_range)
     })
+    #if not os.wasm
+    from_ascii_str_suite.test("from_ascii_str with a base other than 2, 8, 10 and 16 panics", fun() !void {
+        try test.panics(fun() !void { _ = Int.from_ascii_str(b"1", 3) }, "invalid base", "Int")
+        try test.panics(fun() !void { _ = U64.from_ascii_str(b"1", 3) }, "invalid base", "U64")
+        try test.panics(fun() !void { _ = I128.from_ascii_str(b"1", 3) }, "invalid base", "I128")
+        try test.panics(fun() !void { _ = U128.from_ascii_str(b"1", 3) }, "invalid base", "U128")
+    })
+    #end
     _ = from_ascii_str_suite.run()
 
     let fmt_into_suite = test.Suite.new("fmt_into", @local)
@@ -1066,6 +1074,26 @@ fun main() void {
         try test.eq(Option(8), I128(-1234).fmt_into(buf, 10, false, 8, '0'))
         try test.eq("000-1234", Str.from_utf8_lossy(buf[0..8], @local))
     })
+    #if not os.wasm
+    fmt_into_suite.test("fmt_into with a base other than 2, 8, 10 and 16 panics", fun() !void {
+        try test.panics(fun() !void {
+            mut buf = [8 of U8(0)]
+            _ = Int(1).fmt_into(buf[..], 3)
+        }, "invalid base", "Int")
+        try test.panics(fun() !void {
+            mut buf = [8 of U8(0)]
+            _ = U64(1).fmt_into(buf[..], 3)
+        }, "invalid base", "U64")
+        try test.panics(fun() !void {
+            mut buf = [8 of U8(0)]
+            _ = I128(1).fmt_into(buf[..], 3)
+        }, "invalid base", "I128")
+        try test.panics(fun() !void {
+            mut buf = [8 of U8(0)]
+            _ = U128(1).fmt_into(buf[..], 3)
+        }, "invalid base", "U128")
+    })
+    #end
     _ = fmt_into_suite.run()
 
     let fmt_ext_suite = test.Suite.new("fmt_ext", @local)

@@ -27,6 +27,14 @@ pub fun main() void {
             "000102030405060708090A0B0C0D0E0F10", 
             hex.encode_str([U8(0), 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16][..], @local, upper = true))
     })
+    #if not os.wasm
+    encode_suite.test("out that is too small panics", fun() {
+        try test.panics(fun() !void {
+            mut out = [3 of U8(0)]
+            _ = hex.encode([U8(1), 2][..], out[..])
+        }, "out.len is too small for bytes.len")
+    })
+    #end
     _ = encode_suite.run()
 
     let decode_suite = test.Suite.new("decode", @local)

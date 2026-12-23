@@ -192,5 +192,35 @@ fun main() void {
         try test.eq("00010203040506070809", hex.encode_str(out[..], @local))
     })
 
+    #if not os.wasm
+    suite.test("a modulus that is even or not larger than 1 panics", fun() {
+        try test.panics(fun() !void {
+            _ = bigmod.Modulus<2>.new([U64(96), 1])
+        }, "bigmod: the modulus must be odd")
+        try test.panics(fun() !void {
+            _ = bigmod.Modulus<2>.new([U64(1), 0])
+        }, "bigmod: the modulus must be larger than 1")
+    })
+
+    suite.test("from_be with more bytes than the number has panics", fun() {
+        try test.panics(fun() !void {
+            _ = bigmod.from_be.<1>([9 of U8(0)][..])
+        }, "bigmod: too many bytes for the number", "leading zeros count too")
+    })
+
+    suite.test("to_be with more bytes than the number has panics", fun() {
+        try test.panics(fun() !void {
+            mut out = [9 of U8(0)]
+            bigmod.to_be([U64(1)], out[..])
+        }, "bigmod: more bytes than the number has")
+    })
+
+    suite.test("rem with a modulus of zero panics", fun() {
+        try test.panics(fun() !void {
+            _ = bigmod.rem([U64(5)], [U64(0)])
+        }, "bigmod: the modulus must not be zero")
+    })
+    #end
+
     _ = suite.run()
 }

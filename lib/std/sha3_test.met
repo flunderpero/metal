@@ -107,6 +107,14 @@ fun main() void {
             sha3_256hex("a".repeat(1000000, @local)))
     })
 
+    #if not os.wasm
+    suite.test("a digest size that SHA-3 does not have panics", fun() {
+        try test.panics(fun() !void {
+            _ = sha3.SHA3<20>.new()
+        }, "sha3: the digest must be 28, 32, 48 or 64 bytes")
+    })
+    #end
+
     _ = suite.run()
 
     let shake_suite = test.Suite.new("shake", @local)
@@ -167,6 +175,24 @@ fun main() void {
         a168.read(out168[..])
         try test.eq("c22e11586c22b713bde373fce93314d7", hex.encode_str(out168[..], @local))
     })
+
+    #if not os.wasm
+    shake_suite.test("a security of neither 128 nor 256 bits panics", fun() {
+        try test.panics(fun() !void {
+            _ = sha3.SHAKE<192>.new()
+        }, "sha3: SHAKE has a security of 128 or 256 bits")
+    })
+
+    shake_suite.test("input after output was read panics", fun() {
+        try test.panics(fun() !void {
+            mut sut = sha3.SHAKE<128>.new()
+            sut.update(b"abc")
+            mut out = [1 of U8(0)]
+            sut.read(out[..])
+            sut.update(b"abc")
+        }, "sha3: SHAKE got input after output was read")
+    })
+    #end
 
     _ = shake_suite.run()
 }
